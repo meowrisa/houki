@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.11.0-dev"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+aaacord-types = { path = "crates/types" }
+aaacord-state = { path = "crates/state" }
+aaacord-content = { path = "crates/content" }
+aaacord-directory = { path = "crates/directory" }
+aaacord-net = { path = "crates/net" }
+aaacord-session = { path = "crates/session" }
+aaacord-voice = { path = "crates/voice" }
+aaacord-video = { path = "crates/video" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-component = "=1.2.0"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+# Fast edit loop: dependencies optimised once, our crates barely.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[patch.crates-io]
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }

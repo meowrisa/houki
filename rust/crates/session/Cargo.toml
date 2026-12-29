@@ -1,0 +1,32 @@
+[package]
+name = "aaacord-session"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aaacord-types.workspace = true
+aaacord-state.workspace = true
+aaacord-content.workspace = true
+aaacord-directory.workspace = true
+aaacord-net.workspace = true
+aaacord-voice.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+# The call engine's voice WebSocket.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+# Screen capture and H.264 for Go Live.
+aaacord-video.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "test-util", "net", "io-util"] }
+# A local DAVE external sender and a loopback voice server.
+p256 = { version = "0.13", features = ["ecdsa"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }

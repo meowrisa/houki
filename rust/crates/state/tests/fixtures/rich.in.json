@@ -1,0 +1,31 @@
+{
+ "Audio": {"Input":"mic-1","Gain":500,"Volume":-1,"Threshold":99,"Mode":0,"TalkKey":44,"NoiseReduction":300,"BitrateKbps":1,"ReleaseMs":5000},
+ "Sharing": {"Height":999,"Fps":24,"Quality":10,"Cursor":false},
+ "GoLiveHeight": 1080, "GoLiveFps": 24, "Light": true, "Size": 99, "Sidebar": 9999, "SettingsRevision": 1, "AutoHistory": false,
+ "TabWidth": 1, "WheelSpeed": 1000, "WindowWidth": 10, "WindowHeight": 99999, "SidebarSize": 13.25, "SidebarHeight": 99,
+ "AvatarSize": -5, "ExtraSpacing": 99, "EmojiSize": 1, "ImageWidth": 10000, "Palette": 99, "Follow": 9, "Presence": 77, "Notify": 42,
+ "SoundVolume": 150, "MessagePings": false, "VoiceSounds": false, "RingSounds": false, "AwayAfter": 7,
+ "ChatFont": "\\\\network\\font", "CodeFont": "  ", "SidebarFont": " Arial ",
+ "PingSound": "Ping", "MentionSound": "CUE:mention", "JoinSound": "C:\\sounds\\a.WAV", "LeaveSound": "a.mp3", "DisconnectSound": "none", "CallSound": "\\\\host\\x.wav",
+ "Profiles": {"demo": {"SplitFraction": 9, "SplitFraction2": 0.01, "MixerPlacement": "Nowhere", "StreamPlacement": "Below2", "MixerView": "x",
+   "Tabs": ["studio/general"], "Current": "studio/general", "Volumes": {"a": 999, "b": -3}, "ChannelOrder": {"g": null},
+   "Bookmarks": [{"Channel":"c","Message":"m"},{"Channel":"","Message":"m"},null], "Stars": ["x","x","y"]}, "nul": null},
+ "Shortcuts": {
+   "Help": {"Keys":"","Key":54,"Mods":2},
+   "Refresh": {"Keys":"D2,D1","Key":0,"Mods":0},
+   "Find": {"Key":0,"Mods":0,"Keys":"D1,D2"},
+   "Star": {"Keys":"","Key":44,"Mods":0},
+   "Theme": {"Keys":"","Key":98,"Mods":0},
+   "Switch": {"Keys":"","Key":0,"Mods":0},
+   "Bigger": {"Keys":"","Key":63,"Mods":2},
+   "Unknown": {"Keys":"","Key":1,"Mods":1}
+ },
+ "AccountTabs": {"42": {"Tabs": ["1"], "Current": "1"}},
+ "ServerGroups": {"demo": [
+    {"Id":" b ","Name":"  Games   Night  ","Letter":"  abc  ","Color":"rose","ServerIds":["studio","studio","dm","stars",""," dev "],"Order":2},
+    {"Id":"a","Name":"","Letter":"","Color":"not-a-color","ServerIds":["dev","fm"],"Order":1},
+    {"Id":"a","Name":"Duplicate","ServerIds":["studio"],"Order":3},
+    {"Id":"  ","Name":"No id","ServerIds":["studio"],"Order":0},
+    null], "": []},
+ "LastAccountId": "42", "EmojiFavorites": ["x"], "EmojiUsage": {"x": 3}
+}

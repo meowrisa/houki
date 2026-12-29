@@ -1,0 +1,53 @@
+# AGENTS.md
+
+Instructions for coding agents working in the Houki repository.
+
+## Workspace Layout
+
+The Rust workspace lives in `rust/` (`edition = "2024"`, `resolver = "3"`). Crate dependencies point upward only; internal crate names still use the `aaacord-*` prefix while the shipped binary is `houki`.
+
+| Crate | Path | Purpose |
+| --- | --- | --- |
+| `aaacord-types` | `rust/crates/types` | Shared plain data types, JSON accessors, and snowflakes. No I/O, async, or UI. |
+| `aaacord-state` | `rust/crates/state` | Offline app state: settings, layout, workspace, tabs, groups, palettes, shortcuts. |
+| `aaacord-content` | `rust/crates/content` | Message parsing/merging, embeds, components, Markdown, emoji, times, GIF links, search filters. |
+| `aaacord-directory` | `rust/crates/directory` | Guild directory, permissions, `READY`, rosters, threads, relationships, and DMs. |
+| `aaacord-net` | `rust/crates/net` | Client identity, REST, rate limits, gateway, sign-in flows, and account store. |
+| `aaacord-voice` | `rust/crates/voice` | Voice gateway, UDP/RTP, DAVE (`libdave.dll`), Opus, audio engine, cues, memos, and Go Live transport. |
+| `aaacord-video` | `rust/crates/video` | Windows.Graphics.Capture, Media Foundation H.264 codecs, loopback audio, and media player (`fake` feature provides `FakeCapture`). |
+| `aaacord-session` | `rust/crates/session` | Live session controller, gateway-to-workspace reducer, paced send pipeline, and call orchestration (injected transports, no UI). |
+| `aaacord` (`houki` bin) | `rust/crates/app` | GPUI desktop application, custom widgets (`src/ui/`), shell, demo workspace, benchmark, and shot harness. |
+
+`rust/vendor/gpui_platform_windows` is a patched vendored copy of `gpui_platform_windows = 0.3.0` (referenced via `[patch.crates-io]` in `rust/Cargo.toml`) to support parked-idle Windows frames.
+
+## Strict Offline Rules
+
+- **Never** contact live Discord endpoints or CDNs in tests, examples, benchmarks, or scripts. Use `--demo`, synthetic fixtures, in-memory HTTP transports, loopback sockets, and `FakeCapture`.
+- **Never** read or modify saved user tokens, account stores, or live profile/settings directories in tests.
+- **Never** log tokens, passwords, MFA tickets, keys, or session secrets.
+- **Never** open visible windows in automated tests or screenshot examples (`WindowOptions { show: false, focus: false, .. }`).
+- **Never** open real microphones, speakers, cameras, or desktop capture sources in tests.
+- **Preserve `0.0 ms` idle CPU:** do not introduce polling loops or unbounded wakeup timers in idle UI states (the benchmark guardrail checks idle CPU over a 5 s settled window).
+
+## Commands
+
+Run `cargo` commands from inside `rust/`:
+
+```powershell
+# Format check
+cargo fmt --all -- --check
+
+# Clippy (default and offscreen shots feature)
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p aaacord --all-targets --features shots -- -D warnings
+
+# Tests
+cargo test --workspace
+cargo test -p aaacord-video --all-features
+```
+
+Run packaging from the repository root (pass `-AllowDownload` if `.tools/dave-1.3.0/bin/libdave.dll` is not pre-placed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File rust/build.ps1
+```

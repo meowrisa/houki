@@ -1,0 +1,7 @@
+/rust/target/
+/rust/artifacts/
+/rust/shots/
+/.tools/
+*.pdb
+*.user
+.vs/

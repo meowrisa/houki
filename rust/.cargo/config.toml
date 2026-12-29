@@ -1,0 +1,4 @@
+# libopus builds with CMake, which Visual Studio Build Tools does not put on PATH.
+# An existing CMAKE variable wins.
+[env]
+CMAKE = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"

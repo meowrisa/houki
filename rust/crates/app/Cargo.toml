@@ -1,0 +1,79 @@
+[package]
+name = "aaacord"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The crates keep their old internal names. The app people see is Houki.
+[[bin]]
+name = "houki"
+path = "src/main.rs"
+
+[dependencies]
+aaacord-types.workspace = true
+aaacord-state.workspace = true
+aaacord-content.workspace = true
+aaacord-directory.workspace = true
+aaacord-net.workspace = true
+aaacord-session.workspace = true
+aaacord-voice.workspace = true
+aaacord-video.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+chrono.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+raw-window-handle = "0.6"
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
+unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+url = "2"
+
+[features]
+# Enables Window::render_to_image for offscreen screenshots. Never shipped.
+shots = ["gpui/test-support", "gpui_platform/test-support"]
+
+[[example]]
+name = "lane_shots"
+required-features = ["shots"]
+
+[[example]]
+name = "messages_shots"
+required-features = ["shots"]
+
+[[example]]
+name = "signin_shots"
+required-features = ["shots"]
+
+[[example]]
+name = "social_shots"
+required-features = ["shots"]
+
+[[example]]
+name = "tools_shots"
+required-features = ["shots"]
+
+[[example]]
+name = "m5_background_shots"
+required-features = ["shots"]

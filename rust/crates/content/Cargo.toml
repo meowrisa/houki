@@ -1,0 +1,13 @@
+[package]
+name = "aaacord-content"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aaacord-types.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

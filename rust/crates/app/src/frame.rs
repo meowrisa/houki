@@ -1,0 +1,452 @@
+//! The themed title bar and window border.
+//! The caption buttons and drag region are native hit-test areas, so Windows provides Snap
+//! Layouts, double-click maximise, Aero shake, Alt+Space and the system menu itself.
+
+use crate::{
+    icons::{glyph, symbol},
+    theme::theme,
+    ui::tooltip,
+};
+use gpui::{
+    AnyElement, App, Bounds, FocusHandle, FontWeight, ImageSource, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Pixels, RenderImage, RenderOnce, Role,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowOptions, actions, div, img, prelude::FluentBuilder as _,
+    px, rgb, size,
+};
+use std::sync::Arc;
+
+actions!(frame, [ToggleFullscreen, LeaveFullscreen]);
+
+const CONTEXT: &str = "Frame";
+
+/// Binds F11 and Escape. Call once at startup.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("f11", ToggleFullscreen, Some(CONTEXT)),
+        KeyBinding::new("escape", LeaveFullscreen, Some(CONTEXT)),
+    ]);
+}
+
+/// Options for a window that draws its own caption.
+pub fn window_options(
+    title: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    minimum: Size<Pixels>,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(minimum),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        app_id: Some("houki".into()),
+        ..Default::default()
+    }
+}
+
+/// The height of the title bar of a window.
+pub const CAPTION: f32 = 30.;
+
+/// The smallest allowed main window size.
+pub fn minimum_size() -> Size<Pixels> {
+    size(px(640.), px(420.))
+}
+
+/// Maximises or restores. `zoom_window` only ever maximises on Windows.
+pub fn toggle_maximize(window: &mut Window) {
+    #[cfg(windows)]
+    if window.is_maximized() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync},
+        };
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            // SAFETY: the handle belongs to this live window.
+            let _ = unsafe { ShowWindowAsync(HWND(handle.hwnd.get() as _), SW_RESTORE) };
+        }
+        return;
+    }
+    window.zoom_window();
+}
+
+/// Keeps the window above others, or stops doing so.
+pub fn set_topmost(window: &Window, topmost: bool) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SetWindowPos,
+            },
+        };
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            let above = if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            // SAFETY: the handle belongs to this live window.
+            let _ = unsafe {
+                SetWindowPos(
+                    HWND(handle.hwnd.get() as _),
+                    Some(above),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                )
+            };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, topmost);
+}
+
+#[cfg(windows)]
+fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
+        _ => None,
+    }
+}
+
+/// Hides the window asynchronously (for minimize/close-to-tray).
+pub fn hide_window(window: &Window) {
+    #[cfg(windows)]
+    if let Some(handle) = hwnd(window) {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+        // SAFETY: the handle belongs to this live window.
+        let _ = unsafe { ShowWindowAsync(handle, SW_HIDE) };
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Restores a hidden or minimized window and brings it to the foreground.
+pub fn show_and_activate(window: &Window, was_maximized: bool) {
+    #[cfg(windows)]
+    if let Some(handle) = hwnd(window) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SW_RESTORE, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindowAsync,
+        };
+        let cmd = if was_maximized {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_RESTORE
+        };
+        // SAFETY: the handle belongs to this live window.
+        unsafe {
+            let _ = ShowWindowAsync(handle, cmd);
+            let _ = SetForegroundWindow(handle);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, was_maximized);
+}
+
+/// Whether the window is currently minimized to the taskbar.
+pub fn is_minimized(window: &Window) -> bool {
+    #[cfg(windows)]
+    if let Some(handle) = hwnd(window) {
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        // SAFETY: the handle belongs to this live window.
+        return unsafe { IsIconic(handle).as_bool() };
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    false
+}
+
+/// Flashes the window's taskbar button `count` times.
+pub fn flash_taskbar(window: &Window, count: u32) {
+    #[cfg(windows)]
+    if count > 0
+        && let Some(handle) = hwnd(window)
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: handle,
+            dwFlags: FLASHW_TRAY,
+            uCount: count,
+            dwTimeout: 0,
+        };
+        // SAFETY: `info` is valid and `hwnd` belongs to this live window.
+        let _ = unsafe { FlashWindowEx(&info) };
+    }
+    #[cfg(not(windows))]
+    let _ = (window, count);
+}
+
+/// A window's content under the caption. `focus` should be focused when the window opens so
+/// the frame's keys work before anything else has been clicked.
+#[derive(IntoElement)]
+pub struct Frame {
+    title: SharedString,
+    icon: Option<Arc<RenderImage>>,
+    compact: bool,
+    focus: FocusHandle,
+    active: Option<bool>,
+    content: AnyElement,
+}
+
+impl Frame {
+    pub fn new(
+        title: impl Into<SharedString>,
+        focus: &FocusHandle,
+        content: impl IntoElement,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            icon: None,
+            compact: false,
+            focus: focus.clone(),
+            active: None,
+            content: content.into_any_element(),
+        }
+    }
+
+    pub fn icon(mut self, icon: Option<Arc<RenderImage>>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// Overrides whether the title is drawn as focused; screenshots have no focus.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = Some(active);
+        self
+    }
+
+    /// The 24 px caption used by popouts and compact mode.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Caption {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn caption_button(kind: Caption, compact: bool, maximized: bool, cx: &App) -> impl IntoElement {
+    let c = theme(cx).colors;
+    let (id, name, tip, code, area) = match kind {
+        Caption::Minimize => (
+            "caption-minimize",
+            "Minimize window",
+            "Minimize",
+            glyph::CAPTION_MINIMIZE,
+            WindowControlArea::Min,
+        ),
+        Caption::Maximize if maximized => (
+            "caption-maximize",
+            "Restore window",
+            "Restore",
+            glyph::CAPTION_RESTORE,
+            WindowControlArea::Max,
+        ),
+        Caption::Maximize => (
+            "caption-maximize",
+            "Maximize window",
+            "Maximize",
+            glyph::CAPTION_MAXIMIZE,
+            WindowControlArea::Max,
+        ),
+        Caption::Close => (
+            "caption-close",
+            "Close window",
+            "Close",
+            glyph::CAPTION_CLOSE,
+            WindowControlArea::Close,
+        ),
+    };
+    let close = matches!(kind, Caption::Close);
+    let width = if close && compact { px(32.) } else { px(42.) };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(width)
+        .h_full()
+        .occlude()
+        .window_control_area(area)
+        .map(|this| {
+            if close {
+                this.hover(|style| style.bg(rgb(0xC42B1C)).text_color(gpui::white()))
+                    .active(|style| style.bg(rgb(0xA02010)).text_color(gpui::white()))
+            } else {
+                this.hover(move |style| style.bg(c.hover))
+                    .active(move |style| style.bg(c.selection))
+            }
+        })
+        .tooltip(tooltip(tip))
+        // Pointer clicks are handled by Windows; this serves assistive technology.
+        .on_a11y_action(
+            gpui::AccessibleAction::Click,
+            move |_, window, _| match kind {
+                Caption::Minimize => window.minimize_window(),
+                Caption::Maximize => toggle_maximize(window),
+                Caption::Close => window.remove_window(),
+            },
+        )
+        .child(symbol(code, px(10.), cx))
+}
+
+impl RenderOnce for Frame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = theme(cx);
+        let c = theme.colors;
+        let font = theme.fonts.ui.clone();
+        let ui_text = theme.metrics.ui_text;
+        let line = theme.metrics.line_height(ui_text);
+        let fullscreen = window.is_fullscreen();
+        let maximized = window.is_maximized();
+        let title_color = if self.active.unwrap_or_else(|| window.is_window_active()) {
+            c.ink
+        } else {
+            c.faint
+        };
+        let title_size = if self.compact { px(11.) } else { px(12.) };
+
+        let caption = (!fullscreen).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .h(px(if self.compact { 24. } else { CAPTION }))
+                .bg(c.base)
+                .border_b_1()
+                .border_color(c.line)
+                .child(
+                    div()
+                        .id("caption-drag")
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(
+                            div()
+                                .flex_none()
+                                .ml(px(9.))
+                                .mr(px(7.))
+                                .size(px(16.))
+                                .when_some(self.icon.clone(), |this, icon| {
+                                    this.child(img(ImageSource::Render(icon)).size(px(16.)))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .mr(px(8.))
+                                .truncate()
+                                .text_size(title_size)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(title_color)
+                                .child(self.title.clone()),
+                        ),
+                )
+                .child(caption_button(
+                    Caption::Minimize,
+                    self.compact,
+                    maximized,
+                    cx,
+                ))
+                .child(caption_button(
+                    Caption::Maximize,
+                    self.compact,
+                    maximized,
+                    cx,
+                ))
+                .child(caption_button(Caption::Close, self.compact, maximized, cx))
+        });
+
+        div()
+            .id("frame")
+            .role(Role::Window)
+            .aria_label(self.title.clone())
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &LeaveFullscreen, window, cx| {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                } else {
+                    cx.propagate();
+                }
+            })
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c.panel)
+            .font_family(font)
+            .text_size(ui_text)
+            .line_height(line)
+            .text_color(c.ink)
+            .when(!fullscreen && !maximized, |this| {
+                this.border_1().border_color(c.line)
+            })
+            .children(caption)
+            .child(div().flex_1().min_h_0().child(self.content))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext};
+
+    struct Host(FocusHandle);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Frame::new("test", &self.0, div())
+        }
+    }
+
+    #[gpui::test]
+    fn f11_enters_full_screen_and_escape_leaves_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::install(cx, Default::default(), false);
+            init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Host(focus)
+        });
+        let mut press = |key: &'static str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).expect("a key"), cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, _| window.is_fullscreen())
+        };
+        assert!(press("f11"));
+        assert!(!press("escape"));
+        assert!(press("f11"));
+        assert!(!press("f11"));
+    }
+}
