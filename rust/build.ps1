@@ -32,9 +32,14 @@ if ((Test-Path -LiteralPath $cargoBin) -and -not (($env:PATH -split ';') -contai
     $env:PATH = "$cargoBin;$env:PATH"
 }
 if (-not $env:CMAKE) {
-    $vsCmake = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-    if (Test-Path -LiteralPath $vsCmake) {
-        $env:CMAKE = $vsCmake
+    $pathCmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+    if ($pathCmake) {
+        $env:CMAKE = $pathCmake
+    } else {
+        $vsCmake = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+        if (Test-Path -LiteralPath $vsCmake) {
+            $env:CMAKE = $vsCmake
+        }
     }
 }
 
