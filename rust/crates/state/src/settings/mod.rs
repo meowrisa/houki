@@ -157,6 +157,8 @@ stored! {
         "NewlineInCode" => pub newline_in_code: bool = true,
         "ShowTyping" => pub show_typing: bool = true,
         "ReportTyping" => pub report_typing: bool = false,
+        /// Tells Discord which messages have been read, so its own apps agree.
+        "ReportRead" => pub report_read: DefaultOn = DefaultOn(true),
         "ConnectOnStartup" => pub connect_on_startup: bool = false,
         "AutoReconnect" => pub auto_reconnect: bool = true,
         "JoinMuted" => pub join_muted: bool = false,
@@ -170,6 +172,8 @@ stored! {
         "NotifyDirectMessages" => pub notify_direct_messages: bool = true,
         "NotifyEveryone" => pub notify_everyone: bool = true,
         "NotifyMentions" => pub notify_mentions: bool = true,
+        /// Mentions of the user's roles, which `NotifyMentions` leaves out.
+        "NotifyRoles" => pub notify_roles: DefaultOff = DefaultOff(false),
         "NotifyFavoritesOnly" => pub notify_favorites_only: DefaultOff = DefaultOff(false),
         "NotificationsFavoritesOnly" => pub notifications_favorites_only: DefaultOff = DefaultOff(false),
         "Flash" => pub flash: bool = true,

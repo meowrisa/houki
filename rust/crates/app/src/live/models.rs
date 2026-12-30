@@ -28,7 +28,7 @@ use aaacord_directory::{
 };
 use aaacord_net::api::{CommandRef, CommandValue, FavoriteGif, PathOption};
 use aaacord_session::{AccountSlot, ActivityHit, NotificationItem};
-use aaacord_state::{Settings, Workspace, settings::Alerts};
+use aaacord_state::{Settings, Workspace, alerts::Ping, settings::Alerts, workspace::DM_GROUP_ID};
 use aaacord_types::json::Json as _;
 use aaacord_types::{Channel, Id, Post, Relationship, Role, RoomKind, Text, User, compare_ids};
 use gpui::SharedString;
@@ -507,6 +507,7 @@ pub fn notification_prefs(settings: &Settings) -> NotificationPrefs {
         server_messages: settings.notify_server_messages,
         direct_messages: settings.notify_direct_messages,
         everyone: settings.notify_everyone,
+        roles: settings.notify_roles.0,
         mentions: settings.notify_mentions,
         notify_when_focused: settings.notify_when_focused,
         tray_notify: settings.tray_notify,
@@ -519,8 +520,23 @@ pub fn notification_prefs(settings: &Settings) -> NotificationPrefs {
     }
 }
 
-/// Builds [`NotificationsModel`] from live reducer notifications, activity, workspace unreads,
-/// and saved bookmarks.
+/// Conversations with unread messages, without the muted ones.
+pub fn unread_dms<'a>(
+    workspace: &'a Workspace,
+    layout: &'a aaacord_state::Layout,
+) -> impl Iterator<Item = &'a aaacord_state::workspace::Room> {
+    workspace
+        .group(DM_GROUP_ID)
+        .filter(|_| !layout.muted.contains(DM_GROUP_ID))
+        .into_iter()
+        .flat_map(|group| &group.rooms)
+        .filter(|id| !layout.muted.contains(*id))
+        .filter_map(|id| workspace.room(id))
+        .filter(|room| room.unread > 0)
+}
+
+/// Builds [`NotificationsModel`] from live reducer notifications, activity, unread
+/// conversations, and saved bookmarks.
 pub fn notifications_model(
     signed_in: bool,
     settings: &Settings,
@@ -529,11 +545,13 @@ pub fn notifications_model(
     live_notifications: &[NotificationItem],
     activity: &[ActivityHit],
 ) -> NotificationsModel {
-    let mut unreads = Vec::new();
-    for room in workspace.rooms() {
-        if room.is_page() || room.unread == 0 {
-            continue;
-        }
+    let server_of = |id: &Id| -> Id {
+        let room = workspace.room(id).filter(|r| !r.channel.kind.is_dm());
+        room.map(|r| r.channel.guild_id.as_ref().unwrap_or(&r.group_id).clone())
+            .unwrap_or_else(|| "".into())
+    };
+    let mut for_you = Vec::new();
+    for room in unread_dms(workspace, layout) {
         let last = room.messages.last();
         let text = last
             .map(|p| {
@@ -548,28 +566,39 @@ pub fn notifications_model(
                 }
             })
             .unwrap_or_else(|| format!("{} unread", room.unread));
-        unreads.push(NotificationEntry {
+        let message = last
+            .map(|p| p.id.clone())
+            .or_else(|| room.channel.last_id.clone())
+            .unwrap_or_else(|| "".into());
+        for_you.push(NotificationEntry {
             room: room.channel.id.clone(),
-            message: last
-                .map(|p| p.id.clone())
-                .or_else(|| room.channel.last_id.clone())
-                .unwrap_or_else(|| "".into()),
+            guild: "".into(),
+            at: last
+                .map(|p| p.at)
+                .or_else(|| aaacord_types::snowflake_time(&message)),
+            message,
             group: room.group_name.clone(),
             room_label: room.label(),
             author: last.map(|p| p.author.clone()).unwrap_or_else(|| "".into()),
             text: text.into(),
-            at: last.map(|p| p.at),
-            kind: NotificationKind::Unread,
+            kind: NotificationKind::Direct,
             loaded: true,
             face: last.and_then(post_face),
         });
     }
 
-    let mut mentions = Vec::new();
+    let mut broad = Vec::new();
     for item in live_notifications {
         let room = workspace.room(&item.channel_id);
-        mentions.push(NotificationEntry {
+        let (list, kind) = match item.ping {
+            Ping::You if item.reply => (&mut for_you, NotificationKind::Reply),
+            Ping::You => (&mut for_you, NotificationKind::Mention),
+            Ping::Role => (&mut broad, NotificationKind::Role),
+            Ping::Everyone => (&mut broad, NotificationKind::Everyone),
+        };
+        list.push(NotificationEntry {
             room: item.channel_id.clone(),
+            guild: item.guild_id.clone(),
             message: item.message_id.clone(),
             group: room
                 .map(|r| r.group_name.clone())
@@ -580,11 +609,7 @@ pub fn notifications_model(
             author: item.author.clone(),
             text: item.preview.clone(),
             at: Some(item.at),
-            kind: if item.kind == "Reply" {
-                NotificationKind::Reply
-            } else {
-                NotificationKind::Mention
-            },
+            kind,
             loaded: room.is_some(),
             face: item
                 .avatar
@@ -592,12 +617,14 @@ pub fn notifications_model(
                 .and_then(|hash| face::account(&item.user_id, hash)),
         });
     }
+    for_you.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     let activity = activity
         .iter()
         .map(|hit| {
             let room = workspace.room(&hit.channel_id);
             NotificationEntry {
                 room: hit.channel_id.clone(),
+                guild: hit.guild_id.clone(),
                 message: hit.message_id.clone(),
                 group: room
                     .map(|r| r.group_name.clone())
@@ -625,6 +652,7 @@ pub fn notifications_model(
             let post = room.and_then(|r| r.message(&saved.message));
             NotificationEntry {
                 room: saved.channel.clone(),
+                guild: server_of(&saved.channel),
                 message: saved.message.clone(),
                 group: room
                     .map(|r| r.group_name.clone())
@@ -645,19 +673,15 @@ pub fn notifications_model(
     NotificationsModel {
         signed_in,
         busy: false,
-        unreads,
-        mentions,
+        for_you,
+        broad,
         activity,
         bookmarks,
         notice: None,
         notice_error: false,
         prefs: notification_prefs(settings),
         favorites_only: settings.notifications_favorites_only.0,
-        favorite_rooms: workspace
-            .rooms()
-            .filter(|room| layout.favorite_servers.contains(&room.group_id))
-            .map(|room| room.channel.id.clone())
-            .collect(),
+        favorite_servers: layout.favorite_servers.iter().cloned().collect(),
     }
 }
 

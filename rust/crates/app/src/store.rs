@@ -118,6 +118,12 @@ pub enum StoreEvent {
     },
     /// Friends, notifications, activity, or presence changed.
     Social,
+    /// A message arrived that may be worth an alert.
+    Alert {
+        room: Id,
+        post: Arc<Post>,
+        ping: Option<aaacord_state::alerts::Ping>,
+    },
     /// Account slots, controller state, or active user changed.
     Accounts,
     /// Incoming typing indicator line changed for a room.
@@ -260,6 +266,7 @@ pub struct LiveState {
     /// Favorites from Discord's own client, asked for once per sign-in.
     pub synced_gifs: Vec<crate::tools::GifItem>,
     pub favorites_asked: bool,
+    pub mentions_asked: bool,
     /// What is trending.
     pub gifs: Vec<crate::tools::GifItem>,
     /// The latest answer of the GIF service and the search it belongs to.
@@ -688,15 +695,56 @@ impl Store {
         }
     }
 
+    /// What the first tab of the Notifications page lists: unread conversations and mentions
+    /// of the user. `@everyone` and role mentions do not count.
     pub fn notification_count(&self) -> usize {
         if self.workspace.is_demo() {
-            self.workspace
+            return self
+                .workspace
                 .rooms()
                 .filter(|r| !r.is_page() && r.unread > 0)
-                .count()
-        } else {
-            self.live.notifications.len()
+                .count();
         }
+        let layout = self.layout();
+        let favorites_only = self.settings.notifications_favorites_only.0;
+        let mentions = self.live.notifications.iter().filter(|n| {
+            AlertList::of(n.ping) == AlertList::Personal
+                && (!favorites_only || layout.favorite_servers.contains(&n.guild_id))
+        });
+        crate::live::models::unread_dms(&self.workspace, layout).count() + mentions.count()
+    }
+
+    /// Direct mentions and replies waiting in each room.
+    pub fn pings(&self) -> HashMap<Id, u32> {
+        let mut pings = HashMap::new();
+        for item in &self.live.notifications {
+            if AlertList::of(item.ping) == AlertList::Personal {
+                *pings.entry(item.channel_id.clone()).or_default() += 1;
+            }
+        }
+        pings
+    }
+
+    /// Whether reading a room would change anything: it has new messages or listed mentions.
+    pub fn is_unread(&self, room: &Id) -> bool {
+        self.workspace.room(room).is_some_and(|r| r.unread > 0)
+            || self
+                .live
+                .notifications
+                .iter()
+                .any(|n| n.channel_id == *room)
+    }
+
+    /// Asks once per sign-in for the mentions that came in while nobody was connected.
+    pub fn load_mentions_once(&mut self, cx: &mut Context<Self>) {
+        if self.live.mentions_asked
+            || self.workspace.is_demo()
+            || self.bridge.state() != ControllerState::Live
+        {
+            return;
+        }
+        self.live.mentions_asked = true;
+        let _ = self.live_send_cmd(BridgeCmd::LoadMentions, cx);
     }
 
     /// Synchronizes open tabs and current selection to the background session actor.
@@ -1001,6 +1049,23 @@ impl Store {
         }
     }
 
+    /// The newest message of `room` is in front of the reader. Returns whether that made an
+    /// unread room read.
+    pub fn seen(&mut self, room: &Id, cx: &mut Context<Self>) -> bool {
+        if self.is_unread(room) {
+            return self.mark_read(std::slice::from_ref(room), false, cx);
+        }
+        // Read here as it arrived, which the session cannot tell from being looked at.
+        if self.settings.report_read.0 && !self.bridge.is_offline() && !self.workspace.is_demo() {
+            let _ = self.bridge.send(BridgeCmd::MarkRead {
+                channel_id: room.clone(),
+                explicit: false,
+                persist: self.settings.remember_read,
+            });
+        }
+        false
+    }
+
     /// Marks rooms read here and in the session, which would otherwise count them again.
     pub fn mark_read(&mut self, rooms: &[Id], explicit: bool, cx: &mut Context<Self>) -> bool {
         let live = !self.bridge.is_offline() && !self.workspace.is_demo();
@@ -1240,10 +1305,10 @@ impl Store {
                 .is_some_and(|(room, message)| channel != room || id != message)
         };
         match list {
-            AlertList::Mentions => self
+            AlertList::Personal | AlertList::Broad => self
                 .live
                 .notifications
-                .retain(|n| kept(&n.channel_id, &n.message_id)),
+                .retain(|n| AlertList::of(n.ping) != list || kept(&n.channel_id, &n.message_id)),
             AlertList::Activity => self
                 .live
                 .activity
@@ -1551,6 +1616,7 @@ impl Store {
                     let layout = Box::new(self.layout().clone());
                     let _ = self.bridge.send(BridgeCmd::SyncLayout(layout));
                 }
+                self.live.mentions_asked = false;
                 self.live.relationships = relationships;
                 self.live.friends = friends;
                 self.live.presences = presences;
@@ -1643,6 +1709,15 @@ impl Store {
                         SessionUpdate::Interaction(update) => self.interaction(update, cx),
                         SessionUpdate::FriendsUpdated => social_changed = true,
                         SessionUpdate::NotificationsUpdated => social_changed = true,
+                        SessionUpdate::Alert {
+                            channel,
+                            post,
+                            ping,
+                        } => msg_events.push(StoreEvent::Alert {
+                            room: channel,
+                            post,
+                            ping,
+                        }),
                         _ => {}
                     }
                 }

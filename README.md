@@ -59,7 +59,7 @@ Available flags in `rust/build.ps1`:
 
 The script builds `houki.exe` in release mode, runs the workspace tests and optional benchmark, copies the unpacked build to `rust/artifacts/houki/` (or `-OutputDirectory`), and creates:
 
-- `rust/artifacts/houki-<version>-win-x64.zip` (currently `houki-0.11.0-dev-win-x64.zip`)
+- `rust/artifacts/houki-<version>-win-x64.zip` (currently `houki-0.1.0-win-x64.zip`)
 
 Archive contents:
 

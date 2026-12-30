@@ -704,6 +704,9 @@ impl Shell {
         });
         let front = self.notifications_view.iter().map(|(view, _)| view.clone());
         let views: Vec<_> = front.chain(split).collect();
+        // The sidebar shows them too, so not only while the page is open.
+        self.store
+            .update(cx, |store, cx| store.load_mentions_once(cx));
         if views.is_empty() {
             return;
         }
@@ -1865,6 +1868,15 @@ impl Shell {
         }
     }
 
+    /// Marks rooms read from outside of them.
+    fn read_rooms(&mut self, rooms: &[Id], cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            if store.mark_read(rooms, true, cx) {
+                cx.emit(StoreEvent::Sidebar);
+            }
+        });
+    }
+
     fn handle_notifications_event(
         &mut self,
         event: &NotificationsEvent,
@@ -1892,15 +1904,14 @@ impl Shell {
                                 .retain(|b| b.channel != room || b.message != message);
                         });
                     });
-                } else if *kind == crate::social::NotificationKind::Unread {
-                    let rooms = [room.clone()];
-                    self.store
-                        .update(cx, |store, cx| store.mark_read(&rooms, true, cx));
+                } else if *kind == crate::social::NotificationKind::Direct {
+                    self.read_rooms(std::slice::from_ref(room), cx);
                 } else {
-                    let list = if *kind == crate::social::NotificationKind::Activity {
-                        AlertList::Activity
-                    } else {
-                        AlertList::Mentions
+                    use crate::social::NotificationKind;
+                    let list = match kind {
+                        NotificationKind::Activity => AlertList::Activity,
+                        NotificationKind::Role | NotificationKind::Everyone => AlertList::Broad,
+                        _ => AlertList::Personal,
                     };
                     let message = Some((room.clone(), message.clone()));
                     self.store
@@ -1915,9 +1926,19 @@ impl Shell {
                         });
                     });
                 }
-                crate::social::NotificationsTab::Mentions => {
+                crate::social::NotificationsTab::ForYou => {
+                    let store = self.store.read(cx);
+                    let dms: Vec<Id> = live_models::unread_dms(store.workspace(), store.layout())
+                        .map(|room| room.channel.id.clone())
+                        .collect();
+                    self.read_rooms(&dms, cx);
                     self.store.update(cx, |store, cx| {
-                        store.forget_alerts(AlertList::Mentions, None, cx);
+                        store.forget_alerts(AlertList::Personal, None, cx);
+                    });
+                }
+                crate::social::NotificationsTab::Broad => {
+                    self.store.update(cx, |store, cx| {
+                        store.forget_alerts(AlertList::Broad, None, cx);
                     });
                 }
                 crate::social::NotificationsTab::Activity => {
@@ -1925,7 +1946,7 @@ impl Shell {
                         store.forget_alerts(AlertList::Activity, None, cx);
                     });
                 }
-                // Unreads are marked read one by one, and the others have nothing to clear.
+                // The others have nothing to clear.
                 _ => {}
             },
             NotificationsEvent::Refresh => {
@@ -1945,6 +1966,7 @@ impl Shell {
                             s.notifications_favorites_only.0 = on
                         }
                         NotificationPrefKey::Everyone => s.notify_everyone = on,
+                        NotificationPrefKey::Roles => s.notify_roles.0 = on,
                         NotificationPrefKey::Mentions => s.notify_mentions = on,
                         NotificationPrefKey::NotifyWhenFocused => s.notify_when_focused = on,
                         NotificationPrefKey::TrayNotify => s.tray_notify = on,

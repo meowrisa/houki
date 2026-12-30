@@ -41,6 +41,18 @@ mod shots {
 
     fn seed_badges_and_pins(store: &Entity<Store>, cx: &mut App) {
         store.update(cx, |store, cx| {
+            // Circles count mentions; announcements only has ordinary messages.
+            for (room, count) in [("studio/gameplay", 1250), ("studio/pixel-art", 12)] {
+                let post = Post::new("1", "mika", "Mika", "hey", chrono::Utc::now());
+                let item = aaacord_session::NotificationItem::from_post(
+                    room.into(),
+                    "studio".into(),
+                    &post,
+                    aaacord_state::alerts::Ping::You,
+                );
+                let waiting = std::iter::repeat_n(item, count);
+                store.live_mut().notifications.extend(waiting);
+            }
             store.edit([StoreEvent::Sidebar], cx, |space, _| {
                 if let Some(room) = space.room_mut("studio/announcements") {
                     room.unread = 12;

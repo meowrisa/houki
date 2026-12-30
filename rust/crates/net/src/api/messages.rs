@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 pub const HISTORY_PAGE_SIZE: usize = 60;
+/// The most channels [`Session::mark_read`] takes at once.
+pub const MAX_READS: usize = 100;
 const SILENT: u64 = 1 << 12;
 const VOICE_MESSAGE: u64 = 1 << 13;
 const BAD_LENGTH: Error = Error::Invalid("Enter a message up to 2,000 characters.");
@@ -263,6 +265,34 @@ impl Session {
     pub async fn typing(&self, channel: &str) -> Result<(), Error> {
         let path = format!("channels/{}/typing", id(channel)?);
         self.act(Method::Post, &path).await
+    }
+
+    /// Tells Discord each channel has been read up to its message, for at most
+    /// [`MAX_READS`] channels. Callers space these out.
+    pub async fn mark_read(&self, reads: &[(Id, Id)]) -> Result<(), Error> {
+        for (channel, message) in reads {
+            id(channel)?;
+            id(message)?;
+        }
+        match reads {
+            [] => Ok(()),
+            [(channel, message)] => {
+                let path = format!("channels/{channel}/messages/{message}/ack");
+                self.post(&path, &json!({ "token": null })).await.map(drop)
+            }
+            _ if reads.len() > MAX_READS => Err(Error::Invalid("Too many channels at once.")),
+            _ => {
+                let states: Vec<Value> = reads
+                    .iter()
+                    .map(|(channel, message)| {
+                        json!({"channel_id": &**channel, "message_id": &**message,
+                               "read_state_type": 0})
+                    })
+                    .collect();
+                let body = json!({ "read_states": states });
+                self.post("read-states/ack-bulk", &body).await.map(drop)
+            }
+        }
     }
 
     pub async fn pin(&self, channel: &str, message: &str, pin: bool) -> Result<(), Error> {

@@ -14,7 +14,7 @@
 //! Without it emoji fall back to the system font or a placeholder; nothing is downloaded.
 //!
 //! Cache and decode limits: emoji and avatars share a cache of
-//! 320 pictures or 8 MiB, animated emoji one of 256 or 48 MiB, message pictures one of 64 or
+//! 1024 pictures or 16 MiB, animated emoji one of 256 or 48 MiB, message pictures one of 64 or
 //! 96 MiB; a source file may be at most 8 MiB, 12000 pixels a side and 32 million pixels,
 //! and is scaled to 1280.
 
@@ -42,8 +42,10 @@ const MAX_SIDE: u32 = 12_000;
 const MAX_PIXELS: u64 = 32_000_000;
 const PICTURE_EDGE: u32 = 1280;
 
-const SMALL_ENTRIES: usize = 320;
-const SMALL_BYTES: usize = 8 * 1024 * 1024;
+/// Room for the longest friends list (1000 people at 64 pixels, 16 KiB each). Every row of it
+/// is drawn at once, so a smaller cache would drop and fetch pictures that are on screen.
+const SMALL_ENTRIES: usize = 1024;
+const SMALL_BYTES: usize = 16 * 1024 * 1024;
 const LARGE_ENTRIES: usize = 64;
 const LARGE_BYTES: usize = 96 * 1024 * 1024;
 /// Animated emoji, with all their frames.
@@ -357,6 +359,16 @@ fn icon(source: &Source, address: &str, cx: &mut App) -> Option<Arc<RenderImage>
     });
     fetch(source.clone(), task, cx);
     None
+}
+
+/// Whether an icon that is not ready can still arrive, rather than having failed or being
+/// turned off.
+pub(crate) fn awaited(source: &Source, cx: &mut App) -> bool {
+    let fetched = cx
+        .try_global::<Icons>()
+        .is_some_and(|icons| icons.signed_in && icons.allowed)
+        && MediaServices::of(cx).loader.is_some();
+    fetched && matches!(peek(source, cx), Remote::Loading | Remote::Unasked)
 }
 
 /// How far a remote picture has got.

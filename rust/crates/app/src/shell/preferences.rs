@@ -172,15 +172,16 @@ impl SoundKind {
 /// Validates notification delivery options before sending a test alert.
 fn test_alert_error(draft: &Settings) -> Option<&'static str> {
     if draft.notify_none {
-        return Some("Notifications are set to None.");
+        return Some("Notifications are muted.");
     }
     if draft.notify == Alerts::Off
         || !(draft.notify_server_messages
             || draft.notify_direct_messages
             || draft.notify_everyone
+            || draft.notify_roles.0
             || draft.notify_mentions)
     {
-        return Some("Notifications are set to Nothing.");
+        return Some("Choose something to be notified about.");
     }
     if !draft.tray_notify && !draft.notify_sound && !draft.popup && !draft.flash {
         return Some("Select at least one alert.");
@@ -1613,6 +1614,13 @@ impl Render for Preferences {
                             draft.report_typing,
                             |s, on| s.report_typing = on,
                             cx,
+                        ))
+                        .child(self.check(
+                            "priv-report-read",
+                            "Mark messages read on Discord too",
+                            draft.report_read.0,
+                            |s, on| s.report_read.0 = on,
+                            cx,
                         )),
                     &c,
                 );
@@ -1647,18 +1655,6 @@ impl Render for Preferences {
                     "Delivery",
                     div()
                         .child(self.check(
-                            "notif-server",
-                            "Server messages",
-                            draft.notify_server_messages,
-                            |s, on| {
-                                s.notify_server_messages = on;
-                                if on {
-                                    s.notify = Alerts::MentionsAndDms;
-                                }
-                            },
-                            cx,
-                        ))
-                        .child(self.check(
                             "notif-dm",
                             "Direct messages",
                             draft.notify_direct_messages,
@@ -1671,20 +1667,8 @@ impl Render for Preferences {
                             cx,
                         ))
                         .child(self.check(
-                            "notif-everyone",
-                            "@everyone and @here in servers",
-                            draft.notify_everyone,
-                            |s, on| {
-                                s.notify_everyone = on;
-                                if on {
-                                    s.notify = Alerts::MentionsAndDms;
-                                }
-                            },
-                            cx,
-                        ))
-                        .child(self.check(
                             "notif-mentions",
-                            "Personal mentions",
+                            "Direct mentions and replies",
                             draft.notify_mentions,
                             |s, on| {
                                 s.notify_mentions = on;
@@ -1695,57 +1679,93 @@ impl Render for Preferences {
                             cx,
                         ))
                         .child(self.check(
+                            "notif-roles",
+                            "Role mentions",
+                            draft.notify_roles.0,
+                            |s, on| {
+                                s.notify_roles.0 = on;
+                                if on {
+                                    s.notify = Alerts::MentionsAndDms;
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(self.check(
+                            "notif-everyone",
+                            "@everyone and @here",
+                            draft.notify_everyone,
+                            |s, on| {
+                                s.notify_everyone = on;
+                                if on {
+                                    s.notify = Alerts::MentionsAndDms;
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(self.check(
+                            "notif-server",
+                            "Other server messages",
+                            draft.notify_server_messages,
+                            |s, on| {
+                                s.notify_server_messages = on;
+                                if on {
+                                    s.notify = Alerts::MentionsAndDms;
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(self.check(
                             "notif-favorites",
-                            "Only favorite servers",
+                            "Favorite servers only",
                             draft.notify_favorites_only.0,
                             |s, on| s.notify_favorites_only.0 = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-when-focused",
-                            "Notify while focused",
+                            "Notify while Houki is focused",
                             draft.notify_when_focused,
                             |s, on| s.notify_when_focused = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-tray",
-                            "Windows tray notification",
+                            "Windows notification",
                             draft.tray_notify,
                             |s, on| s.tray_notify = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-sound",
-                            "Noise notification (sound)",
+                            "Sound",
                             draft.notify_sound,
                             |s, on| s.notify_sound = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-popup",
-                            "Desktop popup",
+                            "In-app popup",
                             draft.popup,
                             |s, on| s.popup = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-flash",
-                            "Flash the taskbar",
+                            "Flash taskbar",
                             draft.flash,
                             |s, on| s.flash = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-none",
-                            "None (silence all notifications)",
+                            "Mute all notifications",
                             draft.notify_none,
                             |s, on| s.notify_none = on,
                             cx,
                         ))
                         .child(self.check(
                             "notif-preview",
-                            "Preview sender and text",
+                            "Show sender and message",
                             draft.show_preview,
                             |s, on| s.show_preview = on,
                             cx,
@@ -2110,7 +2130,7 @@ mod tests {
         prefs.update(cx, |p, cx| {
             p.edit(cx, |d| d.notify_none = true);
             assert!(!p.test_alert(cx));
-            assert_eq!(p.feedback().as_ref(), "Notifications are set to None.");
+            assert_eq!(p.feedback().as_ref(), "Notifications are muted.");
         });
         // No trigger enabled blocks test alert.
         prefs.update(cx, |p, cx| {
@@ -2122,7 +2142,10 @@ mod tests {
                 d.notify_mentions = false;
             });
             assert!(!p.test_alert(cx));
-            assert_eq!(p.feedback().as_ref(), "Notifications are set to Nothing.");
+            assert_eq!(
+                p.feedback().as_ref(),
+                "Choose something to be notified about."
+            );
         });
         // No delivery mechanism blocks test alert.
         prefs.update(cx, |p, cx| {

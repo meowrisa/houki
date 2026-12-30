@@ -296,7 +296,7 @@ pub fn menu(
                 .item("Threads…", Cmd::ToggleThreads)
                 .enabled(room.is_some_and(super::header::has_threads))
                 .into(),
-            run(table, "Mark read on this PC", Action::MarkChannel)
+            run(table, "Mark read", Action::MarkChannel)
                 .enabled(room_id.is_some())
                 .into(),
             table
@@ -397,11 +397,7 @@ pub fn row_menu(
                     )
                     .into(),
             );
-            entries.push(
-                table
-                    .item("Mark read on this PC", Cmd::MarkRead(id.clone()))
-                    .into(),
-            );
+            entries.push(table.item("Mark read", Cmd::MarkRead(id.clone())).into());
             entries.push(
                 table
                     .item("Copy channel ID", Cmd::CopyId(id.clone()))
@@ -417,7 +413,7 @@ pub fn row_menu(
             }
             entries.push(
                 table
-                    .item("Mark group read on this PC", Cmd::MarkGroup(id.clone()))
+                    .item("Mark group read", Cmd::MarkGroup(id.clone()))
                     .into(),
             );
             if &*id != DM_GROUP_ID {

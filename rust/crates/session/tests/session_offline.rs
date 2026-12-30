@@ -365,6 +365,75 @@ fn post_json(id: &str, channel_id: &str, user_id: &str, content: &str) -> Value 
     })
 }
 
+#[test]
+fn mentions_are_told_apart_and_alert_in_channels_never_opened() {
+    use aaacord_session::NotificationItem;
+    use aaacord_state::alerts::Ping;
+
+    let mut reducer = SessionReducer::new(SELF_ID);
+    let mut workspace = Workspace::new(SELF_ID, "Alice");
+    let mut layout = Layout::default();
+    let settings = Settings {
+        notify_everyone: false,
+        ..Settings::default()
+    };
+    let ctx = DispatchContext::new(&settings, Utc::now(), Instant::now());
+    reducer.apply("READY", &ready_payload(), &mut workspace, &mut layout, ctx);
+    let mut send = |id: &str, change: &dyn Fn(&mut Value)| {
+        let mut post = post_json(id, CHAN_GENERAL, OTHER_ID, "hi");
+        change(&mut post);
+        let updates = reducer.apply("MESSAGE_CREATE", &post, &mut workspace, &mut layout, ctx);
+        let alert = updates.into_iter().find_map(|u| match u {
+            SessionUpdate::Alert { post, ping, .. } => Some((post.id.clone(), ping)),
+            _ => None,
+        });
+        let listed = reducer
+            .notifications()
+            .iter()
+            .find(|n| &*n.message_id == id);
+        (listed.map(|n| (n.ping, n.reply)), alert)
+    };
+    let me = json!([{"id": SELF_ID, "username": "alice"}]);
+    let them = json!({"id": "1", "channel_id": CHAN_GENERAL, "content": "x",
+        "timestamp": "2026-12-28T12:00:00Z", "author": {"id": OTHER_ID, "username": "bob"}});
+
+    // The channel was never opened, so it keeps no messages, and still alerts.
+    let (listed, alert) = send("600000000000000101", &|p| p["mentions"] = me.clone());
+    assert_eq!(listed, Some((Ping::You, false)));
+    assert_eq!(alert, Some(("600000000000000101".into(), Some(Ping::You))));
+    let (listed, alert) = send("600000000000000102", &|p| {
+        p["mention_roles"] = json!([ROLE_MOD]);
+    });
+    assert_eq!(listed, Some((Ping::Role, false)));
+    assert_eq!(alert, None, "role mentions alert only on request");
+    let (listed, alert) = send("600000000000000103", &|p| {
+        p["mention_everyone"] = json!(true)
+    });
+    assert_eq!(listed, Some((Ping::Everyone, false)));
+    assert_eq!(alert, None, "turned off above");
+    let (listed, alert) = send("600000000000000104", &|p| {
+        p["type"] = json!(19);
+        p["referenced_message"] = them.clone();
+    });
+    assert_eq!((listed, alert), (None, None), "a reply to someone else");
+
+    // Clearing one list leaves the other, and what Discord sends is added without doubles.
+    reducer.forget_alerts(AlertList::Broad, None);
+    let left = reducer.notifications().to_vec();
+    assert_eq!(left.len(), 1);
+    let older = NotificationItem {
+        message_id: "600000000000000100".into(),
+        ..left[0].clone()
+    };
+    reducer.merge_notifications(vec![older, left[0].clone()]);
+    let ids: Vec<_> = reducer
+        .notifications()
+        .iter()
+        .map(|n| &*n.message_id)
+        .collect();
+    assert_eq!(ids, ["600000000000000101", "600000000000000100"]);
+}
+
 #[tokio::test]
 async fn offline_mode_refuses_network_calls_and_never_touches_real_transports() {
     let guard = Arc::new(TransportGuard::offline());
@@ -2701,4 +2770,112 @@ fn reducer_syncs_voice_listeners_on_channel_and_member_updates() {
             .as_ref(),
         "Rob"
     );
+}
+
+#[test]
+fn reads_are_reported_together_spaced_and_tried_again() {
+    use aaacord_net::error::{Error, Rejection, Uncertain};
+    use aaacord_session::{READ_DELAY, READ_SPACING, ReadReports};
+    let start = Instant::now();
+    let mut reads = ReadReports::new();
+    assert_eq!(reads.next_due(), None);
+    reads.queue("friends".into(), "5".into(), start);
+    assert_eq!(reads.next_due(), None, "pages have nothing to report");
+    reads.queue("1".into(), "20".into(), start);
+    reads.queue("1".into(), "100".into(), start);
+    reads.queue("1".into(), "30".into(), start);
+    reads.queue("2".into(), "7".into(), start);
+    assert_eq!(reads.take_due(start), None);
+    let sent = start + READ_DELAY;
+    let batch = reads.take_due(sent).expect("due");
+    let both = [("1".into(), "100".into()), ("2".into(), "7".into())];
+    assert_eq!(batch.reads, both);
+
+    // One at a time, and not at once after the last.
+    reads.queue("1".into(), "101".into(), sent);
+    assert_eq!(reads.next_due(), None);
+    let lost = Err(Error::Uncertain(Uncertain::Network));
+    assert_eq!(reads.finish(batch, lost, sent), None);
+    let due = reads.next_due().expect("another try");
+    assert!(due > sent + READ_SPACING);
+    let batch = reads.take_due(due).expect("due");
+    let both = [("1".into(), "101".into()), ("2".into(), "7".into())];
+    assert_eq!(batch.reads, both, "the newer read stays");
+
+    // A limit is waited out.
+    let wait = Duration::from_secs(40);
+    let limited = Err(Error::RateLimited {
+        retry_after: wait,
+        local: false,
+    });
+    assert_eq!(reads.finish(batch, limited, due), None);
+    assert_eq!(reads.next_due(), Some(due + wait));
+
+    // An answer for an earlier account changes nothing.
+    let batch = reads.take_due(due + wait).expect("due");
+    reads.reset();
+    let ended = || Err(Error::SessionRejected(Rejection::SessionExpired));
+    assert_eq!(reads.finish(batch, ended(), due), None);
+    reads.queue("3".into(), "9".into(), start);
+    let batch = reads.take_due(sent).expect("due");
+    assert_eq!(
+        reads.finish(batch, ended(), sent),
+        Some(Rejection::SessionExpired)
+    );
+
+    // Hundreds of channels go out in parts, and lost ones are given up in the end.
+    let mut reads = ReadReports::new();
+    for channel in 1..=150 {
+        reads.queue(channel.to_string().as_str().into(), "5".into(), start);
+    }
+    let batch = reads.take_due(sent).expect("due");
+    assert_eq!(batch.reads.len(), 100);
+    reads.finish(batch, Ok(()), sent);
+    assert_eq!(reads.next_due(), Some(sent + READ_SPACING));
+    let mut tries = 0;
+    while let Some(due) = reads.next_due() {
+        let batch = reads.take_due(due).expect("due");
+        assert_eq!(batch.reads.len(), 50);
+        reads.finish(batch, Err(Error::Uncertain(Uncertain::Timeout)), due);
+        tries += 1;
+    }
+    assert_eq!(tries, 3);
+}
+
+#[test]
+fn only_news_to_discord_is_reported() {
+    use aaacord_session::read_channel;
+    let mut workspace = Workspace::new(SELF_ID, "alice");
+    let mut layout = Layout::default();
+    let mut directory = aaacord_directory::Directory::new(SELF_ID);
+    let mut channel = Channel::new(CHAN_GENERAL, "general", RoomKind::Text);
+    channel.last_id = Some("50".into());
+    workspace.put_group(aaacord_state::Group::new(GUILD_ID, "Guild"));
+    workspace.add_channel(GUILD_ID, channel);
+    let mut read = |workspace: &mut Workspace, directory: &mut _, explicit| {
+        read_channel(
+            workspace,
+            &mut layout,
+            directory,
+            CHAN_GENERAL,
+            explicit,
+            true,
+        )
+    };
+    assert_eq!(
+        read(&mut workspace, &mut directory, true),
+        None,
+        "no read state, and nothing new"
+    );
+    directory.set_read(CHAN_GENERAL, "40");
+    assert_eq!(
+        read(&mut workspace, &mut directory, true).as_deref(),
+        Some("50")
+    );
+    assert_eq!(
+        read(&mut workspace, &mut directory, true),
+        None,
+        "told once"
+    );
+    assert_eq!(read(&mut workspace, &mut directory, false), None);
 }

@@ -205,36 +205,32 @@ pub fn validate_friend_username(raw: &str) -> Result<String, &'static str> {
 /// Tabs in the Notifications panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NotificationsTab {
-    Unreads,
+    /// Unread direct messages, and mentions of and replies to the user.
     #[default]
-    Mentions,
+    ForYou,
+    /// `@everyone`, `@here` and role mentions.
+    Broad,
     /// Recent direct messages and mentions received while connected.
     Activity,
     Bookmarks,
-    Reminders,
-    Scheduled,
     Settings,
 }
 
 impl NotificationsTab {
-    pub const ALL: [NotificationsTab; 7] = [
-        NotificationsTab::Unreads,
-        NotificationsTab::Mentions,
+    pub const ALL: [NotificationsTab; 5] = [
+        NotificationsTab::ForYou,
+        NotificationsTab::Broad,
         NotificationsTab::Activity,
         NotificationsTab::Bookmarks,
-        NotificationsTab::Reminders,
-        NotificationsTab::Scheduled,
         NotificationsTab::Settings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            NotificationsTab::Unreads => "Unreads",
-            NotificationsTab::Mentions => "Mentions",
+            NotificationsTab::ForYou => "For You",
+            NotificationsTab::Broad => "Mentions",
             NotificationsTab::Activity => "Activity",
             NotificationsTab::Bookmarks => "Bookmarks",
-            NotificationsTab::Reminders => "Reminders",
-            NotificationsTab::Scheduled => "Scheduled",
             NotificationsTab::Settings => "Settings",
         }
     }
@@ -242,9 +238,13 @@ impl NotificationsTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationKind {
-    Unread,
+    /// A conversation with unread messages.
+    Direct,
     Mention,
     Reply,
+    Role,
+    /// `@everyone` or `@here`.
+    Everyone,
     Activity,
     Bookmark,
 }
@@ -252,9 +252,11 @@ pub enum NotificationKind {
 impl NotificationKind {
     pub fn label(self) -> &'static str {
         match self {
-            NotificationKind::Unread => "Unread",
+            NotificationKind::Direct => "Direct message",
             NotificationKind::Mention => "Mention",
             NotificationKind::Reply => "Reply",
+            NotificationKind::Role => "Role mention",
+            NotificationKind::Everyone => "@everyone",
             NotificationKind::Activity => "Activity",
             NotificationKind::Bookmark => "Bookmark",
         }
@@ -265,10 +267,12 @@ impl NotificationKind {
     }
 }
 
-/// One row in the Unreads, Mentions/Activity, or Bookmarks list.
+/// One row in any of the lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationEntry {
     pub room: Id,
+    /// The server it came from; empty for direct messages and where it is not known.
+    pub guild: Id,
     pub message: Id,
     pub group: Text,
     pub room_label: Text,
@@ -345,6 +349,7 @@ pub struct NotificationPrefs {
     pub server_messages: bool,
     pub direct_messages: bool,
     pub everyone: bool,
+    pub roles: bool,
     pub mentions: bool,
     pub notify_when_focused: bool,
     pub tray_notify: bool,
@@ -363,6 +368,7 @@ impl Default for NotificationPrefs {
             server_messages: false,
             direct_messages: true,
             everyone: true,
+            roles: false,
             mentions: true,
             notify_when_focused: false,
             tray_notify: true,
@@ -381,31 +387,34 @@ impl Default for NotificationPrefs {
 pub struct NotificationsModel {
     pub signed_in: bool,
     pub busy: bool,
-    pub unreads: Vec<NotificationEntry>,
-    pub mentions: Vec<NotificationEntry>,
+    pub for_you: Vec<NotificationEntry>,
+    pub broad: Vec<NotificationEntry>,
     pub activity: Vec<NotificationEntry>,
     pub bookmarks: Vec<NotificationEntry>,
     pub notice: Option<SharedString>,
     pub notice_error: bool,
     pub prefs: NotificationPrefs,
-    /// List only what comes from favorite servers.
+    /// Leave out servers that are no favorite. Direct messages stay.
     pub favorites_only: bool,
-    /// The channels of favorite servers.
-    pub favorite_rooms: HashSet<Id>,
+    pub favorite_servers: HashSet<Id>,
 }
 
 impl NotificationsModel {
     pub fn list(&self, tab: NotificationsTab, query: &str) -> Vec<&NotificationEntry> {
         let source = match tab {
-            NotificationsTab::Unreads => &self.unreads,
-            NotificationsTab::Mentions => &self.mentions,
+            NotificationsTab::ForYou => &self.for_you,
+            NotificationsTab::Broad => &self.broad,
             NotificationsTab::Activity => &self.activity,
             NotificationsTab::Bookmarks => &self.bookmarks,
             _ => return Vec::new(),
         };
         source
             .iter()
-            .filter(|item| !self.favorites_only || self.favorite_rooms.contains(&item.room))
+            .filter(|item| {
+                !self.favorites_only
+                    || item.guild.is_empty()
+                    || self.favorite_servers.contains(&item.guild)
+            })
             .take(MAX_NOTIFICATIONS)
             .filter(|item| item.matches_query(query))
             .collect()
@@ -816,59 +825,23 @@ pub mod demo {
         NotificationsModel {
             signed_in: true,
             busy: false,
-            unreads: vec![
+            for_you: vec![
                 NotificationEntry {
                     room: "dm/nico".into(),
+                    guild: "".into(),
                     message: "m1".into(),
                     group: "Direct Messages".into(),
                     room_label: "nico".into(),
                     author: "nico".into(),
                     text: "This is a local conversation. Try sending a message or opening another tab.".into(),
                     at: ts(20, 54),
-                    kind: NotificationKind::Unread,
+                    kind: NotificationKind::Direct,
                     loaded: true,
                     face: None,
                 },
-                NotificationEntry {
-                    room: "studio/general".into(),
-                    message: "m2".into(),
-                    group: "Nightshift Studio".into(),
-                    room_label: "#general".into(),
-                    author: "Rowan".into(),
-                    text: "Playtest starts at eight. Bring headphones! 🎧".into(),
-                    at: ts(21, 12),
-                    kind: NotificationKind::Unread,
-                    loaded: true,
-                    face: None,
-                },
-                NotificationEntry {
-                    room: "systems/graphics".into(),
-                    message: "m3".into(),
-                    group: "Systems Club".into(),
-                    room_label: "#graphics".into(),
-                    author: "nico".into(),
-                    text: "The frame capture is ready. The new batcher saves two draw calls.".into(),
-                    at: ts(21, 17),
-                    kind: NotificationKind::Unread,
-                    loaded: true,
-                    face: None,
-                },
-                NotificationEntry {
-                    room: "radio/new-releases".into(),
-                    message: "m4".into(),
-                    group: "Radio Room".into(),
-                    room_label: "#new-releases".into(),
-                    author: "Rowan".into(),
-                    text: "This is a local conversation. Try sending a message or opening another tab.".into(),
-                    at: ts(20, 54),
-                    kind: NotificationKind::Unread,
-                    loaded: true,
-                    face: None,
-                },
-            ],
-            mentions: vec![
                 NotificationEntry {
                     room: "studio/pixel-art".into(),
+                    guild: "studio".into(),
                     message: "m10".into(),
                     group: "Nightshift Studio".into(),
                     room_label: "#pixel-art".into(),
@@ -881,6 +854,7 @@ pub mod demo {
                 },
                 NotificationEntry {
                     room: "studio/general".into(),
+                    guild: "studio".into(),
                     message: "m11".into(),
                     group: "Nightshift Studio".into(),
                     room_label: "#general".into(),
@@ -892,9 +866,38 @@ pub mod demo {
                     face: None,
                 },
             ],
+            broad: vec![
+                NotificationEntry {
+                    room: "systems/graphics".into(),
+                    guild: "systems".into(),
+                    message: "m3".into(),
+                    group: "Systems Club".into(),
+                    room_label: "#graphics".into(),
+                    author: "nico".into(),
+                    text: "@Reviewers the new batcher saves two draw calls. Please take a look.".into(),
+                    at: ts(21, 17),
+                    kind: NotificationKind::Role,
+                    loaded: true,
+                    face: None,
+                },
+                NotificationEntry {
+                    room: "studio/general".into(),
+                    guild: "studio".into(),
+                    message: "m2".into(),
+                    group: "Nightshift Studio".into(),
+                    room_label: "#general".into(),
+                    author: "Rowan".into(),
+                    text: "@everyone Playtest starts at eight. Bring headphones! 🎧".into(),
+                    at: ts(21, 12),
+                    kind: NotificationKind::Everyone,
+                    loaded: true,
+                    face: None,
+                },
+            ],
             activity: vec![
                 NotificationEntry {
                     room: "systems/graphics".into(),
+                    guild: "systems".into(),
                     message: "m12".into(),
                     group: "Systems Club".into(),
                     room_label: "#graphics".into(),
@@ -909,6 +912,7 @@ pub mod demo {
             bookmarks: vec![
                 NotificationEntry {
                     room: "studio/pixel-art".into(),
+                    guild: "studio".into(),
                     message: "b1".into(),
                     group: "Nightshift Studio".into(),
                     room_label: "#pixel-art".into(),
@@ -921,6 +925,7 @@ pub mod demo {
                 },
                 NotificationEntry {
                     room: "systems/news".into(),
+                    guild: "systems".into(),
                     message: "b2".into(),
                     group: "Systems Club".into(),
                     room_label: "#news".into(),
@@ -936,7 +941,7 @@ pub mod demo {
             notice_error: false,
             prefs: NotificationPrefs::default(),
             favorites_only: false,
-            favorite_rooms: HashSet::new(),
+            favorite_servers: HashSet::new(),
         }
     }
 

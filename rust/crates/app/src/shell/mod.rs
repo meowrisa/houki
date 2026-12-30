@@ -316,8 +316,11 @@ impl Shell {
             if !window.is_window_active() {
                 this.held.clear();
                 window.focus(&this.focus, cx);
-            } else if this.modal.is_none() && this.prompt.is_none() {
-                this.focus_room(window, cx);
+            } else {
+                if this.modal.is_none() && this.prompt.is_none() {
+                    this.focus_room(window, cx);
+                }
+                this.note_seen(window, cx);
             }
         });
         let resized = cx.observe_window_bounds(window, |this, window, cx| {
@@ -619,6 +622,40 @@ impl Shell {
             .ok();
     }
 
+    /// The alert for a message that just arrived, unless the settings or what the reader is
+    /// looking at speak against one.
+    fn alert_for(
+        &self,
+        room_id: &Id,
+        post: &aaacord_types::Post,
+        ping: Option<aaacord_state::alerts::Ping>,
+        app_focused: bool,
+        cx: &App,
+    ) -> Option<alerts::AlertPayload> {
+        let store = self.store.read(cx);
+        let room = store.room(room_id)?;
+        let settings = store.settings();
+        let context = aaacord_state::alerts::AlertContext {
+            self_id: store.workspace().id(),
+            app_focused,
+            room_active: self.chrome.room.as_ref() == Some(room_id),
+            ping,
+        };
+        if !alerts::AlertManager::should_alert(settings, store.layout(), room, post, context) {
+            return None;
+        }
+        let mut payload = alerts::format_alert(
+            settings,
+            &room.group_name,
+            Some(&room.label()),
+            post.nickname.as_ref().unwrap_or(&post.author),
+            &post.text,
+            ping.is_some(),
+        );
+        payload.room_id = Some(room_id.clone());
+        Some(payload)
+    }
+
     pub(super) fn dispatch_alert(
         &mut self,
         settings: &Settings,
@@ -894,54 +931,13 @@ impl Shell {
                 }
                 cx.notify();
             }
-            StoreEvent::Messages {
-                room,
-                change: crate::store::MessageChange::Added(message_id),
-            } => {
-                if self.interactive {
-                    let candidate = {
-                        let s = store.read(cx);
-                        if s.workspace().is_demo() {
-                            None
-                        } else if let Some(r) = s.room(room)
-                            && let Some(post) = r.messages.iter().find(|p| &p.id == message_id)
-                        {
-                            let self_id = s.workspace().id();
-                            let mentioned = post.mentions.iter().any(|(id, _)| id == self_id);
-                            let ctx = aaacord_state::alerts::AlertContext {
-                                self_id,
-                                app_focused: window.is_window_active(),
-                                room_active: self.chrome.room.as_ref() == Some(room),
-                                mention: mentioned || post.reply_to.is_some(),
-                                direct_mention: mentioned,
-                            };
-                            if alerts::AlertManager::should_alert(
-                                s.settings(),
-                                s.layout(),
-                                r,
-                                post,
-                                ctx,
-                            ) {
-                                let mut payload = alerts::format_alert(
-                                    s.settings(),
-                                    &r.group_name,
-                                    Some(&r.label()),
-                                    post.nickname.as_ref().unwrap_or(&post.author),
-                                    &post.text,
-                                    ctx.mention || ctx.direct_mention,
-                                );
-                                payload.room_id = Some(room.clone());
-                                Some((s.settings().clone(), payload))
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((settings, payload)) = candidate {
-                        self.dispatch_alert(&settings, true, payload, cx);
-                    }
+            StoreEvent::Alert { room, post, ping } => {
+                let focused = window.is_window_active();
+                if self.interactive
+                    && let Some(payload) = self.alert_for(room, post, *ping, focused, cx)
+                {
+                    let settings = store.read(cx).settings().clone();
+                    self.dispatch_alert(&settings, true, payload, cx);
                 }
             }
             StoreEvent::LiveStatus => {
@@ -950,24 +946,19 @@ impl Shell {
                 self.drop_notice(cx);
                 self.show_visible_rooms(cx);
             }
-            StoreEvent::Messages {
-                room,
-                change: crate::store::MessageChange::Reset,
-            } => {
-                // Its messages have arrived in front of the reader.
-                let read = self.interactive
-                    && self.chrome.room.as_ref() == Some(room)
-                    && window.is_window_active()
-                    && store
-                        .read(cx)
-                        .room(room)
-                        .is_some_and(|r| r.loaded && r.unread > 0);
-                if read && !store.read(cx).workspace().is_demo() {
-                    store.update(cx, |store, cx| {
-                        if store.mark_read(std::slice::from_ref(room), false, cx) {
-                            cx.emit(StoreEvent::Sidebar);
-                        }
-                    });
+            // Its messages, or a new one, have arrived in front of the reader.
+            StoreEvent::Messages { room, change } if self.chrome.room.as_ref() == Some(room) => {
+                let new = match change {
+                    crate::store::MessageChange::Reset => true,
+                    // Following by hand leaves a new message below the others.
+                    crate::store::MessageChange::Added(_) => {
+                        store.read(cx).settings().follow
+                            != aaacord_state::settings::FollowNew::Manual
+                    }
+                    _ => false,
+                };
+                if new {
+                    self.note_seen(window, cx);
                 }
             }
             // Panes and embedded views handle these themselves.
@@ -983,6 +974,30 @@ impl Shell {
             | StoreEvent::Pins(_)
             | StoreEvent::MessageLog => {}
         }
+    }
+
+    /// Marks the room in front read if the reader can see its newest message.
+    fn note_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.interactive || !window.is_window_active() || self.chrome.page {
+            return;
+        }
+        let Some(room) = self.chrome.room.clone() else {
+            return;
+        };
+        let store = self.store.read(cx);
+        let loaded = store.room(&room).is_some_and(|r| r.loaded && r.at_latest);
+        let at_end = self.rooms.get(&room).is_some_and(|views| {
+            let list = views.conversation.read(cx).list();
+            list.read(cx).at_end()
+        });
+        if !loaded || !at_end || store.workspace().is_demo() {
+            return;
+        }
+        self.store.update(cx, |store, cx| {
+            if store.seen(&room, cx) {
+                cx.emit(StoreEvent::Sidebar);
+            }
+        });
     }
 
     /// Brings the shell up to date with the store: the room in front, its views and title.
@@ -1104,6 +1119,7 @@ impl Shell {
                     this.open_media_library(window, cx);
                 }
                 ConversationEvent::Notice(text) => this.tell(text.clone(), cx),
+                ConversationEvent::ReachedEnd => this.note_seen(window, cx),
                 ConversationEvent::Link(Link::Channel(id)) => {
                     let id = Id::from(id.as_ref());
                     if this.store.read(cx).room(&id).is_some() {

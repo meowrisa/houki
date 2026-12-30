@@ -23,6 +23,7 @@ pub enum NotificationPrefKey {
     ServerMessages,
     DirectMessages,
     Everyone,
+    Roles,
     Mentions,
     NotifyWhenFocused,
     TrayNotify,
@@ -73,7 +74,7 @@ impl NotificationsView {
         });
         Self {
             model,
-            tab: NotificationsTab::Unreads,
+            tab: NotificationsTab::default(),
             search,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
@@ -271,26 +272,21 @@ impl NotificationsView {
                 .into_any_element()
         };
 
+        let heading = |text: &'static str| {
+            div()
+                .mb(px(2.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.faint)
+                .child(text)
+        };
+
         div()
             .flex()
             .flex_col()
             .gap(px(4.))
             .max_w(px(460.))
-            .child(
-                div()
-                    .mb(px(2.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.faint)
-                    .child("Choose what notifies you and how."),
-            )
-            .child(toggle(
-                "pref-server-msgs",
-                "Server messages",
-                p.server_messages,
-                NotificationPrefKey::ServerMessages,
-                cx,
-            ))
+            .child(heading("Notify me about"))
             .child(toggle(
                 "pref-dms",
                 "Direct messages",
@@ -299,73 +295,88 @@ impl NotificationsView {
                 cx,
             ))
             .child(toggle(
-                "pref-everyone",
-                "@everyone and @here in servers",
-                p.everyone,
-                NotificationPrefKey::Everyone,
-                cx,
-            ))
-            .child(toggle(
                 "pref-mentions",
-                "Personal mentions",
+                "Direct mentions and replies",
                 p.mentions,
                 NotificationPrefKey::Mentions,
                 cx,
             ))
             .child(toggle(
+                "pref-roles",
+                "Role mentions",
+                p.roles,
+                NotificationPrefKey::Roles,
+                cx,
+            ))
+            .child(toggle(
+                "pref-everyone",
+                "@everyone and @here",
+                p.everyone,
+                NotificationPrefKey::Everyone,
+                cx,
+            ))
+            .child(toggle(
+                "pref-server-msgs",
+                "Other server messages",
+                p.server_messages,
+                NotificationPrefKey::ServerMessages,
+                cx,
+            ))
+            .child(toggle(
                 "pref-favorites",
-                "Only favorite servers",
+                "Favorite servers only",
                 p.favorites_only,
                 NotificationPrefKey::FavoritesOnly,
                 cx,
             ))
+            .child(heading("How").mt(px(8.)))
             .child(toggle(
-                "pref-focused",
-                "Notify while focused",
-                p.notify_when_focused,
-                NotificationPrefKey::NotifyWhenFocused,
+                "pref-popup",
+                "In-app popup",
+                p.popup,
+                NotificationPrefKey::Popup,
                 cx,
             ))
             .child(toggle(
                 "pref-tray",
-                "Windows tray notification",
+                "Windows notification",
                 p.tray_notify,
                 NotificationPrefKey::TrayNotify,
                 cx,
             ))
             .child(toggle(
                 "pref-sound",
-                "Noise notification (sound)",
+                "Sound",
                 p.sound,
                 NotificationPrefKey::Sound,
                 cx,
             ))
             .child(toggle(
-                "pref-popup",
-                "Desktop popup",
-                p.popup,
-                NotificationPrefKey::Popup,
-                cx,
-            ))
-            .child(toggle(
                 "pref-flash",
-                "Flash the taskbar",
+                "Flash taskbar",
                 p.flash,
                 NotificationPrefKey::Flash,
                 cx,
             ))
             .child(toggle(
-                "pref-silence",
-                "None (silence all notifications)",
-                p.silence_all,
-                NotificationPrefKey::SilenceAll,
+                "pref-preview",
+                "Show sender and message",
+                p.show_preview,
+                NotificationPrefKey::ShowPreview,
                 cx,
             ))
             .child(toggle(
-                "pref-preview",
-                "Preview sender and text",
-                p.show_preview,
-                NotificationPrefKey::ShowPreview,
+                "pref-focused",
+                "Notify while Houki is focused",
+                p.notify_when_focused,
+                NotificationPrefKey::NotifyWhenFocused,
+                cx,
+            ))
+            .child(toggle(
+                "pref-silence",
+                "Mute all notifications",
+                p.silence_all,
+                NotificationPrefKey::SilenceAll,
                 cx,
             ))
             .into_any_element()
@@ -380,8 +391,8 @@ impl Render for NotificationsView {
         let filtered = !query.trim().is_empty();
         let list_tab = matches!(
             self.tab,
-            NotificationsTab::Unreads
-                | NotificationsTab::Mentions
+            NotificationsTab::ForYou
+                | NotificationsTab::Broad
                 | NotificationsTab::Activity
                 | NotificationsTab::Bookmarks
         );
@@ -390,6 +401,17 @@ impl Render for NotificationsView {
             .into_iter()
             .map(|tab| {
                 let selected = self.tab == tab;
+                let count = match tab {
+                    NotificationsTab::ForYou | NotificationsTab::Broad => {
+                        self.model.list(tab, "").len()
+                    }
+                    _ => 0,
+                };
+                let label: SharedString = if count > 0 {
+                    format!("{}  {count}", tab.label()).into()
+                } else {
+                    tab.label().into()
+                };
                 div()
                     .id(SharedString::from(format!("notif-tab-{}", tab.label())))
                     .role(Role::Tab)
@@ -420,7 +442,7 @@ impl Render for NotificationsView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_tab(tab, cx);
                     }))
-                    .child(tab.label())
+                    .child(label)
                     .into_any_element()
             })
             .collect();
@@ -434,7 +456,7 @@ impl Render for NotificationsView {
                         .height(px(26.))
                         .padding_x(px(10.))
                         .disabled(self.model.busy)
-                        .tooltip("Fetch unread messages and mentions")
+                        .tooltip("Fetch recent mentions")
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(NotificationsEvent::Refresh);
                         })),
@@ -524,8 +546,7 @@ impl Render for NotificationsView {
                             kind: item.kind,
                         })
                         .collect();
-                    let everything =
-                        !filtered && !favorites_only && tab != NotificationsTab::Unreads;
+                    let everything = !filtered && !favorites_only;
                     this.child(
                         Button::new("notif-clear", "Clear")
                             .flat()
@@ -566,8 +587,8 @@ impl Render for NotificationsView {
             rows.push(self.note("Sign in to view notifications.", cx));
         } else {
             match self.tab {
-                NotificationsTab::Unreads
-                | NotificationsTab::Mentions
+                NotificationsTab::ForYou
+                | NotificationsTab::Broad
                 | NotificationsTab::Activity
                 | NotificationsTab::Bookmarks => {
                     if self.model.busy && active_items.is_empty() {
@@ -576,8 +597,10 @@ impl Render for NotificationsView {
                         let empty = match (self.tab, filtered) {
                             (_, false) if favorites_only => "Nothing from your favorite servers.",
                             (_, true) => "No matching notifications.",
-                            (NotificationsTab::Unreads, false) => "No unread messages.",
-                            (NotificationsTab::Mentions, false) => "No mentions.",
+                            (NotificationsTab::ForYou, false) => "You're all caught up.",
+                            (NotificationsTab::Broad, false) => {
+                                "No @everyone, @here or role mentions."
+                            }
                             (NotificationsTab::Activity, false) => "No recent activity.",
                             (NotificationsTab::Bookmarks, false) => "No bookmarks yet.",
                             _ => "",
@@ -589,8 +612,6 @@ impl Render for NotificationsView {
                         }
                     }
                 }
-                NotificationsTab::Reminders => rows.push(self.note("No reminders.", cx)),
-                NotificationsTab::Scheduled => rows.push(self.note("No scheduled events.", cx)),
                 NotificationsTab::Settings => rows.push(self.settings_panel(cx)),
             }
         }

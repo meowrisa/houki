@@ -455,7 +455,7 @@ fn notifications_can_be_kept_to_favorite_servers(cx: &mut TestAppContext) {
     let mentions = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             let view = s.notifications_view().expect("open").read(cx);
-            let tab = crate::social::NotificationsTab::Mentions;
+            let tab = crate::social::NotificationsTab::ForYou;
             view.model().list(tab, "").len()
         })
     };
@@ -474,6 +474,256 @@ fn notifications_can_be_kept_to_favorite_servers(cx: &mut TestAppContext) {
     assert!(store.read_with(cx, |s, _| {
         s.settings().notifications_favorites_only.0 && !s.settings().notify_favorites_only.0
     }));
+}
+
+#[gpui::test]
+fn notifications_separate_what_is_personal_from_the_rest(cx: &mut TestAppContext) {
+    use crate::social::{NotificationKind, NotificationsEvent, NotificationsTab};
+    use aaacord_state::alerts::Ping;
+    const DM: &str = "300000000000000077";
+    const QUIET: &str = "300000000000000078";
+    let http = Arc::new(FakeHttp::new(|req| {
+        let missed = json!([{"id": "600000000000000090", "channel_id": QUIET,
+            "guild_id": TEST_GUILD_ID, "content": "while you were out", "type": 0,
+            "timestamp": "2026-12-29T09:00:00Z", "mentions": [{"id": TEST_SELF_ID, "username": "mika"}],
+            "author": {"id": TEST_OTHER_ID, "username": "mika"}}]);
+        let mentions = req.url.contains("/users/@me/mentions");
+        (
+            200,
+            if mentions {
+                missed.to_string()
+            } else {
+                "{}".into()
+            },
+        )
+    }));
+    let (shell, store, ws, cx) = signed_in(
+        http.clone(),
+        |ready| {
+            ready["private_channels"] =
+                json!([{"id": DM, "type": 1, "recipient_ids": [TEST_OTHER_ID]}]);
+            let channels = ready["guilds"][0]["channels"].as_array_mut();
+            channels
+                .expect("channels")
+                .push(json!({"id": QUIET, "type": 0, "name": "quiet", "position": 3}));
+        },
+        cx,
+    );
+    // Signing in fetches what was missed, once, so that the sidebar can show it.
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| s.live().notifications.len() == 1)
+    });
+    assert_eq!(
+        store.read_with(cx, |s, _| s.pings()),
+        [(QUIET.into(), 1)].into()
+    );
+    run(
+        &shell,
+        Cmd::Open(aaacord_types::NOTIFICATIONS_ID.into()),
+        cx,
+    );
+    let send = |id: &str, channel: &str, change: Value| {
+        let mut post = message(id, channel, TEST_OTHER_ID, "hey");
+        if channel != DM {
+            post["guild_id"] = json!(TEST_GUILD_ID);
+        }
+        post.as_object_mut()
+            .expect("object")
+            .extend(change.as_object().expect("object").clone());
+        ws.send_json(dispatch("MESSAGE_CREATE", post));
+    };
+    send("600000000000000101", QUIET, json!({}));
+    send("600000000000000102", DM, json!({}));
+    send(
+        "600000000000000103",
+        QUIET,
+        json!({"mention_everyone": true}),
+    );
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| s.live().notifications.len() == 2)
+    });
+    let kinds = |tab, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let model = s
+                .notifications_view()
+                .expect("open")
+                .read(cx)
+                .model()
+                .clone();
+            let list = model.list(tab, "");
+            list.iter().map(|entry| entry.kind).collect::<Vec<_>>()
+        })
+    };
+    use NotificationKind::{Direct, Everyone, Mention};
+    assert_eq!(kinds(NotificationsTab::ForYou, cx), [Direct, Mention]);
+    assert_eq!(kinds(NotificationsTab::Broad, cx), [Everyone]);
+    assert_eq!(store.read_with(cx, |s, _| s.notification_count()), 2);
+
+    // An alert for a channel whose messages were never loaded.
+    let post = aaacord_types::Post::new("1", TEST_OTHER_ID, "Mika", "psst", chrono::Utc::now());
+    let alert = |ping, focused, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.alert_for(&QUIET.into(), &post, ping, focused, cx)
+        })
+    };
+    assert!(alert(Some(Ping::You), false, cx).is_some());
+    assert!(alert(Some(Ping::You), true, cx).is_none());
+    assert!(alert(Some(Ping::Role), false, cx).is_none());
+    assert!(alert(None, false, cx).is_none());
+
+    // Only favorite servers: conversations belong to none and stay.
+    let view = shell.read_with(cx, |s, _| s.notifications_view().expect("open").clone());
+    let emit = |event, cx: &mut VisualTestContext| {
+        view.update(cx, |_, cx| cx.emit(event));
+        cx.run_until_parked();
+    };
+    emit(
+        NotificationsEvent::TogglePref(crate::social::NotificationPrefKey::ListFavoritesOnly, true),
+        cx,
+    );
+    assert_eq!(kinds(NotificationsTab::ForYou, cx), [Direct]);
+    assert!(kinds(NotificationsTab::Broad, cx).is_empty());
+    assert_eq!(store.read_with(cx, |s, _| s.notification_count()), 1);
+    run(&shell, Cmd::FavoriteServer(TEST_GUILD_ID.into()), cx);
+    assert_eq!(kinds(NotificationsTab::ForYou, cx), [Direct, Mention]);
+
+    // Removing a conversation marks it read; clearing leaves the other tab alone.
+    emit(
+        NotificationsEvent::RemoveItem {
+            room: DM.into(),
+            message: "600000000000000102".into(),
+            kind: Direct,
+        },
+        cx,
+    );
+    assert_eq!(kinds(NotificationsTab::ForYou, cx), [Mention]);
+    emit(NotificationsEvent::Clear(NotificationsTab::ForYou), cx);
+    assert!(kinds(NotificationsTab::ForYou, cx).is_empty());
+    assert_eq!(kinds(NotificationsTab::Broad, cx), [Everyone]);
+
+    // Reading the channel is enough for the rest.
+    store.update(cx, |s, cx| s.mark_read(&[QUIET.into()], true, cx));
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| s.live().notifications.is_empty())
+    });
+    let asked = http.requests();
+    let asked = asked.iter().filter(|r| r.url.contains("/mentions"));
+    assert_eq!(asked.count(), 1);
+}
+
+/// The channels and messages Discord was told have been read, in order.
+fn reported(http: &FakeHttp) -> Vec<(String, String)> {
+    let mut reads = Vec::new();
+    for request in http.requests() {
+        if request.url.ends_with("/read-states/ack-bulk") {
+            let body: Value = serde_json::from_slice(&request._body).expect("json");
+            for state in body["read_states"].as_array().expect("reads") {
+                let part = |key: &str| state[key].as_str().expect("an id").to_owned();
+                reads.push((part("channel_id"), part("message_id")));
+            }
+        } else if let Some(path) = request.url.strip_suffix("/ack") {
+            let parts: Vec<&str> = path.rsplit('/').collect();
+            reads.push((parts[2].into(), parts[0].into()));
+        }
+    }
+    reads
+}
+
+#[gpui::test]
+fn discord_is_told_what_was_read(cx: &mut TestAppContext) {
+    let http = Arc::new(FakeHttp::new(|req| {
+        let list = req.url.contains("/messages?");
+        (200, if list { "[]" } else { "{}" }.into())
+    }));
+    // Read by the reader's other client already, apart from the thread.
+    let change = |ready: &mut Value| {
+        ready["guilds"][0]["channels"][0]["last_message_id"] = json!("900000000000000001");
+        ready["read_state"] = json!([
+            {"id": TEST_CHAN_GENERAL, "last_message_id": "900000000000000001"}]);
+    };
+    let (shell, store, ws, cx) = signed_in(http.clone(), change, cx);
+    shell.update(cx, |s, _| s.interactive = true);
+    run(&shell, Cmd::Open(TEST_CHAN_GENERAL.into()), cx);
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| s.room(TEST_CHAN_GENERAL).unwrap().loaded)
+    });
+    let arrive = |id: &str, cx: &mut VisualTestContext| {
+        let mut post = message(id, TEST_CHAN_GENERAL, TEST_OTHER_ID, "hello all");
+        post["guild_id"] = json!(TEST_GUILD_ID);
+        ws.send_json(dispatch("MESSAGE_CREATE", post));
+        wait_until(&store, cx, |cx| {
+            store.read_with(cx, |s, _| {
+                let room = s.room(TEST_CHAN_GENERAL).unwrap();
+                room.messages.last().is_some_and(|p| &*p.id == id)
+            })
+        });
+    };
+    let general = |id: &str| (TEST_CHAN_GENERAL.to_owned(), id.to_owned());
+
+    // In front of the reader, together in one request.
+    arrive("900000000000000002", cx);
+    arrive("900000000000000003", cx);
+    wait_until(&store, cx, |_| !reported(&http).is_empty());
+    assert_eq!(reported(&http), [general("900000000000000003")]);
+
+    // Not while they are in another window, but once they are back.
+    cx.deactivate_window();
+    arrive("900000000000000004", cx);
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    cx.run_until_parked();
+    assert_eq!(reported(&http).len(), 1, "nobody was looking");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    wait_until(&store, cx, |_| reported(&http).len() == 2);
+    assert_eq!(reported(&http)[1], general("900000000000000004"));
+
+    // Nor when it is switched off.
+    store.update(cx, |s, cx| s.configure(cx, |s| s.report_read.0 = false));
+    arrive("900000000000000005", cx);
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    cx.run_until_parked();
+    assert_eq!(reported(&http).len(), 2);
+}
+
+#[gpui::test]
+fn opening_a_channel_takes_its_circle_away(cx: &mut TestAppContext) {
+    let http = Arc::new(FakeHttp::new(|req| {
+        let list = req.url.contains("/messages");
+        (200, if list { "[]" } else { "{}" }.into())
+    }));
+    let (shell, store, ws, cx) = signed_in(http, |_| {}, cx);
+    run(&shell, Cmd::Open(aaacord_types::FRIENDS_ID.into()), cx);
+    let (sidebar, fold) = shell.read_with(cx, |s, cx| {
+        let folded = &s.store.read(cx).layout().folded;
+        (s.sidebar.clone(), folded.contains(&Id::from(TEST_GUILD_ID)))
+    });
+    if fold {
+        run(&shell, Cmd::ToggleFold(TEST_GUILD_ID.into()), cx);
+    }
+    let circle = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |s, _| {
+            let row = s.rows().iter().find(|r| &*r.id == TEST_CHAN_GENERAL);
+            row.map(|r| (r.count, r.unread)).expect("a row")
+        })
+    };
+    let unread = |cx: &mut VisualTestContext| {
+        store.read_with(cx, |s, _| s.room(TEST_CHAN_GENERAL).expect("room").unread)
+    };
+    let mut post = message(TEST_MSG_1, TEST_CHAN_GENERAL, TEST_OTHER_ID, "hello all");
+    post["guild_id"] = json!(TEST_GUILD_ID);
+    ws.send_json(dispatch("MESSAGE_CREATE", post.clone()));
+    wait_until(&store, cx, |cx| unread(cx) == 1);
+    assert_eq!(circle(cx), (0, true), "nobody was mentioned");
+    post["id"] = json!(TEST_MSG_2);
+    post["mentions"] = json!([{"id": TEST_SELF_ID, "username": "mika"}]);
+    ws.send_json(dispatch("MESSAGE_CREATE", post));
+    wait_until(&store, cx, |cx| unread(cx) == 2);
+    assert_eq!(circle(cx), (1, true));
+    run(&shell, Cmd::Open(TEST_CHAN_GENERAL.into()), cx);
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| s.pings().is_empty())
+    });
+    assert_eq!(circle(cx), (0, false));
 }
 
 #[gpui::test]

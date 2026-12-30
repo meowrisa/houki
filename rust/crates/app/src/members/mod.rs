@@ -311,6 +311,11 @@ impl Members {
                 .rounded(px(if round { size / 2. } else { 0. }))
                 .object_fit(gpui::ObjectFit::Cover)
                 .into_any_element(),
+            None if crate::face::loading(person.face.as_ref(), size, cx) => div()
+                .size(px(size))
+                .rounded(px(if round { size / 2. } else { 0. }))
+                .bg(c.hover)
+                .into_any_element(),
             None => div()
                 .size(px(size))
                 .rounded(px(if round { size / 2. } else { 0. }))

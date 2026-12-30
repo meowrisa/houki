@@ -13,9 +13,9 @@ use aaacord_directory::roster::{MemberPanel, RosterChange};
 use aaacord_directory::typing::{Typing, typing_name};
 use aaacord_directory::updates::{Change, Directory};
 use aaacord_net::api::{CustomStatus, decode_custom_status};
-use aaacord_state::alerts::{AlertContext, should_alert};
+use aaacord_state::alerts::{AlertContext, Ping, should_alert};
 use aaacord_state::settings::FollowNew;
-use aaacord_state::workspace::{DM_GROUP_ID, Group, Room};
+use aaacord_state::workspace::{DM_GROUP_ID, Group};
 use aaacord_state::{Layout, Settings, Workspace};
 use aaacord_types::json::Json;
 use aaacord_types::{Id, Post, Text, compare_ids};
@@ -39,7 +39,8 @@ pub struct NotificationItem {
     pub avatar: Option<Text>,
     pub preview: Text,
     pub at: DateTime<Utc>,
-    pub kind: &'static str,
+    pub ping: Ping,
+    pub reply: bool,
 }
 
 impl NotificationItem {
@@ -47,7 +48,7 @@ impl NotificationItem {
         format!("{}:{}", self.channel_id, self.message_id)
     }
 
-    pub fn from_post(room: &Room, post: &Post, kind: &'static str) -> Self {
+    pub fn from_post(channel_id: Id, guild_id: Id, post: &Post, ping: Ping) -> Self {
         let preview = if post.text.contains("||") {
             "Contains a spoiler   ·   Jump to reveal in chat".to_owned()
         } else if post.text.is_empty() {
@@ -60,15 +61,16 @@ impl NotificationItem {
             safe_preview(&post.text)
         };
         Self {
-            channel_id: room.channel.id.clone(),
-            guild_id: room.channel.guild_id.clone().unwrap_or_else(|| "".into()),
+            channel_id,
+            guild_id,
             message_id: post.id.clone(),
             author: post.author.clone(),
             user_id: post.user_id.clone(),
             avatar: post.avatar.clone(),
             preview: preview.into(),
             at: post.at,
-            kind,
+            ping,
+            reply: post.reply_to.is_some(),
         }
     }
 }
@@ -76,8 +78,21 @@ impl NotificationItem {
 /// The lists of the Notifications page that the session keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertList {
-    Mentions,
+    /// Mentions of and replies to the user.
+    Personal,
+    /// `@everyone`, `@here` and role mentions.
+    Broad,
     Activity,
+}
+
+impl AlertList {
+    /// The list a mention belongs to.
+    pub fn of(ping: Ping) -> Self {
+        match ping {
+            Ping::You => Self::Personal,
+            Ping::Role | Ping::Everyone => Self::Broad,
+        }
+    }
 }
 
 /// One recent DM or mention hit kept for the Activity list.
@@ -188,6 +203,13 @@ pub enum SessionUpdate {
         notify: bool,
         mention: bool,
     },
+    /// A message the settings let through. The window still has to leave out what the reader
+    /// is looking at. It carries the message, which a room that was never opened does not keep.
+    Alert {
+        channel: Id,
+        post: Arc<Post>,
+        ping: Option<Ping>,
+    },
     MessageUpdated {
         channel: Id,
         message_id: Id,
@@ -252,9 +274,9 @@ impl SessionReducer {
             message.is_some_and(|(room, message)| channel != room || id != message)
         };
         match list {
-            AlertList::Mentions => self
+            AlertList::Personal | AlertList::Broad => self
                 .notifications
-                .retain(|n| kept(&n.channel_id, &n.message_id)),
+                .retain(|n| AlertList::of(n.ping) != list || kept(&n.channel_id, &n.message_id)),
             AlertList::Activity => self
                 .activity
                 .retain(|hit| kept(&hit.channel_id, &hit.message_id)),
@@ -266,8 +288,21 @@ impl SessionReducer {
         self.activity.clear();
     }
 
-    pub fn replace_notifications(&mut self, items: Vec<NotificationItem>) {
-        self.notifications = items;
+    /// Adds the recent mentions Discord knows of to those that came in live, newest first and
+    /// without what has been read.
+    pub fn merge_notifications(&mut self, items: Vec<NotificationItem>) {
+        for item in items {
+            let known = self
+                .notifications
+                .iter()
+                .any(|n| n.channel_id == item.channel_id && n.message_id == item.message_id);
+            if !known {
+                self.notifications.push(item);
+            }
+        }
+        self.notifications
+            .sort_by(|a, b| compare_ids(&b.message_id, &a.message_id));
+        self.prune_read_notifications();
         self.notifications.truncate(MAX_NOTIFICATIONS);
     }
 
@@ -754,22 +789,17 @@ impl SessionReducer {
         layout.server_order.retain(|g| g != guild);
     }
 
-    pub fn is_mention(&self, room: &Room, post: &Post) -> bool {
-        post.mentioned_everyone || self.is_direct_mention(room, post)
-    }
-
-    fn is_direct_mention(&self, room: &Room, post: &Post) -> bool {
+    /// How a message in `guild` calls for the user, if it does.
+    pub fn ping(&self, guild: Option<&str>, post: &Post) -> Option<Ping> {
         let me = self.directory.self_id();
         if post.mentions.iter().any(|(id, _)| id == me) {
-            return true;
+            return Some(Ping::You);
         }
-        if !post.role_mentions.is_empty()
-            && let Some(guild) = room.channel.guild_id.as_deref()
-            && let Some(dir) = self.directory.guild(guild)
-        {
-            return post.role_mentions.iter().any(|r| dir.has_self_role(r));
+        let roles = guild.and_then(|guild| self.directory.guild(guild));
+        if roles.is_some_and(|dir| post.role_mentions.iter().any(|r| dir.has_self_role(r))) {
+            return Some(Ping::Role);
         }
-        false
+        post.mentioned_everyone.then_some(Ping::Everyone)
     }
 
     /// What was missed while away may have been the end of it.
@@ -940,22 +970,33 @@ impl SessionReducer {
             return;
         };
         let is_self = post.user_id == *self.directory.self_id();
-        let direct_mention = self.is_direct_mention(room_snapshot, &post);
-        let mention = post.mentioned_everyone || direct_mention;
+        let ping = self.ping(room_snapshot.channel.guild_id.as_deref(), &post);
+        let mention = ping.is_some();
         let is_active = workspace.current_id().is_some_and(|c| &**c == channel_id);
-        let notify = should_alert(
-            ctx.settings,
-            layout,
-            room_snapshot,
-            &post,
-            AlertContext {
-                self_id: self.directory.self_id(),
-                app_focused: ctx.app_focused,
-                room_active: is_active,
-                mention,
-                direct_mention,
-            },
-        );
+        let alert = |app_focused, room_active| {
+            should_alert(
+                ctx.settings,
+                layout,
+                room_snapshot,
+                &post,
+                AlertContext {
+                    self_id: self.directory.self_id(),
+                    app_focused,
+                    room_active,
+                    ping,
+                },
+            )
+        };
+        let notify = alert(ctx.app_focused, is_active);
+        // Only the window knows whether it has the focus.
+        if alert(false, false) {
+            updates.push(SessionUpdate::Alert {
+                channel: channel_id.into(),
+                post: Arc::new(post.clone()),
+                ping,
+            });
+        }
+        let mut lists_changed = false;
         if (room_snapshot.channel.kind.is_dm() || mention) && !is_self {
             self.activity.insert(
                 0,
@@ -973,6 +1014,7 @@ impl SessionReducer {
                 },
             );
             self.activity.truncate(MAX_ACTIVITY);
+            lists_changed = true;
         }
         let follow = is_active
             && ctx.settings.follow != FollowNew::Manual
@@ -981,7 +1023,7 @@ impl SessionReducer {
             && room_snapshot.at_latest;
         let cached = workspace.is_cached(channel_id);
         let message_id = post.id.clone();
-        let mut added_notification = false;
+
         let mut notification_candidate = None;
 
         if let Some(room) = workspace.room_mut(channel_id) {
@@ -991,9 +1033,13 @@ impl SessionReducer {
             }
             if (!follow || !ctx.app_focused) && !is_self {
                 room.unread = room.unread.saturating_add(1);
-                if room.channel.guild_id.is_some() && mention {
-                    notification_candidate =
-                        Some(NotificationItem::from_post(room, &post, "Mention"));
+                if let (Some(guild), Some(ping)) = (&room.channel.guild_id, ping) {
+                    notification_candidate = Some(NotificationItem::from_post(
+                        channel_id.into(),
+                        guild.clone(),
+                        &post,
+                        ping,
+                    ));
                 }
             }
         }
@@ -1009,7 +1055,7 @@ impl SessionReducer {
             {
                 self.notifications.insert(0, item);
                 self.notifications.truncate(MAX_NOTIFICATIONS);
-                added_notification = true;
+                lists_changed = true;
             }
         }
         updates.push(SessionUpdate::MessageAdded {
@@ -1019,7 +1065,7 @@ impl SessionReducer {
             notify,
             mention,
         });
-        if added_notification {
+        if lists_changed {
             updates.push(SessionUpdate::NotificationsUpdated);
         }
     }

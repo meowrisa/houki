@@ -25,17 +25,29 @@ enum Scene {
     Profile,
     SelfDark,
     SelfLight,
-    Notifications,
+    Notifications(NotificationsTab),
 }
 
-const SCENES: [(&str, Scene, bool, (f32, f32)); 5] = [
+const SCENES: [(&str, Scene, bool, (f32, f32)); 7] = [
     ("social-friends-dark", Scene::Friends, false, (820., 540.)),
     ("social-profile-dark", Scene::Profile, false, (322., 505.)),
     ("social-self-dark", Scene::SelfDark, false, (316., 466.)),
     ("social-self-light", Scene::SelfLight, true, (316., 466.)),
     (
         "social-notifications-dark",
-        Scene::Notifications,
+        Scene::Notifications(NotificationsTab::ForYou),
+        false,
+        (820., 460.),
+    ),
+    (
+        "social-notifications-mentions-light",
+        Scene::Notifications(NotificationsTab::Broad),
+        true,
+        (820., 460.),
+    ),
+    (
+        "social-notifications-settings-dark",
+        Scene::Notifications(NotificationsTab::Settings),
         false,
         (820., 460.),
     ),
@@ -192,10 +204,10 @@ async fn capture(
                     });
                     view.into()
                 }
-                Scene::Notifications => {
+                Scene::Notifications(tab) => {
                     let view = cx.new(|cx| {
                         let mut v = NotificationsView::new(demo::notifications(), window, cx);
-                        v.set_tab(NotificationsTab::Unreads, cx);
+                        v.set_tab(tab, cx);
                         v
                     });
                     view.into()

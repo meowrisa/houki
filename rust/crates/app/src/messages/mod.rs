@@ -69,6 +69,8 @@ pub enum ConversationEvent {
     Notice(SharedString),
     /// The oldest loaded message is on screen.
     LoadOlder,
+    /// The reader came back to the newest message.
+    ReachedEnd,
 }
 
 const QUICK_EMOJI: [&str; 4] = ["💜", "🔥", "✅", "👀"];
@@ -531,6 +533,7 @@ impl Conversation {
                     .update(cx, |store, cx| store.live_load_history(&room, false, cx));
             }
             ChatEvent::Link(link) => cx.emit(ConversationEvent::Link(link.clone())),
+            ChatEvent::ReachedEnd => cx.emit(ConversationEvent::ReachedEnd),
             ChatEvent::ReachedTop => {
                 let is_live = !self.store.read(cx).workspace().is_demo();
                 if is_live {

@@ -108,8 +108,9 @@ fn custom_status_normalization_and_limits() {
 #[test]
 fn notifications_spoiler_safety_and_filtering() {
     let model = demo::notifications();
-    assert_eq!(model.list(NotificationsTab::Unreads, "").len(), 4);
-    assert_eq!(model.list(NotificationsTab::Unreads, "batcher").len(), 1);
+    assert_eq!(model.list(NotificationsTab::ForYou, "").len(), 3);
+    assert_eq!(model.list(NotificationsTab::Broad, "").len(), 2);
+    assert_eq!(model.list(NotificationsTab::Broad, "batcher").len(), 1);
     assert_eq!(model.list(NotificationsTab::Bookmarks, "palette").len(), 1);
 
     let spoiler = model
@@ -122,17 +123,22 @@ fn notifications_spoiler_safety_and_filtering() {
         "Contains a spoiler   ·   Jump to reveal in chat"
     );
 
-    // Only favorite servers, together with the search.
+    // Only favorite servers. Direct messages belong to none and stay.
     let mut chosen = model.clone();
     chosen.favorites_only = true;
-    assert!(chosen.list(NotificationsTab::Unreads, "").is_empty());
-    chosen.favorite_rooms = [model.unreads[0].room.clone()].into();
-    let shown = chosen.list(NotificationsTab::Unreads, "");
-    assert!(!shown.is_empty() && shown.len() < model.unreads.len());
-    assert!(shown.iter().all(|item| item.room == model.unreads[0].room));
+    let shown = chosen.list(NotificationsTab::ForYou, "");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].kind, NotificationKind::Direct);
+    assert!(chosen.list(NotificationsTab::Broad, "").is_empty());
+    chosen.favorite_servers = ["studio".into()].into();
+    assert_eq!(chosen.list(NotificationsTab::ForYou, "").len(), 3);
+    let shown = chosen.list(NotificationsTab::Broad, "");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(&*shown[0].guild, "studio");
 
     let unloaded = NotificationEntry {
         room: "99".into(),
+        guild: "".into(),
         message: "123".into(),
         group: "".into(),
         room_label: "".into(),
@@ -401,7 +407,7 @@ fn notifications_view_tab_and_filter_state(cx: &mut TestAppContext) {
     });
 
     view.update_in(cx, |this, window, cx| {
-        assert_eq!(this.tab(), NotificationsTab::Unreads);
+        assert_eq!(this.tab(), NotificationsTab::ForYou);
         this.set_tab(NotificationsTab::Bookmarks, cx);
         this.set_search("palette", window, cx);
         assert_eq!(this.search_text(cx).as_ref(), "palette");

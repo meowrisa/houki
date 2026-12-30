@@ -3,7 +3,7 @@
 
 mod common;
 
-use aaacord_state::alerts::{AlertContext, should_alert};
+use aaacord_state::alerts::{AlertContext, Ping, should_alert};
 use aaacord_state::palette::ServerGroupPalette;
 use aaacord_state::settings::{
     AccountTabs, Alerts, Layout, MicMode, Palette, ServerGroup, Settings, ShareOptions, UserStatus,
@@ -458,27 +458,42 @@ fn which_messages_alert() {
         self_id: "demo",
         ..Default::default()
     };
-    let direct = AlertContext {
-        direct_mention: true,
+    let pinged = |ping| AlertContext {
+        ping: Some(ping),
         ..context
     };
+    let direct = pinged(Ping::You);
+    let role = pinged(Ping::Role);
+    let broad = pinged(Ping::Everyone);
     let alert = |s: &Settings, r: &Room, p: &Post, c| should_alert(s, &layout, r, p, c);
 
     assert!(
         !alert(&settings, &room, &ping, context),
         "server messages stay quiet by default"
     );
-    assert!(alert(&settings, &room, &everyone, context));
+    assert!(alert(&settings, &room, &everyone, broad));
+    assert!(!alert(&settings, &room, &ping, role), "roles are opt-in");
+    settings.notify_roles.0 = true;
+    assert!(alert(&settings, &room, &ping, role));
+    settings.notify_roles.0 = false;
     assert!(alert(&settings, &dm, &ping, context));
     settings.notify_direct_messages = false;
     assert!(!alert(&settings, &dm, &ping, context));
     settings.notify_everyone = false;
-    assert!(!alert(&settings, &room, &everyone, context));
+    assert!(!alert(&settings, &room, &everyone, broad));
+    assert!(
+        alert(&settings, &room, &everyone, direct),
+        "one that also names the reader is theirs"
+    );
     assert!(alert(&settings, &room, &ping, direct));
     settings.notify_mentions = false;
     assert!(!alert(&settings, &room, &ping, direct));
     settings.notify_server_messages = true;
     assert!(alert(&settings, &room, &ping, context));
+    assert!(
+        !alert(&settings, &room, &everyone, broad),
+        "each kind has its own switch"
+    );
     assert!(!alert(
         &settings,
         &room,
@@ -601,4 +616,11 @@ fn mute_sounds_are_on_unless_turned_off_and_stored_only_then() {
     for odd in [r#"{"MuteSounds":null}"#, r#"{"MuteSounds":"no"}"#] {
         assert!(read(odd).mute_sounds.0, "{odd}");
     }
+}
+
+#[test]
+fn reads_are_reported_unless_turned_off() {
+    assert!(read("{}").report_read.0);
+    let off = read(r#"{"ReportRead":false}"#);
+    assert_eq!(serde_json::to_value(&off).unwrap()["ReportRead"], false);
 }

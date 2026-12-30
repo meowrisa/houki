@@ -35,9 +35,12 @@ use aaacord_session::{
 };
 use aaacord_state::{
     IndexMap, Layout, Settings, Workspace,
+    alerts::Ping,
     workspace::{Group, QueuedSend},
 };
-use aaacord_types::{Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember};
+use aaacord_types::{
+    Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember, compare_ids,
+};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -904,6 +907,7 @@ async fn run_actor(
     let mut workspace = Workspace::new(self_id, "");
     let mut layout = Layout::default();
     let mut presence_retry_due: Option<(Instant, UserStatus)> = None;
+    let (read_tx, mut read_rx) = mpsc::unbounded_channel();
 
     loop {
         let has_session = controller.session().is_some();
@@ -914,10 +918,16 @@ async fn run_actor(
         let next_presence_due = has_session
             .then_some(presence_retry_due.map(|(due, _)| due))
             .flatten();
-        let next_timer = [next_roster_due, next_typing_due, next_presence_due]
-            .into_iter()
-            .flatten()
-            .min();
+        let next_read_due = has_session.then(|| controller.reads.next_due()).flatten();
+        let next_timer = [
+            next_roster_due,
+            next_typing_due,
+            next_presence_due,
+            next_read_due,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         has_active_timer.store(next_timer.is_some(), Ordering::SeqCst);
 
         tokio::select! {
@@ -1055,6 +1065,13 @@ async fn run_actor(
                     }
                 }
             }
+            Some((batch, result)) = read_rx.recv() => {
+                if let Some(rejection) =
+                    controller.reads.finish(batch, result, Instant::now())
+                {
+                    reject(&mut controller, &event_tx, rejection).await;
+                }
+            }
             () = async {
                 if let Some(due) = next_timer {
                     tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
@@ -1076,6 +1093,16 @@ async fn run_actor(
                             reason: rejection.reason(),
                         });
                     }
+                }
+                if let Some(session) = controller.session().cloned()
+                    && let Some(batch) = controller.reads.take_due(now)
+                {
+                    // Not awaited: messages keep arriving meanwhile.
+                    let done = read_tx.clone();
+                    tokio::spawn(async move {
+                        let result = session.mark_read(&batch.reads).await;
+                        let _ = done.send((batch, result));
+                    });
                 }
                 if let Some((due, status)) = presence_retry_due
                     && now >= due
@@ -1305,9 +1332,12 @@ fn forward_updates(
             }
             SessionUpdate::MessageAdded { channel, .. }
             | SessionUpdate::MessageUpdated { channel, .. }
-            | SessionUpdate::MessageDeleted { channel, .. }
-            | SessionUpdate::MessageAck { channel, .. } => {
+            | SessionUpdate::MessageDeleted { channel, .. } => {
                 touched_rooms.insert(channel.clone());
+            }
+            SessionUpdate::MessageAck { channel, .. } => {
+                touched_rooms.insert(channel.clone());
+                notifications_dirty = true;
             }
             SessionUpdate::TypingUpdated { channel } => {
                 typing_channels.push(channel.clone());
@@ -1547,6 +1577,9 @@ async fn handle_command(
                 let gone = controller.reducer.typing.clear();
                 send_typing(controller, gone, event_tx);
             }
+            if !settings.report_read.0 {
+                controller.reads.clear();
+            }
         }
         BridgeCmd::SyncLayout(next) => *layout = *next,
         BridgeCmd::SyncCurrent(room_id) => {
@@ -1576,7 +1609,7 @@ async fn handle_command(
             explicit,
             persist,
         } => {
-            aaacord_session::ack_channel(
+            let news = aaacord_session::read_channel(
                 workspace,
                 layout,
                 &mut controller.reducer.directory,
@@ -1584,6 +1617,19 @@ async fn handle_command(
                 explicit,
                 persist,
             );
+            if let Some(message) = news
+                && settings.report_read.0
+                && controller.session().is_some()
+            {
+                controller.reads.queue(channel_id, message, Instant::now());
+            }
+            // Mentions in a channel that has been read are done with.
+            let listed = controller.reducer.notification_count();
+            controller.reducer.prune_read_notifications();
+            if controller.reducer.notification_count() != listed {
+                let list = controller.reducer.notifications().to_vec();
+                let _ = event_tx.send(BridgeEvent::MentionsRefreshed(list));
+            }
         }
         BridgeCmd::SendDraft { room_id, draft } => {
             let saved_draft = draft.clone();
@@ -2217,21 +2263,38 @@ async fn handle_command(
                 return;
             };
             if let Ok(rows) = actions::load_mentions(&session).await {
+                let reducer = &mut controller.reducer;
                 let items: Vec<NotificationItem> = rows
                     .into_iter()
-                    .map(|m| NotificationItem {
-                        channel_id: m.channel_id,
-                        guild_id: m.guild_id,
-                        message_id: m.post.id,
-                        author: m.post.author,
-                        user_id: m.post.user_id,
-                        avatar: m.post.avatar,
-                        preview: aaacord_content::plain::safe_preview(&m.post.text).into(),
-                        at: m.post.at,
-                        kind: "Mention",
+                    .filter_map(|m| {
+                        let room = workspace.room(&m.channel_id);
+                        // Direct messages are listed by conversation.
+                        if room.is_some_and(|r| r.channel.kind.is_dm()) {
+                            return None;
+                        }
+                        // Discord does not learn what was read here, so go by our own record.
+                        let read = layout.read_through.get(&m.channel_id);
+                        if read.is_some_and(|read| compare_ids(&m.post.id, read).is_le()) {
+                            return None;
+                        }
+                        let guild = Some(m.guild_id)
+                            .filter(|guild| !guild.is_empty())
+                            .or_else(|| room.and_then(|r| r.channel.guild_id.clone()))
+                            .unwrap_or_else(|| "".into());
+                        // Discord lists only what mentions the user. What names neither them
+                        // nor everyone is about a role, known here or not.
+                        let ping = reducer.ping(Some(&guild), &m.post).unwrap_or(Ping::Role);
+                        Some(NotificationItem::from_post(
+                            m.channel_id,
+                            guild,
+                            &m.post,
+                            ping,
+                        ))
                     })
                     .collect();
-                let _ = event_tx.send(BridgeEvent::MentionsRefreshed(items));
+                reducer.merge_notifications(items);
+                let list = reducer.notifications().to_vec();
+                let _ = event_tx.send(BridgeEvent::MentionsRefreshed(list));
             }
         }
         BridgeCmd::SearchGuild {

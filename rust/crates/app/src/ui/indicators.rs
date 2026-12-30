@@ -96,11 +96,12 @@ impl Presence {
 }
 
 /// A square or round picture with an optional presence dot. Without a picture it shows the
-/// first letter on the tint color.
+/// first letter on the tint color, or a plain tile while the picture is still loading.
 #[derive(IntoElement)]
 pub struct Avatar {
     name: SharedString,
     image: Option<Arc<RenderImage>>,
+    loading: bool,
     tint: Hsla,
     size: Pixels,
     round: bool,
@@ -114,6 +115,7 @@ impl Avatar {
         Self {
             name: name.into(),
             image: None,
+            loading: false,
             tint: Hsla::default(),
             size,
             round: false,
@@ -124,6 +126,11 @@ impl Avatar {
     }
     pub fn image(mut self, image: Option<Arc<RenderImage>>) -> Self {
         self.image = image;
+        self
+    }
+    /// Whether a missing picture is on its way; see [`crate::face::loading`].
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
         self
     }
     /// Placeholder circle color when there is no picture.
@@ -170,6 +177,7 @@ impl RenderOnce for Avatar {
                     .rounded(radius)
                     .object_fit(gpui::ObjectFit::Cover),
             ),
+            None if self.loading => picture.rounded(radius).bg(c.hover),
             None => picture
                 .flex()
                 .items_center()

@@ -200,8 +200,10 @@ fn server_groups_fold_and_search() {
             row(&folded, &creative).count,
             row(&folded, &creative).expanded
         ),
-        (7, Some(false))
+        (0, Some(false)),
+        "ordinary messages in servers are not counted"
     );
+    assert!(row(&folded, &creative).unread);
     assert!(
         !has(&folded, "studio")
             && !has(&folded, "fm")
@@ -232,11 +234,52 @@ fn server_groups_fold_and_search() {
     settings.profile_mut("demo").toggle_folded(&"studio".into());
     let inner = rows(&space, &settings);
     assert_eq!(
-        row(&inner, "studio").count,
-        3,
+        (row(&inner, "studio").count, row(&inner, "studio").unread),
+        (0, true),
         "server folding still works inside a group"
     );
     assert!(!has_label(&inner, "pixel-art") && has(&inner, &creative));
+}
+
+#[test]
+fn circles_count_direct_mentions_and_conversations() {
+    let (space, mut settings) = demo();
+    let room = "studio/general";
+    assert!(space.room(room).unwrap().unread > 0);
+    let pings = [(Id::from(room), 2)].into();
+    let build = |settings: &Settings| {
+        sidebar::rows(&SidebarInput {
+            pings: Some(&pings),
+            ..SidebarInput::new(&space, settings)
+        })
+    };
+    let open = build(&settings);
+    assert_eq!(row(&open, room).count, 2);
+    assert!(row(&open, room).unread);
+    assert_eq!(row(&open, "dm/nico").count, 1);
+    assert_eq!(
+        (row(&open, "studio").count, row(&open, "studio").unread),
+        (0, false)
+    );
+
+    settings.profile_mut("demo").toggle_folded(&"studio".into());
+    let folded = build(&settings);
+    assert_eq!(
+        (row(&folded, "studio").count, row(&folded, "studio").unread),
+        (2, true)
+    );
+
+    // A muted server still counts mentions but is not pointed out for anything else.
+    let layout = settings.profile_mut("demo");
+    layout
+        .muted
+        .extend(["studio".into(), "studio/general".into()]);
+    layout.toggle_folded(&"studio".into());
+    let muted = build(&settings);
+    assert_eq!(
+        (row(&muted, room).count, row(&muted, room).unread),
+        (2, false)
+    );
 }
 
 #[test]

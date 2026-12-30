@@ -248,6 +248,42 @@ async fn message_endpoints() {
 }
 
 #[tokio::test]
+async fn reads_are_told_one_by_one_or_together() {
+    let http = FakeHttp::always("{\"token\":null}");
+    let s = session(&http);
+    let read = |channel: &str, message: &str| (channel.into(), message.into());
+    s.mark_read(&[]).await.unwrap();
+    assert_eq!(http.calls(), 0);
+    s.mark_read(&[read("87", "251")]).await.unwrap();
+    let sent = http.last();
+    assert_eq!(sent.method.as_str(), "POST");
+    assert_eq!(sent.path(), "/api/v9/channels/87/messages/251/ack");
+    assert_eq!(sent.json(), serde_json::json!({ "token": null }));
+    s.mark_read(&[read("87", "251"), read("88", "252")])
+        .await
+        .unwrap();
+    let sent = http.last();
+    assert_eq!(sent.path(), "/api/v9/read-states/ack-bulk");
+    assert_eq!(
+        sent.json(),
+        serde_json::json!({"read_states": [
+            {"channel_id": "87", "message_id": "251", "read_state_type": 0},
+            {"channel_id": "88", "message_id": "252", "read_state_type": 0},
+        ]})
+    );
+    assert!(matches!(
+        s.mark_read(&[read("87", "friends")]).await.unwrap_err(),
+        crate::error::Error::Invalid(_)
+    ));
+    let many = vec![read("87", "251"); crate::api::MAX_READS + 1];
+    assert!(matches!(
+        s.mark_read(&many).await.unwrap_err(),
+        crate::error::Error::Invalid(_)
+    ));
+    assert_eq!(http.calls(), 2);
+}
+
+#[tokio::test]
 async fn block_user_sends_type_two_and_rejects_bad_ids() {
     let http = FakeHttp::always("{}");
     let s = session(&http);

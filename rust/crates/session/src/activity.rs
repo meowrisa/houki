@@ -3,16 +3,17 @@
 //! - 9 s typing indicator send throttle (off by default, NEVER in voice-channel text chats,
 //!   blocked before first-send confirmation and while Invisible, clears on send).
 //! - Member-list scroll-range subscription scheduler (debounce/spacing/timeout/retry).
-//! - Read-state ACK helper.
+//! - Read-state ACK helper, and the queue that tells Discord what was read.
 
 use aaacord_directory::Directory;
 use aaacord_directory::roster::{MemberPanel, ROSTER_TIMEOUT, Schedule};
 use aaacord_directory::typing::Typing;
+use aaacord_net::api::MAX_READS;
 use aaacord_net::error::{Error, Rejection};
 use aaacord_net::rest::Session;
 use aaacord_state::workspace::Room;
 use aaacord_state::{Layout, Settings, Workspace};
-use aaacord_types::{Id, UserStatus};
+use aaacord_types::{Id, UserStatus, compare_ids, is_snowflake};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,12 @@ pub const PRESENCE_COOLDOWN: Duration = Duration::from_secs(15);
 pub const TYPING_THROTTLE: Duration = Duration::from_secs(9);
 /// Maximum wait for an in-flight typing POST before sending a message.
 pub const TYPING_WAIT_BEFORE_SEND: Duration = Duration::from_millis(750);
+/// How long a read waits for others to go with it.
+pub const READ_DELAY: Duration = Duration::from_secs(1);
+/// Minimum interval between requests that say what was read.
+pub const READ_SPACING: Duration = Duration::from_secs(3);
+/// How often in a row such a request may fail before its reads are given up.
+const READ_ATTEMPTS: u8 = 3;
 /// Minimum delay before a deferred presence update is retried.
 const MIN_PRESENCE_RETRY: Duration = Duration::from_millis(400);
 
@@ -370,6 +377,151 @@ impl RosterScheduler {
             }
         }
     }
+}
+
+/// Reads Discord has yet to be told about, the newest message of each channel. They go out
+/// together, one request at a time.
+#[derive(Debug, Default)]
+pub struct ReadReports {
+    pending: Vec<(Id, Id)>,
+    due: Option<Instant>,
+    /// When the last request went out, or may be tried again.
+    next_allowed: Option<Instant>,
+    sending: bool,
+    failures: u8,
+    /// Tells the answers of an earlier account apart.
+    account: u64,
+}
+
+/// A request to be made, and what [`ReadReports::finish`] needs back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadBatch {
+    account: u64,
+    pub reads: Vec<(Id, Id)>,
+}
+
+impl ReadReports {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets everything, including the answer to a request on its way.
+    pub fn reset(&mut self) {
+        *self = Self {
+            account: self.account + 1,
+            ..Self::default()
+        };
+    }
+
+    /// Drops what has not been sent.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.due = None;
+    }
+
+    pub fn queue(&mut self, channel: Id, message: Id, now: Instant) {
+        // Pages and demo rooms have ids of their own.
+        if !is_snowflake(&channel) || !is_snowflake(&message) {
+            return;
+        }
+        match self.pending.iter_mut().find(|(id, _)| *id == channel) {
+            Some((_, last)) if compare_ids(&message, last).is_gt() => *last = message,
+            Some(_) => {}
+            None => self.pending.push((channel, message)),
+        }
+        self.due.get_or_insert(now + READ_DELAY);
+    }
+
+    /// When the next request may go out.
+    pub fn next_due(&self) -> Option<Instant> {
+        if self.sending || self.pending.is_empty() {
+            return None;
+        }
+        self.due.max(self.next_allowed)
+    }
+
+    /// The next request, if it is time. Its result goes to [`Self::finish`].
+    pub fn take_due(&mut self, now: Instant) -> Option<ReadBatch> {
+        if self.next_due().is_none_or(|due| now < due) {
+            return None;
+        }
+        let count = self.pending.len().min(MAX_READS);
+        let reads = self.pending.drain(..count).collect();
+        self.sending = true;
+        self.next_allowed = Some(now + READ_SPACING);
+        if self.pending.is_empty() {
+            self.due = None;
+        }
+        Some(ReadBatch {
+            account: self.account,
+            reads,
+        })
+    }
+
+    /// Takes the result of a request: tries again after a limit or a lost connection, and
+    /// gives up quietly on a refusal. Returns why the session ended, if it did.
+    pub fn finish(
+        &mut self,
+        batch: ReadBatch,
+        result: Result<(), Error>,
+        now: Instant,
+    ) -> Option<Rejection> {
+        if batch.account != self.account {
+            return None;
+        }
+        self.sending = false;
+        let wait = match result {
+            Err(Error::SessionRejected(rejection)) => {
+                self.clear();
+                return Some(rejection);
+            }
+            Err(Error::RateLimited { retry_after, .. }) => retry_after.max(READ_SPACING),
+            Err(Error::Uncertain(_)) if self.failures + 1 < READ_ATTEMPTS => {
+                self.failures += 1;
+                READ_SPACING * 2u32.pow(self.failures.into())
+            }
+            _ => {
+                self.failures = 0;
+                return None;
+            }
+        };
+        for (channel, message) in batch.reads {
+            self.queue(channel, message, now);
+        }
+        self.next_allowed = Some(now + wait);
+        None
+    }
+}
+
+/// Marks a channel read as [`ack_channel`] does, and returns the newest message if Discord
+/// has yet to be told that it was read.
+pub fn read_channel(
+    workspace: &mut Workspace,
+    layout: &mut Layout,
+    directory: &mut Directory,
+    channel_id: &str,
+    explicit: bool,
+    persist: bool,
+) -> Option<Id> {
+    let was_unread = workspace.room(channel_id)?.unread > 0;
+    let known = directory
+        .read_state(channel_id)
+        .map(|state| state.last_message_id.clone())
+        .filter(|id| !id.is_empty());
+    let last = ack_channel(workspace, layout, directory, channel_id, explicit, persist)?;
+    let news = match known {
+        Some(known) => compare_ids(&last, &known).is_gt(),
+        // Without a read state only what is in front of the reader, or new here. "Mark all"
+        // would otherwise report every channel of every server.
+        None => !explicit || was_unread,
+    };
+    // Discord takes a channel as read by whoever writes in it.
+    let own = workspace
+        .room(channel_id)?
+        .messages
+        .last()
+        .is_some_and(|post| post.id == last && post.user_id == *directory.self_id());
+    (news && !own).then_some(last)
 }
 
 /// Marks a channel read locally and updates `Directory::read_state`.

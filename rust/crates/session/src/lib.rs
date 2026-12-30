@@ -13,8 +13,9 @@ pub mod transport;
 
 pub use accounts::{AccountSlot, AccountStoreError, AccountsManager, should_clear_session_key};
 pub use activity::{
-    PRESENCE_COOLDOWN, PresenceAction, PresenceGuard, RosterScheduler, TYPING_THROTTLE,
-    TYPING_WAIT_BEFORE_SEND, TypingGuard, ack_channel,
+    PRESENCE_COOLDOWN, PresenceAction, PresenceGuard, READ_DELAY, READ_SPACING, ReadBatch,
+    ReadReports, RosterScheduler, TYPING_THROTTLE, TYPING_WAIT_BEFORE_SEND, TypingGuard,
+    ack_channel, read_channel,
 };
 pub use auth::{
     EmailAuthController, EmailFlowError, NetQrRunner, QrFlowError, QrRunner, RemoteAuthController,

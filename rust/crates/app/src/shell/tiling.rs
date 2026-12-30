@@ -1325,7 +1325,7 @@ impl ToolsDock {
                     },
                     ToolEntry {
                         id: "tool-mark-read",
-                        label: "Mark read on this PC".into(),
+                        label: "Mark read".into(),
                         cmd: Cmd::Run(Action::MarkChannel),
                         enabled: has_room,
                     },

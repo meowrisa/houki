@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aaacord"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-content",
  "aaacord-directory",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-content"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-directory"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-net"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "base64 0.22.1",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-session"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-content",
  "aaacord-directory",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-state"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-types"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-video"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "windows 0.62.2",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-voice"
-version = "0.11.0-dev"
+version = "0.1.0"
 dependencies = [
  "aaacord-state",
  "aaacord-types",

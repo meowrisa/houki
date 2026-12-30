@@ -1,7 +1,7 @@
 //! Tokio-backed session controller coordinating transport guard, gateway task lifecycle,
 //! clean non-overlapping account switching, reducer, send pipeline, and activity guards.
 
-use crate::activity::{PresenceGuard, RosterScheduler, TypingGuard};
+use crate::activity::{PresenceGuard, ReadReports, RosterScheduler, TypingGuard};
 use crate::calls::CallHandle;
 use crate::reducer::{DispatchContext, SessionReducer, SessionUpdate};
 use crate::send::{SendOutcome, SendPipeline};
@@ -68,6 +68,7 @@ pub struct SessionController {
     pub sends: SendPipeline,
     pub presence: PresenceGuard,
     pub typing: TypingGuard,
+    pub reads: ReadReports,
     pub roster: RosterScheduler,
     /// Tracks live gateway task count so tests can prove zero overlap on account switch.
     running_tasks: Arc<AtomicUsize>,
@@ -102,6 +103,7 @@ impl SessionController {
             sends: SendPipeline::new(),
             presence: PresenceGuard::new(),
             typing: TypingGuard::new(),
+            reads: ReadReports::new(),
             roster: RosterScheduler::new(),
             running_tasks: Arc::new(AtomicUsize::new(0)),
             max_concurrent_tasks: Arc::new(AtomicUsize::new(0)),
@@ -198,6 +200,7 @@ impl SessionController {
         self.sends.reset();
         self.presence.reset();
         self.typing.reset();
+        self.reads.reset();
         self.roster.pause(&mut self.reducer.members);
     }
 

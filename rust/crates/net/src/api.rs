@@ -19,7 +19,7 @@ pub use interactions::{
     CommandRef, CommandValue, ModalSubmit, PathOption, Target, new_interaction_nonce,
 };
 pub use messages::{
-    Draft, HISTORY_PAGE_SIZE, Mention, PinsPage, SearchHit, allowed_mentions, new_nonce,
+    Draft, HISTORY_PAGE_SIZE, MAX_READS, Mention, PinsPage, SearchHit, allowed_mentions, new_nonce,
 };
 pub use uploads::{MAX_FILE, MAX_FILES, MAX_TOTAL, Upload, VoiceMemo};
 

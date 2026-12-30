@@ -200,6 +200,8 @@ pub enum ChatEvent {
     Link(Link),
     /// The oldest loaded message is on screen; older history can be requested.
     ReachedTop,
+    /// The newest message is on screen again.
+    ReachedEnd,
     ToggleReaction {
         id: SharedString,
         index: usize,
@@ -311,6 +313,8 @@ pub struct ChatList {
     jumped: Option<SharedString>,
     /// Newer messages exist that are not loaded.
     detached: bool,
+    /// Newer messages were out of view when last drawn.
+    below: bool,
     requested_top: bool,
     /// Opened covers as (message, cover key).
     opened: HashSet<(SharedString, SharedString)>,
@@ -365,6 +369,7 @@ impl ChatList {
             jumped: None,
             detached: false,
             requested_top: false,
+            below: false,
             opened: HashSet::new(),
             style: None,
             scrolling: Scrolling::default(),
@@ -448,7 +453,7 @@ impl ChatList {
 
     /// Whether the viewport sits at the newest message. GPUI's `is_scrolled_to_end` returns
     /// `None` whenever off-screen items are unmeasured, so fall back to the drawn rows.
-    fn at_end(&self) -> bool {
+    pub fn at_end(&self) -> bool {
         if self.rows.is_empty() || self.state.is_following_tail() {
             return true;
         }
@@ -1365,6 +1370,11 @@ fn render_row(row: &Rc<Row>, parts: &RowParts, cx: &mut App) -> gpui::AnyElement
                 .rounded(radius)
                 .object_fit(gpui::ObjectFit::Cover)
                 .into_any_element(),
+            None if crate::face::loading(message.face.as_ref(), edge.as_f32(), cx) => div()
+                .size(edge)
+                .rounded(radius)
+                .bg(c.hover)
+                .into_any_element(),
             None => div()
                 .size(edge)
                 .flex()
@@ -1744,6 +1754,9 @@ impl Render for ChatList {
         // Check before clearing `placed` so `at_end()` can inspect the last drawn rows when
         // off-screen or newly added rows are still unmeasured.
         let below = self.detached || !self.at_end();
+        if std::mem::replace(&mut self.below, below) && !below {
+            cx.emit(ChatEvent::ReachedEnd);
+        }
         if !below {
             self.unread = 0;
         }
@@ -1967,6 +1980,33 @@ mod tests {
         chat.update(cx, |chat, cx| chat.scroll_to_latest(cx));
         draw(cx);
         assert!(cx.read(|cx| chat.read(cx).is_following()));
+    }
+
+    #[gpui::test]
+    fn coming_back_to_the_newest_message_is_told_once(cx: &mut TestAppContext) {
+        let (chat, cx) = open(100, cx);
+        let told = Rc::new(std::cell::Cell::new(0));
+        let count = told.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&chat, move |_, event: &ChatEvent, _| {
+                if matches!(event, ChatEvent::ReachedEnd) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        draw(cx);
+        assert_eq!(told.get(), 0, "it never left");
+        chat.update(cx, |chat, cx| {
+            chat.jump_to("m10", cx);
+        });
+        draw(cx);
+        chat.update(cx, |chat, cx| chat.append(vec![message(100)], cx));
+        draw(cx);
+        assert_eq!(told.get(), 0, "the reader is further up");
+        chat.update(cx, |chat, cx| chat.scroll_to_latest(cx));
+        draw(cx);
+        draw(cx);
+        assert_eq!(told.get(), 1);
     }
 
     #[gpui::test]

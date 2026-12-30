@@ -4,6 +4,18 @@ use crate::settings::{Alerts, Layout, Settings, UserStatus};
 use crate::workspace::Room;
 use aaacord_types::Post;
 
+/// How a message calls for the reader. One that does so in several ways counts as the most
+/// personal of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ping {
+    /// Mentions the user, which a reply does unless its author turned that off.
+    You,
+    /// Mentions one of the user's roles.
+    Role,
+    /// `@everyone` or `@here`.
+    Everyone,
+}
+
 /// Facts about the moment a message arrived.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AlertContext<'a> {
@@ -11,10 +23,7 @@ pub struct AlertContext<'a> {
     pub app_focused: bool,
     /// The message's room is the one on screen.
     pub room_active: bool,
-    /// The message replies to or otherwise mentions the user.
-    pub mention: bool,
-    /// The user's id or one of their roles is mentioned.
-    pub direct_mention: bool,
+    pub ping: Option<Ping>,
 }
 
 pub fn should_alert(
@@ -46,12 +55,12 @@ pub fn should_alert(
         return false;
     }
     if room.channel.kind.is_dm() {
-        settings.notify_direct_messages
-    } else if message.mentioned_everyone {
-        settings.notify_everyone
-    } else if context.mention || context.direct_mention {
-        settings.notify_mentions
-    } else {
-        settings.notify_server_messages
+        return settings.notify_direct_messages;
+    }
+    match context.ping {
+        Some(Ping::You) => settings.notify_mentions,
+        Some(Ping::Role) => settings.notify_roles.0,
+        Some(Ping::Everyone) => settings.notify_everyone,
+        None => settings.notify_server_messages,
     }
 }

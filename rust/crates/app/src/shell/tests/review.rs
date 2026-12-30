@@ -362,7 +362,8 @@ fn alerts(store: &Entity<Store>, cx: &mut VisualTestContext) {
             avatar: None,
             preview: "hey".into(),
             at,
-            kind: "Mention",
+            ping: aaacord_state::alerts::Ping::You,
+            reply: false,
         }];
         live.activity = vec![ActivityHit {
             channel_id: "studio/pixel-art".into(),
@@ -399,7 +400,7 @@ fn clear_empties_only_the_tab_it_is_on(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     alerts(&store, cx);
-    clear(NotificationsTab::Mentions, cx);
+    clear(NotificationsTab::ForYou, cx);
     assert_eq!(left(cx), (0, 1, marks));
     alerts(&store, cx);
     clear(NotificationsTab::Activity, cx);

@@ -212,6 +212,8 @@ impl Sidebar {
         input.query = &query;
         input.live = !store.workspace().is_demo();
         input.call = call_state;
+        let pings = store.pings();
+        input.pings = Some(&pings);
         let mut rows = sidebar::rows(&input);
         let notif_count = store.notification_count() as u32;
         let pending_friends = store
@@ -431,6 +433,7 @@ impl Sidebar {
                     .when(category, |this| {
                         this.ml(px(6.)).font_weight(FontWeight::SEMIBOLD)
                     })
+                    .when(row.unread, |this| this.font_weight(FontWeight::BOLD))
                     .when(faint_label, |this| this.text_color(c.faint))
                     .when(speaking, |this| this.text_color(c.good))
                     .child(label),
@@ -577,12 +580,15 @@ impl Sidebar {
         let line = |icon| vector(icon, px(14.), px(14.), c.faint).into_any_element();
         let picture = |use_portrait: bool, cx: &mut App| {
             let pixels = (16. * window.scale_factor()).round() as u32;
+            let face = self.face(row, cx);
             let image = use_portrait
                 .then(|| art::portrait(cx, &row.label, pixels))
                 .flatten()
-                .or_else(|| face::picture(self.face(row, cx).as_ref(), 16., cx));
+                .or_else(|| face::picture(face.as_ref(), 16., cx));
+            let loading = image.is_none() && face::loading(face.as_ref(), 16., cx);
             Avatar::new(SharedString::from(row.label.to_string()), px(16.))
                 .image(image)
+                .loading(loading)
                 .tint(theme.name_color(art::index(&row.label)))
                 .round(theme.metrics.round_avatars)
                 .into_any_element()
@@ -600,16 +606,20 @@ impl Sidebar {
                     RowKind::Section { icon_hash, .. } => face::server(&row.id, icon_hash),
                     _ => None,
                 };
+                let round = px(if theme.metrics.round_avatars { 8. } else { 3. });
                 match face::picture(face.as_ref(), 16., cx) {
-                    Some(image) => {
-                        let round = px(if theme.metrics.round_avatars { 8. } else { 3. });
-                        img(ImageSource::Render(image))
-                            .size(px(16.))
-                            .flex_none()
-                            .rounded(round)
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .into_any_element()
-                    }
+                    Some(image) => img(ImageSource::Render(image))
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(round)
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .into_any_element(),
+                    None if face::loading(face.as_ref(), 16., cx) => div()
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(round)
+                        .bg(c.hover)
+                        .into_any_element(),
                     None => line(Vector::Server),
                 }
             }
@@ -693,6 +703,7 @@ impl Sidebar {
             .then(|| art::portrait(cx, "demo", pixels))
             .flatten()
             .or_else(|| face::picture(own_face.as_ref(), 23., cx));
+        let own_loading = portrait.is_none() && face::loading(own_face.as_ref(), 23., cx);
         let mute_button = Button::icon(
             "mute",
             audio(Vector::Microphone, own.muted, px(17.), cx),
@@ -760,6 +771,7 @@ impl Sidebar {
                     .child(
                         Avatar::new(user.clone(), px(23.))
                             .image(portrait)
+                            .loading(own_loading)
                             .round(round)
                             .presence(Some(presence))
                             .backdrop(c.panel),
@@ -810,8 +822,13 @@ pub(super) fn row_height(row: &Row, theme: &Theme) -> Pixels {
 /// The accessible name, which also says what the picture and marks show.
 fn spoken(row: &Row) -> SharedString {
     let mut name = row.label.to_string();
-    if row.count > 0 {
-        name.push_str(&format!(", {} unread", row.count));
+    let server = matches!(&row.kind, RowKind::Channel { kind } if !kind.is_dm()) || row.is_server();
+    match row.count {
+        0 if row.unread => name.push_str(", unread"),
+        0 => {}
+        1 if server => name.push_str(", 1 mention"),
+        count if server => name.push_str(&format!(", {count} mentions")),
+        count => name.push_str(&format!(", {count} unread")),
     }
     if row.muted {
         name.push_str(", notifications muted");

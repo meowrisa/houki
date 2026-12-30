@@ -56,11 +56,8 @@ impl Shell {
             if !changed {
                 return;
             }
-            let unread = store
-                .workspace()
-                .current()
-                .filter(|room| room.unread > 0)
-                .map(|room| room.channel.id.clone());
+            let current = store.workspace().current_id().cloned();
+            let unread = current.filter(|room| store.is_unread(room));
             let read = unread.is_some_and(|id| store.mark_read(&[id], false, cx));
             store.sync_tabs();
             cx.emit(StoreEvent::Tabs);

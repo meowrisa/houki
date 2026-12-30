@@ -177,8 +177,8 @@ impl<'a> Who<'a> {
     }
 }
 
-/// The account's picture (the demo's drawn portrait, or an initial while there is none) and
-/// an optional status badge.
+/// The account's picture (the demo's drawn portrait, a plain tile while it loads, or an initial
+/// when there is none) and an optional status badge.
 pub fn avatar_with_status(
     who: Who<'_>,
     size: f32,
@@ -206,6 +206,11 @@ pub fn avatar_with_status(
             .size(px(size))
             .rounded(px(radius))
             .object_fit(gpui::ObjectFit::Cover)
+            .into_any_element(),
+        None if crate::face::loading(face, size, cx) => div()
+            .size(px(size))
+            .rounded(px(radius))
+            .bg(c.hover)
             .into_any_element(),
         None => div()
             .size(px(size))

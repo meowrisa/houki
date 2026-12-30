@@ -35,7 +35,29 @@ pub struct SidebarInput<'a> {
     pub live: bool,
     pub pending_friends: u32,
     pub notifications: u32,
+    /// Direct mentions waiting in each room.
+    pub pings: Option<&'a HashMap<Id, u32>>,
     pub call: Option<CallState<'a>>,
+}
+
+impl SidebarInput<'_> {
+    /// What the circle of a room counts: every message in a conversation, but only direct
+    /// mentions in a server.
+    fn count(&self, room: &Room) -> u32 {
+        if room.channel.kind.is_dm() {
+            return room.unread;
+        }
+        let pings = self.pings.and_then(|pings| pings.get(&room.channel.id));
+        pings.copied().unwrap_or(0)
+    }
+}
+
+/// Whether a room has messages worth pointing out.
+fn is_unread(layout: &Layout, room: &Room) -> bool {
+    let guild = room.channel.guild_id.as_ref();
+    room.unread > 0
+        && !layout.muted.contains(&room.channel.id)
+        && !guild.is_some_and(|guild| layout.muted.contains(guild))
 }
 
 impl<'a> SidebarInput<'a> {
@@ -47,6 +69,7 @@ impl<'a> SidebarInput<'a> {
             live: false,
             pending_friends: 0,
             notifications: 0,
+            pings: None,
             call: None,
         }
     }
@@ -112,6 +135,8 @@ pub struct Row {
     /// `Some` for rows with a disclosure arrow.
     pub expanded: Option<bool>,
     pub count: u32,
+    /// Something new here or, for a closed row, inside of it, unless that is muted.
+    pub unread: bool,
     pub active: bool,
     pub muted: bool,
     /// The section this row sits in (a section row's own id).
@@ -130,6 +155,7 @@ impl Row {
             mark,
             expanded: None,
             count: 0,
+            unread: false,
             active: false,
             muted: false,
             group_id: None,
@@ -360,11 +386,10 @@ pub fn rows(input: &SidebarInput<'_>) -> Vec<Row> {
         };
         let mut header = Row::new(kind, section.id.clone(), label, mark);
         header.expanded = Some(!folded && section.loaded);
-        header.count = if folded {
-            section.rooms.iter().map(|r| r.unread).sum()
-        } else {
-            0
-        };
+        if folded {
+            header.count = section.rooms.iter().map(|r| input.count(r)).sum();
+            header.unread = section.rooms.iter().any(|r| is_unread(layout, r));
+        }
         header.muted = layout.muted.contains(&section.id);
         header.group_id = Some(section.id.clone());
         rows.push(header);
@@ -409,7 +434,8 @@ pub fn rows(input: &SidebarInput<'_>) -> Vec<Row> {
                 channel.name.clone(),
                 mark,
             );
-            row.count = room.unread;
+            row.count = input.count(room);
+            row.unread = is_unread(layout, room);
             row.active = current == Some(&*channel.id);
             row.muted = layout.muted.contains(&channel.id)
                 || channel
@@ -440,7 +466,7 @@ pub fn rows(input: &SidebarInput<'_>) -> Vec<Row> {
     }
     order_forum_threads(workspace, &mut rows);
     group_servers(
-        workspace,
+        input,
         settings.server_groups_of(workspace.id()),
         layout,
         &query,
@@ -528,7 +554,7 @@ fn order_forum_threads(workspace: &Workspace, rows: &mut Vec<Row>) {
 /// Moves each grouped server, with everything under it, below its group's header.
 /// Ungrouped servers follow all groups.
 fn group_servers(
-    workspace: &Workspace,
+    input: &SidebarInput<'_>,
     groups: &[ServerGroup],
     layout: &Layout,
     query: &Query,
@@ -587,13 +613,16 @@ fn group_servers(
         );
         header.expanded = Some(!folded);
         if folded {
-            header.count = blocks
+            let workspace = input.workspace;
+            let rooms = blocks
                 .iter()
                 .filter_map(|block| workspace.group(&block[0].id))
                 .flat_map(|server| &server.rooms)
-                .filter_map(|room| workspace.room(room))
-                .map(|room| room.unread)
-                .sum();
+                .filter_map(|room| workspace.room(room));
+            for room in rooms {
+                header.count += input.count(room);
+                header.unread |= is_unread(layout, room);
+            }
         }
         out.push(header);
         if folded {
