@@ -76,11 +76,19 @@ Archive contents:
 
 Needs [Nix](https://nixos.org/download/) with flakes on x86_64 Linux.
 
+Build and run with Nix:
+
 ```sh
-nix run . -- --demo      # build and run
-nix build                # result/bin/houki
-nix build .#appimage     # one file for other distributions, glibc 2.35 or newer
-nix build .#windows      # result/houki-<version>-win-x64.zip, cross-compiled
+nix run . -- --demo      # offline demo
+nix run .                # normal start
+```
+
+Or build an AppImage for other distributions (glibc 2.35 or newer) and run it:
+
+```sh
+nix build .#appimage
+cp -L result houki.AppImage
+./houki.AppImage --demo
 ```
 
 For incremental work, run `cargo` from `rust/` inside a dev shell:
@@ -90,20 +98,18 @@ nix develop              # cargo run, cargo test --workspace
 nix develop .#windows    # cargo build --release -p aaacord, for Windows
 ```
 
-`nix build .#windows` uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
+`nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip`. It uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
 
 ### Linux support
 
-| Feature | Linux |
-| --- | --- |
-| Chat, servers, DMs, attachments, themes, add-ons | Yes |
-| Voice calls, sounds, recording voice memos | Yes, on the system default devices only |
-| Microphone modes | Voice activity and open microphone. No push to talk |
-| Go Live, sharing and watching | No |
-| Playing video and audio attachments, including voice memos | No |
-| Saved sign-in | No. Sign in again each time Houki starts |
-| Tray icon | No |
-| Automatic away | No |
+Chat, servers, DMs, attachments, themes, add-ons and voice calls are available. These are missing on Linux:
+
+- Go Live, both sharing and watching
+- Playing video and audio attachments, including voice memos
+- Push to talk (use voice activity or open microphone)
+- Choosing audio devices (the system defaults are used)
+- Saved sign-in (sign in again each time Houki starts)
+- Tray icon and automatic away
 
 Settings are kept in `~/.config/houki`.
 
