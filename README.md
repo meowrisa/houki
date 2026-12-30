@@ -5,7 +5,7 @@
 <h1 align="center">Houki</h1>
 
 <p align="center">
-  A fast, native, Ripcord-inspired desktop client for Discord built with Rust and GPUI on Windows.
+  A fast, native, Ripcord-inspired desktop client for Discord built with Rust and GPUI for Windows and Linux.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 
 ## Overview
 
-Houki is a lightweight, native Windows client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) (D3D11 and DirectWrite) with no embedded web view. It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
+Houki is a lightweight, native client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) with no embedded web view. Windows is the main platform. Linux builds have [some features missing](#linux-support). It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
 
 ## Build (Windows)
 
@@ -71,6 +71,43 @@ Archive contents:
 - `licenses\mlspp.txt`
 - `licenses\nlohmann-json.txt`
 - `licenses\twemoji.txt`
+
+## Build (Linux)
+
+Needs [Nix](https://nixos.org/download/) with flakes on x86_64 Linux.
+
+```sh
+nix run . -- --demo      # build and run
+nix build                # result/bin/houki
+nix build .#appimage     # one file for other distributions, glibc 2.35 or newer
+nix build .#windows      # result/houki-<version>-win-x64.zip, cross-compiled
+```
+
+For incremental work, run `cargo` from `rust/` inside a dev shell:
+
+```sh
+nix develop              # cargo run, cargo test --workspace
+nix develop .#windows    # cargo build --release -p aaacord, for Windows
+```
+
+`nix build .#windows` uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
+
+### Linux support
+
+| Feature | Linux |
+| --- | --- |
+| Chat, servers, DMs, attachments, themes, add-ons | Yes |
+| Voice calls, sounds, recording voice memos | Yes, on the system default devices only |
+| Microphone modes | Voice activity and open microphone. No push to talk |
+| Go Live, sharing and watching | No |
+| Playing video and audio attachments, including voice memos | No |
+| Saved sign-in | No. Sign in again each time Houki starts |
+| Tray icon | No |
+| Automatic away | No |
+
+Settings are kept in `~/.config/houki`.
+
+The AppImage takes Vulkan, ALSA, fontconfig, xkbcommon and the X11 or Wayland libraries from the system, which desktop installs already have. Ubuntu 22.04's software Vulkan driver shows an empty window; Ubuntu 24.04's works.
 
 ## Usage
 

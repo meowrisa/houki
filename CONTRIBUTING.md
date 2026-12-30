@@ -16,6 +16,8 @@ All automated tests, benchmarks, screenshot examples, and CI checks must remain 
 
 Run `cargo` commands from inside the `rust/` directory (requires a Rust edition 2024 toolchain, VS 2022 C++ Build Tools, and CMake):
 
+On Linux, `nix develop` provides everything and the same `cargo` commands work. See the [README](README.md#build-linux).
+
 ### Formatting
 
 ```powershell

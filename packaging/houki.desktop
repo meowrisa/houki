@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Houki
+Comment=Desktop chat client for Discord
+Exec=houki
+Icon=houki
+Terminal=false
+Categories=Network;Chat;
+StartupWMClass=houki

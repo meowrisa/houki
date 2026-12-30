@@ -20,6 +20,8 @@ The Rust workspace lives in `rust/` (`edition = "2024"`, `resolver = "3"`). Crat
 
 `rust/vendor/gpui_platform_windows` is a patched vendored copy of `gpui_platform_windows = 0.3.0` (referenced via `[patch.crates-io]` in `rust/Cargo.toml`) to support parked-idle Windows frames.
 
+Platform code sits behind `cfg(windows)` and `cfg(target_os = "linux")`. A change to either side must keep both building: `nix develop` for Linux, `nix develop .#windows` for Windows from Linux. Linux has no Go Live, video, tray or saved accounts, and never stores a session in plain text. `packaging/` holds the Nix package, AppImage and Windows cross-build.
+
 ## Strict Offline Rules
 
 - **Never** contact live Discord endpoints or CDNs in tests, examples, benchmarks, or scripts. Use `--demo`, synthetic fixtures, in-memory HTTP transports, loopback sockets, and `FakeCapture`.
