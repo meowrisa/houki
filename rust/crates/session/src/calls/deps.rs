@@ -142,13 +142,13 @@ impl CallDeps {
     /// Real devices, sockets, keyboard, sounds, capture and codecs. Building them opens and
     /// lists nothing. Tests must
     /// not use this.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn production(
         guard: Arc<TransportGuard>,
         identity: Arc<Identity>,
         signal: Arc<dyn CallSignal>,
     ) -> Self {
-        let devices: Arc<dyn AudioDevices> = Arc::new(aaacord_voice::devices::wasapi::Wasapi);
+        let devices: Arc<dyn AudioDevices> = Arc::new(aaacord_voice::devices::SystemAudio);
         let socket_guard = guard.clone();
         Self {
             guard,
@@ -163,7 +163,13 @@ impl CallDeps {
             devices,
             dave: Box::new(Dave::load_beside_executable),
             keys: Box::new(GlobalKeys),
+            #[cfg(not(windows))]
+            capture: Arc::new(aaacord_video::Unavailable),
+            #[cfg(not(windows))]
+            codecs: Arc::new(aaacord_video::Unavailable),
+            #[cfg(windows)]
             capture: Arc::new(aaacord_video::WindowsCapture::new()),
+            #[cfg(windows)]
             codecs: Arc::new(aaacord_video::MediaFoundationCodecs::default()),
             signal,
         }
@@ -196,6 +202,6 @@ impl DatagramSocket for AnyDatagrams {
 }
 
 // Only referenced by `production`.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[allow(dead_code)]
 type Unused = (GuardedConnector, DeviceCues, Udp, Identity);

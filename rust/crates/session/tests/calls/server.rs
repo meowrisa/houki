@@ -6,17 +6,23 @@ use aaacord_voice::packets::XCHACHA;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{Value, json};
+#[cfg(not(target_os = "linux"))]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tokio::sync::mpsc;
 
-/// The pinned DLL from the repository tools, checked before it is loaded.
+/// The pinned library from the build environment, checked before it is loaded.
 pub fn dave() -> Dave {
     static DAVE: OnceLock<Dave> = OnceLock::new();
     DAVE.get_or_init(|| {
+        #[cfg(not(target_os = "linux"))]
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.tools/dave-1.3.0/bin/libdave.dll");
-        Dave::load_verified(&path, DLL_SHA256).expect("run build.ps1 once to fetch libdave")
+        #[cfg(target_os = "linux")]
+        let path = std::path::PathBuf::from(
+            std::env::var_os("HOUKI_DEV_LIBDAVE").expect("run the voice tests in nix develop"),
+        );
+        Dave::load_verified(&path, DLL_SHA256).expect("install the pinned libdave test fixture")
     })
     .clone()
 }

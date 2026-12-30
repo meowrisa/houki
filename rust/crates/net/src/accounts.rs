@@ -322,7 +322,9 @@ mod sys {
     pub fn unprotect(_: &[u8], _: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         None
     }
-    pub fn lock_file(_: &Path) -> Option<()> {
+    pub struct FileLock;
+
+    pub fn lock_file(_: &Path) -> Option<FileLock> {
         None
     }
 }

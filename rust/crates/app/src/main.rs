@@ -21,6 +21,8 @@ use aaacord::{
     theme::{self, Palette},
 };
 use aaacord_session::TransportGuard;
+#[cfg(target_os = "linux")]
+use aaacord_state::settings::MicMode;
 use aaacord_state::{Settings, settings::default_settings_path};
 use gpui::{App, AppContext as _, Bounds, Entity, Pixels, Size, WindowBounds, px, size};
 use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Instant};
@@ -145,6 +147,11 @@ fn initial_size(looks: &Looks, settings: &Settings, display: Option<Size<Pixels>
 fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App) {
     let (mut settings, path) = demo_settings(default_settings_path());
     looks.apply(&mut settings);
+    // Nothing reads global keys on Linux, so push to talk would never open the microphone.
+    #[cfg(target_os = "linux")]
+    if settings.audio.mode == MicMode::PushToTalk {
+        settings.audio.mode = MicMode::VoiceActivity;
+    }
     aaacord::init(cx, settings.palette, settings.light);
     let display = cx.primary_display().map(|display| display.bounds().size);
     let bounds = Bounds::centered(None, initial_size(&looks, &settings, display), cx);
@@ -156,7 +163,10 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
     let (store, has_saved, auto_slot) = if offline_demo {
         (cx.new(|_| Store::demo(settings, path)), false, None)
     } else {
-        let accounts_path = path.as_deref().map(accounts_path_beside);
+        let accounts_path = path
+            .as_deref()
+            .filter(|_| cfg!(windows))
+            .map(accounts_path_beside);
         let saved = accounts_path
             .as_deref()
             .and_then(|p| aaacord_net::accounts::AccountStore::new(p).load().ok())
@@ -274,7 +284,12 @@ fn main() -> ExitCode {
     };
     let status = shot::Status::default();
     let report = status.clone();
-    gpui_platform::application()
+    let application = if cfg!(target_os = "linux") && args.mode == Mode::Bench {
+        gpui_platform::headless()
+    } else {
+        gpui_platform::application()
+    };
+    application
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             let entered = start.elapsed();

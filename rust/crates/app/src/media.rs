@@ -94,12 +94,16 @@ impl Source {
     /// A local picture. Network shares and relative paths are refused: opening a share
     /// named by someone else would hand it this account's Windows credentials.
     pub fn file(path: &str) -> Option<Self> {
+        #[cfg(windows)]
         let bytes = path.as_bytes();
-        let drive = bytes.len() > 3
+        #[cfg(windows)]
+        let local = bytes.len() > 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && matches!(bytes[2], b'\\' | b'/');
-        (drive && Path::new(path).is_file()).then(|| Source::File(Path::new(path).into()))
+        #[cfg(not(windows))]
+        let local = Path::new(path).is_absolute() && !path.starts_with("//");
+        (local && Path::new(path).is_file()).then(|| Source::File(Path::new(path).into()))
     }
 
     fn small(&self) -> bool {
@@ -670,7 +674,10 @@ fn locate(executable: &Path) -> Option<PathBuf> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     if let (Some(workspace), Some(repository)) =
         (manifest.ancestors().nth(2), manifest.ancestors().nth(3))
-        && executable.starts_with(workspace.join("target"))
+        && (executable.starts_with(workspace.join("target"))
+            || option_env!("CARGO_TARGET_DIR")
+                .filter(|dir| !dir.is_empty())
+                .is_some_and(|dir| Path::new(dir).is_absolute() && executable.starts_with(dir)))
     {
         candidates.push(repository.join("assets").join(ARCHIVE));
     }

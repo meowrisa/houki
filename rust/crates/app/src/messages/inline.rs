@@ -17,10 +17,7 @@ use crate::{
     chat_list::{ChatEvent, ChatList},
     media::{self, Remote, Source},
     theme::{Theme, theme},
-    video::{
-        Engine, Loaded, Loader, Location, MediaItem, MediaPlayer, PlayerSetup, RemoteMedia,
-        playback_engine,
-    },
+    video::{Engine, Loaded, Loader, Location, MediaItem, MediaPlayer, PlayerSetup, RemoteMedia},
 };
 use aaacord_session::TransportGuard;
 use aaacord_voice::devices::AudioDevices;
@@ -59,9 +56,16 @@ impl MediaServices {
         devices: Arc<dyn AudioDevices>,
         output: impl Into<String>,
     ) -> Self {
+        #[cfg(windows)]
+        let engine = Some(crate::video::playback_engine(devices, output));
+        #[cfg(not(windows))]
+        let engine = {
+            let _ = (devices, output);
+            None
+        };
         Self {
             loader: Some(Rc::new(RemoteMedia::new(guard))),
-            engine: Some(playback_engine(devices, output)),
+            engine,
         }
     }
 

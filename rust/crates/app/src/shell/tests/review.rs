@@ -585,8 +585,10 @@ fn overlays_fit_in_the_smallest_window(cx: &mut TestAppContext) {
             let bounds = cx.debug_bounds("modal").unwrap_or_else(|| panic!("{name}"));
             assert!(bounds.left() >= px(8.), "{name} {bounds:?}");
             assert!(bounds.right() <= px(width - 8.), "{name} {bounds:?}");
-            // Below the title bar, which closes and moves the window.
-            assert!(bounds.top() >= px(30.), "{name} {bounds:?}");
+            // Below the title bar, which closes and moves the window. On Linux the window
+            // manager draws it outside this area.
+            let title = if cfg!(target_os = "linux") { 8. } else { 30. };
+            assert!(bounds.top() >= px(title), "{name} {bounds:?}");
             assert!(bounds.bottom() <= px(height - 8.), "{name} {bounds:?}");
             assert!(bounds.size.height >= px(140.), "{name} {bounds:?}");
             // A form that is taller than the room for it scrolls, down to its last control.

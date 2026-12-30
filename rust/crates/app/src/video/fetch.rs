@@ -226,6 +226,11 @@ fn sweep(root: &Path) {
             continue;
         }
         let lock = entry.path().join(LOCK);
+        // Unix removes an open file, so ask for the lock itself first.
+        #[cfg(not(windows))]
+        if File::open(&lock).is_ok_and(|file| file.try_lock().is_err()) {
+            continue;
+        }
         if lock.exists() && std::fs::remove_file(&lock).is_err() {
             continue;
         }
@@ -241,7 +246,10 @@ fn hold(path: &Path) -> Option<File> {
         use std::os::windows::fs::OpenOptionsExt as _;
         options.share_mode(0);
     }
-    options.open(path).ok()
+    let file = options.open(path).ok()?;
+    #[cfg(not(windows))]
+    file.try_lock().ok()?;
+    Some(file)
 }
 
 fn extension(address: &str) -> &'static str {

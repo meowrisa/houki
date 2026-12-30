@@ -19,9 +19,22 @@ fn local_app_data() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Where development builds keep their data: `%LOCALAPPDATA%\aaacord-rust-dev`.
+/// Windows keeps its existing profile. Linux never reads the legacy Windows profile.
+#[cfg(not(target_os = "linux"))]
 pub fn default_dir() -> Option<PathBuf> {
     local_app_data().map(|root| root.join("aaacord-rust-dev"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn default_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".config")))
+        .map(|config| config.join("houki"))
 }
 
 pub fn default_settings_path() -> Option<PathBuf> {

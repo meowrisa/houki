@@ -291,6 +291,13 @@ fn caption_button(kind: Caption, compact: bool, maximized: bool, cx: &App) -> im
         .h_full()
         .occlude()
         .window_control_area(area)
+        .when(cfg!(target_os = "linux"), |this| {
+            this.on_click(move |_, window, _| match kind {
+                Caption::Minimize => window.minimize_window(),
+                Caption::Maximize => toggle_maximize(window),
+                Caption::Close => window.remove_window(),
+            })
+        })
         .map(|this| {
             if close {
                 this.hover(|style| style.bg(rgb(0xC42B1C)).text_color(gpui::white()))
@@ -329,7 +336,16 @@ impl RenderOnce for Frame {
         };
         let title_size = if self.compact { px(11.) } else { px(12.) };
 
-        let caption = (!fullscreen).then(|| {
+        // Let the window manager own the frame when available. Compositors
+        // without server decorations need explicit pointer handlers.
+        #[cfg(target_os = "linux")]
+        let custom = matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        );
+        #[cfg(not(target_os = "linux"))]
+        let custom = true;
+        let caption = (custom && !fullscreen).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -345,6 +361,15 @@ impl RenderOnce for Frame {
                         .min_w_0()
                         .items_center()
                         .window_control_area(WindowControlArea::Drag)
+                        .when(cfg!(target_os = "linux"), |this| {
+                            this.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    toggle_maximize(window);
+                                } else {
+                                    window.start_window_move();
+                                }
+                            })
+                        })
                         .child(
                             div()
                                 .flex_none()

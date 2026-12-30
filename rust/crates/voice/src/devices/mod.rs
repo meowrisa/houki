@@ -5,6 +5,12 @@
 //! selection fails instead of quietly opening a different microphone.
 
 pub mod fake;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::Alsa as SystemAudio;
+#[cfg(windows)]
+pub use wasapi::Wasapi as SystemAudio;
 #[cfg(windows)]
 pub mod wasapi;
 

@@ -229,7 +229,7 @@ impl Shell {
         let media = if !is_offline && matches!(guard.mode(), aaacord_session::TransportMode::Live) {
             MediaServices::new(
                 guard,
-                std::sync::Arc::new(aaacord_voice::devices::wasapi::Wasapi),
+                std::sync::Arc::new(aaacord_voice::devices::SystemAudio),
                 output,
             )
         } else {
@@ -542,7 +542,7 @@ impl Shell {
         #[cfg(test)]
         let enabled = self.interactive || self.force_idle_for_test;
         #[cfg(not(test))]
-        let enabled = self.interactive;
+        let enabled = self.interactive && cfg!(windows);
         self.idle
             .reconfigure(live, enabled, &settings, cx, |shell, status, cx| {
                 shell.store.update(cx, |s, cx| {
@@ -603,7 +603,7 @@ impl Shell {
                 };
                 let (done_tx, done_rx) = std::sync::mpsc::channel();
                 let lost_tx = done_tx.clone();
-                let devices = aaacord_voice::devices::wasapi::Wasapi;
+                let devices = aaacord_voice::devices::SystemAudio;
                 let Ok(_stream) = devices.play(
                     &output,
                     Box::new(move |out| {

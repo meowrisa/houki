@@ -35,7 +35,7 @@ pub(super) fn default_deps(guard: &TransportGuard) -> Option<CallDepsFactory> {
     production()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn production() -> Option<CallDepsFactory> {
     Some(Arc::new(|guard, identity, session| {
         let signal = Arc::new(aaacord_session::calls::SessionSignal(session));
@@ -43,7 +43,7 @@ fn production() -> Option<CallDepsFactory> {
     }))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn production() -> Option<CallDepsFactory> {
     None
 }

@@ -72,7 +72,30 @@ fn usage() -> Option<(u64, Duration)> {
     Some((memory.PrivateUsage as u64, cpu))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn usage() -> Option<(u64, Duration)> {
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+    let mut private_kib = 0;
+    for line in rollup.lines() {
+        if line.starts_with("Private_Clean:") || line.starts_with("Private_Dirty:") {
+            private_kib += line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        }
+    }
+    let mut cpu = std::mem::MaybeUninit::uninit();
+    // SAFETY: successful clock_gettime initializes the supplied timespec.
+    let cpu = unsafe {
+        if libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, cpu.as_mut_ptr()) != 0 {
+            return None;
+        }
+        cpu.assume_init()
+    };
+    Some((
+        private_kib * 1024,
+        Duration::new(cpu.tv_sec as u64, cpu.tv_nsec as u32),
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn usage() -> Option<(u64, Duration)> {
     None
 }

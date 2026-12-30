@@ -34,8 +34,13 @@ pub fn init(cx: &mut App, palette: theme::Palette, light: bool) {
     // not exist, and DirectWrite spends about 45 ms on that miss. Naming another code font
     // before it initialises skips the check; nothing of ours reads that setting.
     let mut toolkit = gpui_component::Theme::default();
-    toolkit.font_family = "Segoe UI".into();
-    toolkit.mono_font_family = "Cascadia Mono".into();
+    toolkit.font_family = theme::Fonts::default().ui;
+    toolkit.mono_font_family = if cfg!(windows) {
+        "Cascadia Mono"
+    } else {
+        "monospace"
+    }
+    .into();
     // Stop the focused caret blink timer after 5 s idle (caret stays visible) so an idle
     // window does not burn CPU waking every 500 ms.
     toolkit.cursor_blink =

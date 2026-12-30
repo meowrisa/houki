@@ -11,6 +11,7 @@ aaacord-content.workspace = true
 aaacord-directory.workspace = true
 aaacord-net.workspace = true
 aaacord-voice.workspace = true
+aaacord-video.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,8 +23,6 @@ url = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
-# Screen capture and H.264 for Go Live.
-aaacord-video.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "test-util", "net", "io-util"] }

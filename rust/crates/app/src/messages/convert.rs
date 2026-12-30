@@ -801,6 +801,18 @@ impl Converter<'_> {
             36..=39 | 58..=62 => "\u{e72e}",
             _ => "\u{e946}",
         };
+        // System lines are shaped as text, independently of the SVG widgets.
+        #[cfg(target_os = "linux")]
+        let symbol = match symbol {
+            glyph::CONTACT => "+",
+            glyph::CALL => "☎",
+            glyph::PIN => "•",
+            glyph::FAVORITE_FILLED => "★",
+            glyph::CHAT => "▤",
+            glyph::LOCK => "◆",
+            glyph::INFO => "ⓘ",
+            other => other,
+        };
         (line, {
             System {
                 glyph: symbol.into(),

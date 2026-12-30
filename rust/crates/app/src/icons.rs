@@ -53,8 +53,118 @@ pub mod glyph {
     pub const WINDOW_NEW: &str = "\u{e8a7}";
 }
 
-/// A Segoe symbol glyph at `size`, centred in its own line box.
+// Linux has no Segoe private-use glyphs. Embed only the Lucide SVGs used by
+// Houki, with a single mapping for both the renderer and the asset source.
+#[cfg(target_os = "linux")]
+macro_rules! linux_symbols {
+    ($($code:literal => $icon:ident),* $(,)?) => {
+        gpui_kit_assets::icon_assets!(Symbols, [$($icon),*]);
+        fn icon_path(code: &str) -> Option<SharedString> {
+            use gpui_kit_assets::IconName;
+            Some(match code {
+                $($code => IconName::$icon.path(),)*
+                _ => return None,
+            })
+        }
+    };
+}
+
+#[cfg(target_os = "linux")]
+linux_symbols! {
+    "\u{e700}" => Menu,
+    "\u{e70d}" => ChevronDown,
+    "\u{e70f}" => Pencil,
+    "\u{e710}" => Plus,
+    "\u{e711}" => X,
+    "\u{e712}" => Ellipsis,
+    "\u{e713}" => Settings,
+    "\u{e716}" => Users,
+    "\u{e717}" => Phone,
+    "\u{e718}" => Pin,
+    "\u{e71b}" => Link,
+    "\u{e71f}" => ZoomOut,
+    "\u{e720}" => Mic,
+    "\u{e721}" => Search,
+    "\u{e723}" => Paperclip,
+    "\u{e724}" => Send,
+    "\u{e72b}" => ArrowLeft,
+    "\u{e72c}" => RefreshCw,
+    "\u{e72e}" => Lock,
+    "\u{e734}" => Star,
+    "\u{e735}" => StarFill,
+    "\u{e73e}" => Check,
+    "\u{e73f}" => Minimize,
+    "\u{e740}" => Maximize,
+    "\u{e74a}" => ChevronUp,
+    "\u{e74b}" => ChevronDown,
+    "\u{e74d}" => Trash,
+    "\u{e74f}" => VolumeX,
+    "\u{e765}" => Keyboard,
+    "\u{e767}" => Volume2,
+    "\u{e768}" => Play,
+    "\u{e769}" => Pause,
+    "\u{e76b}" => ChevronLeft,
+    "\u{e76c}" => ChevronRight,
+    "\u{e76e}" => FaceSlightlySmiling,
+    "\u{e774}" => Globe,
+    "\u{e77a}" => PinOff,
+    "\u{e77b}" => User,
+    "\u{e789}" => Megaphone,
+    "\u{e790}" => Palette,
+    "\u{e7a7}" => Undo,
+    "\u{e7b3}" => Eye,
+    "\u{e7f4}" => Monitor,
+    "\u{e7fc}" => Glasses,
+    "\u{e81c}" => FileText,
+    "\u{e823}" => Clock,
+    "\u{e896}" => Download,
+    "\u{e8a3}" => ZoomIn,
+    "\u{e8a4}" => Bookmark,
+    "\u{e8a5}" => FilePen,
+    "\u{e8a7}" => ExternalLink,
+    "\u{e8a9}" => FolderOpen,
+    "\u{e8bb}" => WindowClose,
+    "\u{e8bd}" => MessageSquare,
+    "\u{e8c8}" => Copy,
+    "\u{e8ea}" => Smartphone,
+    "\u{e8ee}" => Repeat,
+    "\u{e916}" => Timer,
+    "\u{e91b}" => Image,
+    "\u{e921}" => WindowMinimize,
+    "\u{e922}" => WindowMaximize,
+    "\u{e923}" => WindowRestore,
+    "\u{e943}" => Code,
+    "\u{e945}" => Shield,
+    "\u{e946}" => Info,
+    "\u{e97a}" => Reply,
+    "\u{e9a6}" => Scan,
+    "\u{e9e9}" => SlidersHorizontal,
+    "\u{ea86}" => Puzzle,
+    "\u{ea8f}" => Bell,
+    "\u{eb51}" => Heart,
+    "\u{ebe8}" => Bug,
+}
+
+/// A symbol glyph at `size`, centred in its own line box.
 pub fn symbol(code: &'static str, size: Pixels, cx: &App) -> Div {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = icon_path(code) {
+        return div()
+            .flex_none()
+            .size(size)
+            // `svg()` ignores an inherited color, and callers color the symbol from outside.
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let color = window.text_style().color;
+                        let at = gpui::TransformationMatrix::default();
+                        let _ = window.paint_svg(bounds, path, None, at, color, cx);
+                    },
+                )
+                .size(size),
+            );
+    }
     div()
         .font_family(theme(cx).fonts.symbols.clone())
         .text_size(size)
@@ -209,6 +319,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        #[cfg(target_os = "linux")]
+        if path.starts_with("icons/") {
+            return Symbols.load(path);
+        }
         Ok(Vector::ALL
             .iter()
             .find(|icon| icon.path().as_ref() == path)
@@ -216,6 +330,10 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        #[cfg(target_os = "linux")]
+        if path.starts_with("icons/") {
+            return Symbols.list(path);
+        }
         Ok(Vector::ALL
             .iter()
             .map(|icon| icon.path())

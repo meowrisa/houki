@@ -2462,12 +2462,17 @@ fn live_interactive_seeds_demo_without_timers_and_supports_mfa_and_qr_signin(
             !s.workspace().is_demo() && s.workspace().group(TEST_GUILD_ID).is_some()
         })
     });
-    let saved = aaacord_net::accounts::AccountStore::new(&accounts_path)
-        .load()
-        .expect("load saved accounts");
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].id, TEST_SELF_ID);
-    assert_eq!(saved[0].session_key.expose(), "fake-token-mfa");
+    #[cfg(not(windows))]
+    assert!(!accounts_path.exists(), "no plaintext account fallback");
+    #[cfg(windows)]
+    {
+        let saved = aaacord_net::accounts::AccountStore::new(&accounts_path)
+            .load()
+            .expect("load saved accounts");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, TEST_SELF_ID);
+        assert_eq!(saved[0].session_key.expose(), "fake-token-mfa");
+    }
 
     // Non-blocking QR flow: displays matrix and cancels cleanly without stalling actor.
     let qr_started = Arc::new(AtomicUsize::new(0));

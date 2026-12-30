@@ -600,7 +600,10 @@ fn share_options() {
 #[test]
 fn development_data_stays_out_of_the_installed_client() {
     let dev = aaacord_state::settings::default_dir().unwrap();
+    #[cfg(not(target_os = "linux"))]
     assert!(dev.ends_with("aaacord-rust-dev"));
+    #[cfg(target_os = "linux")]
+    assert!(dev.is_absolute() && dev.ends_with("houki"));
 }
 
 #[test]

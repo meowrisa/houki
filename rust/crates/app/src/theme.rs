@@ -139,6 +139,20 @@ pub struct Fonts {
     pub symbols: SharedString,
 }
 
+#[cfg(target_os = "linux")]
+impl Default for Fonts {
+    fn default() -> Self {
+        Self {
+            ui: "sans-serif".into(),
+            chat: "sans-serif".into(),
+            sidebar: "sans-serif".into(),
+            code: "monospace".into(),
+            symbols: "sans-serif".into(),
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Default for Fonts {
     fn default() -> Self {
         // Segoe Fluent Icons ships with Windows 11; Windows 10 has MDL2 with the same code points.
@@ -441,6 +455,18 @@ pub(crate) fn apply_picture(cx: &mut App, settings: &Settings, sample: Option<Sa
     fonts.chat = settings.chat_font.clone().into();
     fonts.code = settings.code_font.clone().into();
     fonts.sidebar = settings.sidebar_font.clone().into();
+    #[cfg(target_os = "linux")]
+    {
+        if fonts.chat == "Segoe UI" {
+            fonts.chat = fonts.ui.clone();
+        }
+        if fonts.sidebar == "Segoe UI" {
+            fonts.sidebar = fonts.ui.clone();
+        }
+        if fonts.code == "Consolas" {
+            fonts.code = "monospace".into();
+        }
+    }
     let spacing = line_spacing(cx, &fonts.sidebar);
     let mut next = Theme {
         palette: settings.palette,

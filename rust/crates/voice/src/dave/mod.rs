@@ -1,6 +1,6 @@
-//! DAVE end-to-end encryption over Discord's `libdave.dll` 1.3.0.
+//! DAVE end-to-end encryption over Discord's libdave 1.3.0.
 //!
-//! The DLL is loaded at run time ([`Dave::load_beside_executable`]) so the app starts
+//! The library is loaded at run time ([`Dave::load_beside_executable`]) so the app starts
 //! without it; voice then fails closed with [`DaveError::Missing`]. [`DaveGroup`] is
 //! the MLS group state for one RTC connection and [`protocol::DaveProtocol`] drives it
 //! from voice gateway opcodes 11, 13 and 21 to 31.
@@ -15,19 +15,28 @@ use sha2::Digest;
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+pub const DLL_NAME: &str = "libdave.so";
+#[cfg(target_os = "linux")]
+pub const DLL_SHA256: &str = match option_env!("HOUKI_LIBDAVE_SHA256") {
+    Some(digest) => digest,
+    None => "", // Never load an unverified library in a bare Cargo build.
+};
+#[cfg(not(target_os = "linux"))]
 pub const DLL_NAME: &str = "libdave.dll";
 /// SHA-256 of the 1.3.0 Windows x64 `libdave.dll` pinned by `build.ps1`.
+#[cfg(not(target_os = "linux"))]
 pub const DLL_SHA256: &str = "1764d01a717acc27e6f89d168b26674289999b36ff4690fd963e8c4acf84602e";
 /// The only DAVE protocol version this client offers or accepts.
 pub const PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DaveError {
-    #[error("Voice needs libdave.dll beside the app. Reinstall Houki.")]
+    #[error("Voice needs libdave beside the app. Reinstall Houki.")]
     Missing,
     #[error("Discord voice requires DAVE v1.")]
     Incompatible,
-    #[error("Unexpected libdave.dll checksum.")]
+    #[error("Unexpected libdave checksum.")]
     Checksum,
     #[error("DAVE initialization failed.")]
     Init,
@@ -74,10 +83,17 @@ impl std::fmt::Debug for Dave {
 }
 
 impl Dave {
-    /// Loads `libdave.dll` from the directory holding the running executable.
+    /// Loads libdave from the directory holding the running executable.
     pub fn load_beside_executable() -> Result<Self, DaveError> {
         let executable = std::env::current_exe().map_err(|_| DaveError::Missing)?;
         let directory = executable.parent().ok_or(DaveError::Missing)?;
+        #[cfg(target_os = "linux")]
+        {
+            let beside = directory.join(DLL_NAME);
+            let path = option_env!("HOUKI_DEV_LIBDAVE").map_or(beside.as_path(), Path::new);
+            Self::load_verified(path, DLL_SHA256)
+        }
+        #[cfg(not(target_os = "linux"))]
         Self::load(&directory.join(DLL_NAME))
     }
 
