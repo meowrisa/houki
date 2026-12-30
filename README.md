@@ -5,7 +5,7 @@
 <h1 align="center">Houki</h1>
 
 <p align="center">
-  A fast, native, Ripcord-inspired desktop client for Discord built with Rust and GPUI for Windows and Linux.
+  A fast, native, <a href="https://cancel.fm/ripcord/">Ripcord</a>-inspired desktop client for Discord built with Rust and GPUI for Windows and Linux.
 </p>
 
 <p align="center">
