@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aaacord"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-content",
  "aaacord-directory",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-content"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-directory"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-types",
  "async-io",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-presence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-types",
  "libc",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-pulse"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "pulseaudio",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-content",
  "aaacord-directory",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-state"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-types",
  "chrono",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-pulse",
  "aaacord-types",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "aaacord-voice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aaacord-pulse",
  "aaacord-state",
