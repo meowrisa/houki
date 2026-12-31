@@ -85,8 +85,12 @@ version = "0.1.0"
 dependencies = [
  "aaacord-types",
  "libc",
+ "serde",
  "serde_json",
  "tokio",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "zbus 6.9.0",
 ]
 
 [[package]]
