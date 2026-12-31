@@ -115,6 +115,20 @@ Settings are kept in `~/.config/houki`.
 
 The AppImage takes Vulkan, ALSA, fontconfig, xkbcommon and the X11 or Wayland libraries from the system, which desktop installs already have. Ubuntu 22.04's software Vulkan driver shows an empty window; Ubuntu 24.04's works.
 
+## Rich presence
+
+Sharing is off until you turn it on in **Preferences > Privacy**:
+
+- **Share activity from games and apps** lets games and apps that support Discord connect to Houki, and lets you join games you are invited to.
+- **Detect running games** shows known games that report nothing themselves. Houki downloads Discord's list of games once a week for this.
+- **Share Spotify** shows the song playing in the Spotify app, so friends can listen along.
+
+Invite cards in chat, **Ask to join** and **Listen along** work from messages and profiles. Listening along uses the Spotify app on this computer. If it is closed, Houki uses the Spotify account linked to your Discord account, which needs Premium. Nothing is shared while you are invisible.
+
+If Discord's own app is running too, games connect to whichever of the two started first.
+
+Not supported: activities inside Discord (embedded games), spectating, and pages in the browser that connect to Discord.
+
 ## Usage
 
 Run offline in demo mode (opens no network connections):

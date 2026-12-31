@@ -3,17 +3,20 @@
 
 use crate::{
     chat_list::{ChatEvent, ChatList},
-    icons::{glyph, symbol},
+    icons::{Vector, glyph, symbol, vector},
     media::{self, Source},
     messages::inline::{self, RowMedia},
     rich_text::{Link, OnLink, RichContent, RichText, Selection},
     theme::Theme,
+    ui::Button,
     video::Location,
 };
+use aaacord_types::Id;
 use gpui::{
-    AnyElement, App, CursorStyle, Entity, Hsla, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, div, img, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, CursorStyle, Entity, FontWeight, Hsla, ImageSource, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity, div, img,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
@@ -49,6 +52,41 @@ pub enum Part {
     },
     /// A faint line such as `sticker · Wave`.
     Note(SharedString),
+    /// A game invite, listen-along invite, or join request card.
+    Invite(InviteCard),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteAction {
+    Join { user_id: Id, app_id: Id },
+    ListenAlong { user_id: Id },
+    StopListening,
+    Invite { app_id: Id },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteButton {
+    /// An active button that dispatches `action`.
+    Active {
+        label: SharedString,
+        action: InviteAction,
+    },
+    /// A disabled button such as "Joined", "Full", "Joining…", or "Sent".
+    Disabled(SharedString),
+    /// Muted status text without an active button ("Ended", "Invite sent", "Request sent").
+    Muted(SharedString),
+}
+
+#[derive(Clone, Debug)]
+pub struct InviteCard {
+    /// Application icon on Discord's CDN when available and images are allowed.
+    pub icon: Option<Source>,
+    /// True for Listen along cards so the fallback uses headphones.
+    pub listen: bool,
+    pub subtitle: &'static str,
+    pub title: SharedString,
+    pub party: Option<SharedString>,
+    pub button: InviteButton,
 }
 
 /// The colored edge of a card.
@@ -275,6 +313,18 @@ pub fn spoken(parts: &[Part], revealed: &dyn Fn(&SharedString) -> bool, out: &mu
                 }
             }
             Part::Note(note) => out.push_str(&format!(" {note}.")),
+            Part::Invite(card) => {
+                out.push_str(&format!(" {}. {}.", card.subtitle, card.title));
+                if let Some(party) = &card.party {
+                    out.push_str(&format!(" {party}."));
+                }
+                let action = match &card.button {
+                    InviteButton::Active { label, .. }
+                    | InviteButton::Disabled(label)
+                    | InviteButton::Muted(label) => label,
+                };
+                out.push_str(&format!(" {action}."));
+            }
             Part::Rule { .. } => {}
         }
     }
@@ -475,7 +525,139 @@ impl PartPainter<'_> {
                 .text_color(c.faint)
                 .child(note.clone())
                 .into_any_element(),
+            Part::Invite(card) => self.invite(card, cx),
         }
+    }
+
+    fn invite(&mut self, card: &InviteCard, cx: &mut App) -> AnyElement {
+        let c = self.theme.colors;
+        let icon = card
+            .icon
+            .as_ref()
+            .and_then(|source| media::get(source, cx))
+            .map(|image| {
+                img(ImageSource::Render(image))
+                    .size(px(40.))
+                    .rounded(px(6.))
+                    .object_fit(ObjectFit::Cover)
+                    .flex_none()
+                    .into_any_element()
+            })
+            .unwrap_or_else(|| {
+                let glyph_el = if card.listen {
+                    vector(Vector::Headphones, px(18.), px(18.), c.faint).into_any_element()
+                } else {
+                    div()
+                        .text_color(c.faint)
+                        .child(symbol("\u{e768}", px(16.), cx))
+                        .into_any_element()
+                };
+                div()
+                    .flex_none()
+                    .size(px(40.))
+                    .rounded(px(6.))
+                    .bg(c.hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph_el)
+                    .into_any_element()
+            });
+
+        let btn_id = self.id("invite-action");
+        let owner = self.owner.clone();
+        let message = self.message.clone();
+        let trailing: AnyElement = match &card.button {
+            InviteButton::Active { label, action } => {
+                let action = action.clone();
+                Button::new(btn_id, label.clone())
+                    .primary()
+                    .compact()
+                    .min_width(px(64.))
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |_, cx| {
+                            cx.emit(ChatEvent::InviteAction {
+                                id: message.clone(),
+                                action: action.clone(),
+                            });
+                        });
+                    })
+                    .into_any_element()
+            }
+            InviteButton::Disabled(label) => Button::new(btn_id, label.clone())
+                .compact()
+                .min_width(px(64.))
+                .disabled(true)
+                .into_any_element(),
+            InviteButton::Muted(label) => div()
+                .flex_none()
+                .px(px(6.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c.faint)
+                .child(label.clone())
+                .into_any_element(),
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .mt(px(5.))
+            .mb(px(1.))
+            .max_w(px(self.card_width.min(380.)))
+            .self_start()
+            .px(px(10.))
+            .py(px(8.))
+            .bg(c.bar)
+            .border_1()
+            .border_color(c.line)
+            .rounded(px(7.))
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(c.faint)
+                            .child(card.subtitle),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.ink)
+                            .child(card.title.clone()),
+                    )
+                    .when_some(card.party.clone(), |this, party| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(c.faint)
+                                .child(party),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .block_mouse_except_scroll()
+                    .child(trailing),
+            )
+            .into_any_element()
     }
 
     fn file(&mut self, file: &FileChip, cx: &mut App) -> AnyElement {

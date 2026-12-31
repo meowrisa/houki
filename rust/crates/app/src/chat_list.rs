@@ -227,6 +227,11 @@ pub enum ChatEvent {
         id: SharedString,
         action: QuickAction,
     },
+    /// The button on a message's activity invite card was clicked.
+    InviteAction {
+        id: SharedString,
+        action: parts::InviteAction,
+    },
 }
 
 /// Sizes and faces of one list, from the settings of the account it shows.

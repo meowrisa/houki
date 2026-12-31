@@ -22,7 +22,7 @@ mod toggle;
 mod tests;
 
 pub use button::{Button, ButtonKind};
-pub use dialog::{Dialog, DialogButton, DialogEvent};
+pub use dialog::{Dialog, DialogButton, DialogEvent, open_url_dialog};
 pub use dropdown::{Dropdown, DropdownEvent};
 pub use indicators::{Avatar, Presence, badge, progress, separator, vertical_separator};
 pub use menu::{

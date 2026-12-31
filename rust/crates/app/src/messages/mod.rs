@@ -21,11 +21,13 @@ use crate::{
     chat_list::{ChatEvent, ChatList, ChatMessage, ChatStyle, Follow, QuickAction, Scrolling},
     composer::{EmojiPicker, PickerEvent},
     icons::glyph,
+    live::BridgeCmd,
+    messages::parts::InviteAction,
     rich_text::Link,
     store::{MessageChange, Store, StoreEvent},
     ui::{
         ButtonKind, Dialog, DialogButton, DialogEvent, MenuEntry, MenuEvent, MenuItem, MenuView,
-        context_menu_layer, open_context_menu,
+        context_menu_layer, open_context_menu, open_url_dialog,
     },
     video::MediaItem,
 };
@@ -40,11 +42,15 @@ use context::Context as Writing;
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use locale::DateLocale;
 use spoilers::{Spoilers, conceal};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 /// What the window around the conversation is asked to do.
 #[derive(Clone, Debug)]
@@ -88,6 +94,10 @@ pub struct Conversation {
     menu: Option<(Entity<MenuView>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     picker: Option<(Entity<EmojiPicker>, Point<Pixels>, Subscription)>,
+    /// Short feedback state after clicking an invite card button, preventing double sends.
+    pending_invites: HashMap<Id, (SharedString, Task<()>)>,
+    #[cfg(test)]
+    invite_rebuilds: usize,
     _subscriptions: [Subscription; 3],
 }
 
@@ -284,6 +294,9 @@ impl Conversation {
             menu: None,
             dialog: None,
             picker: None,
+            pending_invites: HashMap::new(),
+            #[cfg(test)]
+            invite_rebuilds: 0,
             _subscriptions: [changed, listed, activated],
         };
         this.apply_settings(cx);
@@ -321,6 +334,11 @@ impl Conversation {
         write: impl FnOnce(&Writing, &Room, &mut App) -> R,
     ) -> Option<R> {
         let (scale, room) = (self.scale, self.room.clone());
+        let pending: HashMap<Id, SharedString> = self
+            .pending_invites
+            .iter()
+            .map(|(id, (label, _))| (id.clone(), label.clone()))
+            .collect();
         // Updating, not reading: the writer needs the app while it borrows the store.
         self.store.update(cx, |store, cx| {
             let room = store.room(&room)?;
@@ -328,6 +346,8 @@ impl Conversation {
                 workspace: store.workspace(),
                 settings: store.settings(),
                 room,
+                live: store.live(),
+                pending_invites: &pending,
                 now: Utc::now(),
                 locale: DateLocale::system(),
                 scale,
@@ -457,6 +477,23 @@ impl Conversation {
             .collect()
     }
 
+    /// Rows that carry an activity invite, whose button state tracks presence and own activities.
+    fn invite_rows(&self, cx: &App) -> Vec<Id> {
+        let Some(room) = self.store.read(cx).room(&self.room) else {
+            return Vec::new();
+        };
+        room.messages
+            .iter()
+            .filter(|post| post.invite.is_some() && !post.deleted)
+            .map(|post| post.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invite_rebuilds(&self) -> usize {
+        self.invite_rebuilds
+    }
+
     fn refresh_stale(&mut self, cx: &mut Context<Self>) {
         if self.day != Utc::now().date_naive() {
             self.rebuild(cx);
@@ -497,6 +534,16 @@ impl Conversation {
                     .is_some_and(|room| room.group_id == *group);
                 if ours {
                     let ids = self.mentioning(cx);
+                    self.update_rows(ids, cx);
+                }
+            }
+            StoreEvent::Social => {
+                let ids = self.invite_rows(cx);
+                if !ids.is_empty() {
+                    #[cfg(test)]
+                    {
+                        self.invite_rebuilds += 1;
+                    }
                     self.update_rows(ids, cx);
                 }
             }
@@ -576,6 +623,80 @@ impl Conversation {
                 QuickAction::Edit => self.edit(id, cx),
                 QuickAction::More(position) => self.open_menu(id, *position, window, cx),
             },
+            ChatEvent::InviteAction { id, action } => {
+                self.handle_invite_action(id.clone(), action.clone(), cx);
+            }
+        }
+    }
+
+    fn handle_invite_action(
+        &mut self,
+        id: SharedString,
+        action: InviteAction,
+        cx: &mut Context<Self>,
+    ) {
+        let message_id: Id = id.as_ref().into();
+        let (is_demo, is_offline) = {
+            let store = self.store.read(cx);
+            (store.workspace().is_demo(), store.is_offline())
+        };
+        if is_demo || is_offline {
+            cx.emit(ConversationEvent::Notice(
+                "Activity invites require a live Discord account.".into(),
+            ));
+            return;
+        }
+        if self.pending_invites.contains_key(&message_id) {
+            return;
+        }
+        let room_id = self.room.clone();
+        let label: Option<&'static str> = match action {
+            InviteAction::Join { user_id, app_id } => {
+                let _ = self.store.update(cx, |store, cx| {
+                    store.live_send_cmd(
+                        BridgeCmd::JoinActivity {
+                            user_id,
+                            app_id,
+                            room_id,
+                            message_id: message_id.clone(),
+                        },
+                        cx,
+                    )
+                });
+                Some("Joining…")
+            }
+            InviteAction::ListenAlong { user_id } => {
+                let _ = self.store.update(cx, |store, cx| {
+                    store.live_send_cmd(BridgeCmd::ListenAlong { user_id }, cx)
+                });
+                Some("Joining…")
+            }
+            InviteAction::StopListening => {
+                let _ = self.store.update(cx, |store, cx| {
+                    store.live_send_cmd(BridgeCmd::StopListening, cx)
+                });
+                Some("Stopping…")
+            }
+            InviteAction::Invite { app_id } => {
+                let sent = self.store.update(cx, |store, cx| {
+                    store.live_invite_to_activity(room_id, Some(app_id), cx)
+                });
+                sent.then_some("Sent")
+            }
+        };
+        if let Some(label) = label {
+            let clear_id = message_id.clone();
+            let timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.pending_invites.remove(&clear_id).is_some() {
+                        this.update_row(&clear_id, cx);
+                    }
+                });
+            });
+            self.pending_invites
+                .insert(message_id.clone(), (label.into(), timer));
+            self.update_row(&message_id, cx);
         }
     }
 
@@ -992,16 +1113,13 @@ impl Conversation {
                 return;
             }
         }
-        let buttons = vec![
-            DialogButton::new("cancel", "Cancel", ButtonKind::Normal),
-            DialogButton::new("open", "Open", ButtonKind::Primary),
-        ];
-        let question = format!("Open {}?\n\n{url}", url.host_str().unwrap_or_default());
-        let dialog = cx.new(|cx| Dialog::new("Open in browser", question, buttons, 1, window, cx));
+        let Some((dialog, target)) = open_url_dialog(url.as_str(), window, cx) else {
+            return;
+        };
         let answered = cx.subscribe(&dialog, move |this, _, event: &DialogEvent, cx| {
             this.dialog = None;
             if event.0.as_deref() == Some("open") {
-                cx.open_url(url.as_str());
+                cx.open_url(&target);
             }
             cx.notify();
         });

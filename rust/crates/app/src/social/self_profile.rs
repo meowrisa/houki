@@ -37,6 +37,7 @@ pub enum SelfProfileEvent {
         text: SharedString,
     },
     ClearCustomStatus,
+    StopListening,
     SwitchAccounts,
     CopyUserId(Id),
     Dismiss,
@@ -550,8 +551,47 @@ impl Render for SelfProfileView {
                 &format!("self-activity-{idx}"),
                 activity,
                 self.model.now_ms,
+                self.model.allow_images,
+                Vec::new(),
                 cx,
             ));
+        }
+
+        if let Some(name) = &self.model.listening_with {
+            let line: SharedString = format!("Listening along with {name}").into();
+            body = body.child(
+                div()
+                    .id("self-listening-along")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mt(px(9.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(c.bar)
+                    .border_1()
+                    .border_color(c.line.opacity(0.4))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(c.ink)
+                            .child(line),
+                    )
+                    .child(
+                        div().debug_selector(|| "self-stop-listening".into()).child(
+                            Button::new("self-stop-listening", "Stop")
+                                .compact()
+                                .min_width(px(48.))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SelfProfileEvent::StopListening);
+                                })),
+                        ),
+                    ),
+            );
         }
 
         let status_dot_icon = status_mark(status, 12., true, c.bar, c).into_any_element();

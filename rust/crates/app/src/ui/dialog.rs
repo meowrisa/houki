@@ -7,7 +7,7 @@ use crate::{
     ui::{Button, ButtonKind, TabBackward, TabForward, text_field},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
     point, px,
@@ -38,6 +38,23 @@ impl DialogButton {
 /// Emitted once. `None` means closed without choosing (Escape or the close button).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogEvent(pub Option<SharedString>);
+
+/// Builds the confirmation dialog for opening an external HTTP(S) address in the browser.
+/// Returns `None` for anything other than a valid `http://` or `https://` URL.
+pub fn open_url_dialog(
+    address: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Entity<Dialog>, String)> {
+    let url = aaacord_content::links::web_link(address)?;
+    let buttons = vec![
+        DialogButton::new("cancel", "Cancel", ButtonKind::Normal),
+        DialogButton::new("open", "Open", ButtonKind::Primary),
+    ];
+    let question = format!("Open {}?\n\n{url}", url.host_str().unwrap_or_default());
+    let dialog = cx.new(|cx| Dialog::new("Open in browser", question, buttons, 1, window, cx));
+    Some((dialog, url.into()))
+}
 
 pub struct Dialog {
     title: SharedString,

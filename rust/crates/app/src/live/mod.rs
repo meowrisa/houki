@@ -347,6 +347,24 @@ pub enum BridgeCmd {
     Shutdown,
 }
 
+/// A message about an activity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActivitySend {
+    /// See [`BridgeCmd::InviteToActivity`].
+    Invite { room_id: Id, app_id: Option<Id> },
+    /// See [`BridgeCmd::AskToJoin`].
+    Ask { user_id: Id, app_id: Id },
+}
+
+impl From<ActivitySend> for BridgeCmd {
+    fn from(send: ActivitySend) -> Self {
+        match send {
+            ActivitySend::Invite { room_id, app_id } => Self::InviteToActivity { room_id, app_id },
+            ActivitySend::Ask { user_id, app_id } => Self::AskToJoin { user_id, app_id },
+        }
+    }
+}
+
 /// Snapshot of reducer state relevant to UI views (pushed only on changes).
 #[derive(Clone, Debug)]
 pub struct SocialSnapshot {
@@ -525,6 +543,11 @@ pub enum BridgeEvent {
     Listening(Option<Id>),
     /// An address the user asked for.
     OpenUrl(String),
+    /// An invite or request held back until the first send of the session is allowed.
+    ConfirmActivity {
+        prompt: String,
+        send: ActivitySend,
+    },
     /// A game to start, for an invitation that was accepted.
     LaunchGame(Id),
     DmCreated(Id),

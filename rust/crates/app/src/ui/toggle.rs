@@ -19,6 +19,7 @@ pub struct Checkbox {
     checked: bool,
     disabled: bool,
     compact: bool,
+    tooltip: Option<SharedString>,
     on_change: Option<OnChange>,
 }
 
@@ -30,6 +31,7 @@ impl Checkbox {
             checked,
             disabled: false,
             compact: false,
+            tooltip: None,
             on_change: None,
         }
     }
@@ -40,6 +42,10 @@ impl Checkbox {
     /// The 14 px checkbox in a 21 px settings row.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -131,6 +137,9 @@ impl RenderOnce for Checkbox {
                         .child(self.label)
                 }
             });
+        if let Some(tip) = self.tooltip {
+            row = row.tooltip(crate::ui::tooltip(tip));
+        }
         if self.disabled {
             return row.opacity(0.45);
         }

@@ -5,7 +5,7 @@
 //! so the session loop never waits for them. What to send, and when, is left to
 //! [`super::apply_presence`].
 
-use super::{BridgeCmd, BridgeEvent, snapshot_room};
+use super::{ActivitySend, BridgeCmd, BridgeEvent, snapshot_room};
 use aaacord_net::api::{SpotifyApi, SpotifyError, SpotifyTrack};
 use aaacord_net::rest::Session;
 use aaacord_net::secret::Secret;
@@ -108,6 +108,7 @@ struct Request {
 }
 
 struct PendingAsk {
+    user: Id,
     room: Id,
     app_id: Id,
     party: String,
@@ -433,7 +434,7 @@ impl Local {
         let songs = settings.share_spotify.0;
         let listen = (songs || self.following.is_some()) && options.programs;
         if !listen {
-            self.music = None;
+            self.drop_music();
             self.track = None;
         } else if self.music.is_none() && !self.music_starting {
             self.music_starting = true;
@@ -454,11 +455,18 @@ impl Local {
         changed && self.resolve(controller)
     }
 
+    /// Elsewhere, because it waits for Spotify to answer what it was last asked.
+    fn drop_music(&mut self) {
+        if let Some(watch) = self.music.take() {
+            std::thread::spawn(move || drop(watch));
+        }
+    }
+
     fn stop(&mut self) {
         self.server = None;
         self.server_failed = false;
         self.games = None;
-        self.music = None;
+        self.drop_music();
         self.track = None;
         self.rich.clear();
         self.round += 1;
@@ -591,6 +599,14 @@ impl Local {
                     if let Some(name) = payload.get("name").and_then(Value::as_str) {
                         own.name = name.into();
                     }
+                    // The pictures Discord knows, not what the game calls them.
+                    let picture = |key: &str| {
+                        let assets = payload.get("assets");
+                        let id = assets.and_then(|a| a.get(key)).and_then(Value::as_str);
+                        Text::from(id.unwrap_or_default())
+                    };
+                    own.large_image = picture("large_image");
+                    own.small_image = picture("small_image");
                     self.named.push(own);
                     self.payloads.push(payload);
                 }
@@ -857,19 +873,37 @@ impl Local {
             InviteKind::Join
         };
         let party = own.party_id.to_string();
+        let send = ActivitySend::Invite {
+            room_id: room.clone(),
+            app_id,
+        };
         let outcome = controller
             .invite_to_activity(workspace, &room, kind, own.app_id, party, Utc::now, None)
             .await;
-        self.report(room, outcome, workspace, controller);
+        self.report(send, room, outcome, workspace, controller);
     }
 
     fn report(
         &self,
+        send: ActivitySend,
         room: Id,
         outcome: SendOutcome,
         workspace: &Workspace,
         controller: &SessionController,
     ) {
+        if let SendOutcome::NeedsFirstConfirmation { prompt } = outcome {
+            let _ = self
+                .events
+                .send(BridgeEvent::ConfirmActivity { prompt, send });
+            return;
+        }
+        if matches!(outcome, SendOutcome::Sent(_)) {
+            let text = match send {
+                ActivitySend::Invite { .. } => "Invite sent.",
+                ActivitySend::Ask { .. } => "Asked to join.",
+            };
+            self.notice(text, false);
+        }
         if let SendOutcome::SessionRejected {
             rejection, message, ..
         } = outcome
@@ -912,10 +946,14 @@ impl Local {
             return;
         };
         if let Some(room) = crate::members::direct_message(workspace, &user) {
+            let send = ActivitySend::Ask {
+                user_id: user,
+                app_id: app_id.clone(),
+            };
             let outcome = controller
                 .ask_to_join(workspace, &room, app_id, party, Utc::now, None)
                 .await;
-            self.report(room, outcome, workspace, controller);
+            self.report(send, room, outcome, workspace, controller);
             return;
         }
         let opened = actions::create_dm(&session, &user).await.ok();
@@ -927,6 +965,7 @@ impl Local {
             // Sent once the conversation is there.
             Some(room) => {
                 self.ask = Some(PendingAsk {
+                    user,
                     room: room.into(),
                     app_id,
                     party,
@@ -947,10 +986,14 @@ impl Local {
             self.ask = Some(ask);
             return;
         }
+        let send = ActivitySend::Ask {
+            user_id: ask.user,
+            app_id: ask.app_id.clone(),
+        };
         let outcome = controller
             .ask_to_join(workspace, &ask.room, ask.app_id, ask.party, Utc::now, None)
             .await;
-        self.report(ask.room, outcome, workspace, controller);
+        self.report(send, ask.room, outcome, workspace, controller);
     }
 
     /// Reads what a batch of session updates means here. Returns true if the presence has

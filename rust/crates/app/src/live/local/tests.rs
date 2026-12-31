@@ -368,6 +368,7 @@ fn a_game_is_shared_until_the_account_is_invisible() {
     game.play();
     let shown = rig.event(own);
     assert_eq!(&*shown[0].name, "Factory");
+    assert_eq!(&*shown[0].large_image, "777");
     assert!(shown[0].joinable());
 
     let sent = rig.until("presence", |rig| rig.world.presences().pop());
@@ -463,10 +464,7 @@ fn an_invite_waits_for_the_first_send_question() {
     };
     rig.send(invite());
     rig.event(|event| match event {
-        BridgeEvent::SendResult {
-            outcome: SendOutcome::NeedsFirstConfirmation { .. },
-            ..
-        } => Some(()),
+        BridgeEvent::ConfirmActivity { .. } => Some(()),
         _ => None,
     });
     assert!(rig.world.asked("/messages").is_empty());

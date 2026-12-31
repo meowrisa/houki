@@ -15,6 +15,7 @@ The Rust workspace lives in `rust/` (`edition = "2024"`, `resolver = "3"`). Crat
 | `aaacord-net` | `rust/crates/net` | Client identity, REST, rate limits, gateway, sign-in flows, and account store. |
 | `aaacord-voice` | `rust/crates/voice` | Voice gateway, UDP/RTP, DAVE (`libdave.dll`), Opus, audio engine, cues, memos, and Go Live transport. |
 | `aaacord-video` | `rust/crates/video` | Windows.Graphics.Capture, Media Foundation H.264 codecs, loopback audio, and media player (`fake` feature provides `FakeCapture`). |
+| `aaacord-presence` | `rust/crates/presence` | What runs on this computer: the local connection games use, game detection, and Spotify. Never talks to Discord. |
 | `aaacord-session` | `rust/crates/session` | Live session controller, gateway-to-workspace reducer, paced send pipeline, and call orchestration (injected transports, no UI). |
 | `aaacord` (`houki` bin) | `rust/crates/app` | GPUI desktop application, custom widgets (`src/ui/`), shell, demo workspace, benchmark, and shot harness. |
 
@@ -29,6 +30,7 @@ Platform code sits behind `cfg(windows)` and `cfg(target_os = "linux")`. A chang
 - **Never** log tokens, passwords, MFA tickets, keys, or session secrets.
 - **Never** open visible windows in automated tests or screenshot examples (`WindowOptions { show: false, focus: false, .. }`).
 - **Never** open real microphones, speakers, cameras, or desktop capture sources in tests.
+- **Never** use the platform `discord-ipc` address, the session D-Bus or Spotify in tests. Pass `LocalOptions` with a directory of the test.
 - **Preserve `0.0 ms` idle CPU:** do not introduce polling loops or unbounded wakeup timers in idle UI states (the benchmark guardrail checks idle CPU over a 5 s settled window).
 
 ## Commands

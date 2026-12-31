@@ -7,8 +7,8 @@
 
 use crate::calls::CallCenter;
 use crate::live::{
-    BridgeCmd, BridgeEvent, CallDepsFactory, CallFeed, CallLink, JoinedServer, LiveBridge,
-    RoomDelta, TypingLine,
+    ActivitySend, BridgeCmd, BridgeEvent, CallDepsFactory, CallFeed, CallLink, JoinedServer,
+    LiveBridge, RoomDelta, TypingLine,
 };
 use crate::tools::{AppCommand, CommandChoice, CommandModal, ModalFieldValue, StagedCommand};
 use aaacord_directory::{UserCache, presence::Presence};
@@ -57,6 +57,61 @@ fn fold_new_servers(groups: impl IntoIterator<Item = Id>, layout: &mut Layout) {
             layout.folded.insert(id);
         }
     }
+}
+
+/// Populates offline demo presences and shared activity so rich presence cards can be seen
+/// without a live account.
+fn seed_demo_presence(live: &mut LiveState) {
+    use aaacord_directory::presence::{Activity, Platform, Status};
+    use aaacord_types::activity::{OwnActivity, flag, kind};
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    live.presences.insert(
+        "mika".into(),
+        Presence {
+            status: Status::Online,
+            custom: "".into(),
+            activities: vec![Activity {
+                kind: kind::PLAYING,
+                name: "Pixel Workshop".into(),
+                details: "Co-op Level Editor".into(),
+                state: "In a match".into(),
+                start: Some(now_ms - 18 * 60 * 1000),
+                application_id: "100000000000000001".into(),
+                party_id: "party-pixel-workshop".into(),
+                party_size: Some((2, 4)),
+                flags: flag::JOIN,
+                buttons: vec!["Watch stream".into(), "Project page".into()],
+                ..Activity::default()
+            }],
+            platforms: vec![Platform::Desktop],
+        },
+    );
+    live.presences.insert(
+        "nico".into(),
+        Presence {
+            status: Status::Idle,
+            custom: "".into(),
+            activities: vec![Activity {
+                kind: kind::LISTENING,
+                name: "Spotify".into(),
+                details: "Rain on the Roof".into(),
+                state: "Lo-Fi Radio".into(),
+                start: Some(now_ms - 90 * 1000),
+                end: Some(now_ms + 150 * 1000),
+                party_id: "spotify:nico-session".into(),
+                sync_id: "4cOdK2wGLETKBW3PvgPWqT".into(),
+                flags: flag::SYNC,
+                ..Activity::default()
+            }],
+            platforms: vec![Platform::Desktop],
+        },
+    );
+    live.own_activities = vec![OwnActivity {
+        name: "Pixel Workshop".into(),
+        kind: kind::PLAYING,
+        details: "Designing the east platform".into(),
+        ..OwnActivity::default()
+    }];
 }
 
 /// Puts direct messages in the order of their latest message where the saved order says
@@ -159,6 +214,8 @@ pub enum StoreEvent {
     MessageLog,
     /// A server dialog has an answer; see [`LiveState::server_answers`].
     ServerAnswer,
+    /// An external HTTP(S) address the user should confirm before opening.
+    OpenUrl(String),
 }
 
 /// What came of something asked for in a server dialog.
@@ -186,7 +243,8 @@ pub enum ServerAnswer {
 pub struct PendingFirstSend {
     pub room: Id,
     pub prompt: String,
-    pub draft: QueuedSend,
+    pub draft: Option<QueuedSend>,
+    pub activity: Option<ActivitySend>,
 }
 
 /// Latest auth / QR state delivered from the background Tokio session actor.
@@ -337,13 +395,15 @@ impl Store {
         let layout = settings.profile_mut(aaacord_types::DEMO_ID);
         let mut workspace = sample::create(layout, chrono::Utc::now());
         workspace.restore(restore, layout);
+        let mut live = LiveState::default();
+        seed_demo_presence(&mut live);
         Self {
             settings,
             workspace,
             path,
             saving: None,
             bridge: LiveBridge::offline(),
-            live: LiveState::default(),
+            live,
             calls: None,
             call_link: None,
             call_snapshot: None,
@@ -374,13 +434,15 @@ impl Store {
             settings_clone,
             aaacord_types::DEMO_ID.into(),
         );
+        let mut live = LiveState::default();
+        seed_demo_presence(&mut live);
         Self {
             settings,
             workspace,
             path,
             saving: None,
             bridge,
-            live: LiveState::default(),
+            live,
             calls: None,
             call_link: None,
             call_snapshot: None,
@@ -399,6 +461,10 @@ impl Store {
         workspace.restore(restore, layout);
         self.workspace = workspace;
         self.live.self_user = None;
+        self.live.presences.clear();
+        self.live.own_activities.clear();
+        self.live.listening = None;
+        seed_demo_presence(&mut self.live);
         cx.emit(StoreEvent::Sidebar);
         cx.emit(StoreEvent::Tabs);
         cx.emit(StoreEvent::Accounts);
@@ -509,6 +575,12 @@ impl Store {
             count += 1;
         }
         count
+    }
+
+    /// Feeds one bridge event directly in tests without starting a Tokio worker.
+    #[cfg(test)]
+    pub fn apply_bridge_event_for_test(&mut self, event: BridgeEvent, cx: &mut Context<Self>) {
+        self.apply_bridge_event(event, cx);
     }
 
     pub fn guard(&self) -> &Arc<TransportGuard> {
@@ -936,20 +1008,71 @@ impl Store {
         self.bridge.mark_first_send_confirmed();
         let _ = self.bridge.send(BridgeCmd::ConfirmFirstSend);
         if let Some(pending) = self.live.pending_first_send.take() {
-            let _ = self.bridge.send_draft(pending.room, pending.draft);
+            if let Some(send) = pending.activity {
+                let _ = self.bridge.send(send.into());
+            } else if let Some(draft) = pending.draft {
+                let _ = self.bridge.send_draft(pending.room, draft);
+            }
         }
         cx.emit(StoreEvent::FirstSendRequired);
     }
 
     pub fn live_cancel_first_send(&mut self, cx: &mut Context<Self>) {
-        if let Some(pending) = self.live.pending_first_send.take() {
+        if let Some(pending) = self.live.pending_first_send.take()
+            && let Some(draft) = pending.draft
+        {
             let room_id = pending.room;
             self.edit([StoreEvent::Composer(room_id.clone())], cx, |space, _| {
                 if let Some(room) = space.room_mut(&room_id) {
-                    room.restore_draft(pending.draft);
+                    room.restore_draft(draft);
                 }
             });
         }
+        cx.emit(StoreEvent::FirstSendRequired);
+    }
+
+    /// Invites a room to what this account does. False if it waits for an answer or an account.
+    pub fn live_invite_to_activity(
+        &mut self,
+        room_id: Id,
+        app_id: Option<Id>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.live_send_activity(ActivitySend::Invite { room_id, app_id }, cx)
+    }
+
+    /// Sends an invite or a request to join, once the first send of the session was allowed.
+    pub fn live_send_activity(&mut self, send: ActivitySend, cx: &mut Context<Self>) -> bool {
+        if self.workspace.is_demo() || self.bridge.is_offline() {
+            self.tell("Activity invites require a live Discord account.", true, cx);
+            return false;
+        }
+        if !self.bridge.first_send_confirmed() {
+            let account = self.workspace.user.to_string();
+            let place = match &send {
+                ActivitySend::Invite { room_id, .. } => self
+                    .workspace
+                    .room(room_id)
+                    .map(|room| room.label().to_string()),
+                ActivitySend::Ask { .. } => None,
+            };
+            let place = place.as_deref().unwrap_or("a direct message");
+            let prompt = aaacord_state::pacing::first_send_prompt(&account, place);
+            self.confirm_activity(prompt, send, cx);
+            return false;
+        }
+        self.start_wakeup(cx);
+        let _ = self.bridge.send(send.into());
+        true
+    }
+
+    fn confirm_activity(&mut self, prompt: String, send: ActivitySend, cx: &mut Context<Self>) {
+        self.live.pending_first_send = Some(PendingFirstSend {
+            room: "".into(),
+            prompt,
+            draft: None,
+            activity: Some(send),
+        });
         cx.emit(StoreEvent::FirstSendRequired);
     }
 
@@ -1863,7 +1986,8 @@ impl Store {
                         self.live.pending_first_send = Some(PendingFirstSend {
                             room: room_id.clone(),
                             prompt,
-                            draft: pending_draft,
+                            draft: Some(pending_draft),
+                            activity: None,
                         });
                         cx.emit(StoreEvent::Composer(room_id));
                         cx.emit(StoreEvent::FirstSendRequired);
@@ -2152,10 +2276,17 @@ impl Store {
                 self.live.listening = user;
                 cx.emit(StoreEvent::Social);
             }
-            BridgeEvent::OpenUrl(url) => cx.open_url(&url),
+            BridgeEvent::ConfirmActivity { prompt, send } => {
+                self.confirm_activity(prompt, send, cx)
+            }
             BridgeEvent::LaunchGame(id) => {
                 if let Some(address) = crate::live::launch_address(&id) {
                     cx.open_url(&address);
+                }
+            }
+            BridgeEvent::OpenUrl(url) => {
+                if let Some(valid) = aaacord_content::links::web_link(&url) {
+                    cx.emit(StoreEvent::OpenUrl(valid.into()));
                 }
             }
             BridgeEvent::DmCreated(id) => {
