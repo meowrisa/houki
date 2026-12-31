@@ -27,6 +27,7 @@ pub mod glyph {
     pub const EMOJI: &str = "\u{e76e}";
     pub const FAVORITE: &str = "\u{e734}";
     pub const FAVORITE_FILLED: &str = "\u{e735}";
+    pub const GRID: &str = "\u{f0e2}";
     pub const INFO: &str = "\u{e946}";
     pub const LINK: &str = "\u{e71b}";
     pub const LOCK: &str = "\u{e72e}";
@@ -118,6 +119,7 @@ linux_symbols! {
     "\u{e81c}" => FileText,
     "\u{e823}" => Clock,
     "\u{e896}" => Download,
+    "\u{e89a}" => Columns2,
     "\u{e8a3}" => ZoomIn,
     "\u{e8a4}" => Bookmark,
     "\u{e8a5}" => FilePen,
@@ -143,6 +145,7 @@ linux_symbols! {
     "\u{ea8f}" => Bell,
     "\u{eb51}" => Heart,
     "\u{ebe8}" => Bug,
+    "\u{f0e2}" => LayoutGrid,
 }
 
 /// A symbol glyph at `size`, centred in its own line box.

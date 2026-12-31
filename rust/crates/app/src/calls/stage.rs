@@ -445,7 +445,7 @@ impl VoiceStage {
 }
 
 /// `(a * 7 + b) / 8`, the tile's faint wash of the person's name color.
-fn blend(base: Hsla, tint: Hsla) -> Hsla {
+pub(crate) fn blend(base: Hsla, tint: Hsla) -> Hsla {
     let (a, b): (Rgba, Rgba) = (base.into(), tint.into());
     let mix = |a: f32, b: f32| (a * 7. + b) / 8.;
     let byte = |v: f32| (v * 255.).round() as u32;

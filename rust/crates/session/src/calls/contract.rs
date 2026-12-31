@@ -11,6 +11,9 @@ pub use aaacord_voice::call::{CallTarget, Phase, StartOptions};
 use aaacord_voice::cues::Cue;
 use std::{sync::Arc, time::Instant};
 
+/// How many streams can be watched at once. Each is a connection and a decoder of its own.
+pub const MAX_WATCHED: usize = 4;
+
 /// Every command is an explicit user action. Nothing here is sent automatically, and
 /// nothing is retried after an error.
 #[derive(Clone, Debug)]
@@ -67,12 +70,19 @@ pub enum CallCmd {
     },
     PauseStream(bool),
     StopStream,
-    /// Watch a participant's stream in the current call.
+    /// Watch a participant's stream in the current call, beside any already watched.
     Watch {
         owner: Id,
     },
-    StopWatching,
-    StreamVolume(i32),
+    /// Stop watching one stream, or every stream with `None`.
+    StopWatching {
+        owner: Option<Id>,
+    },
+    /// The volume of one watched stream, 0 to 200.
+    StreamVolume {
+        owner: Id,
+        percent: i32,
+    },
 
     RecordMemo,
     /// Finish and hand the recording back in [`CallUpdate::Memo`].
@@ -140,7 +150,8 @@ pub struct CallSnapshot {
     pub call: Option<CallState>,
     pub incoming: Option<Id>,
     pub sharing: Option<StreamState>,
-    pub watching: Option<StreamState>,
+    /// The streams being watched, oldest first; at most [`MAX_WATCHED`].
+    pub watching: Vec<StreamState>,
     /// The source being previewed before sharing.
     pub previewing: Option<CaptureSource>,
     pub testing_microphone: bool,
@@ -164,6 +175,13 @@ pub struct DeviceList {
     pub outputs: Vec<(String, String)>,
 }
 
+impl CallSnapshot {
+    /// The watched stream of `owner`.
+    pub fn watched(&self, owner: &str) -> Option<&StreamState> {
+        self.watching.iter().find(|w| &*w.owner == owner)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum CallUpdate {
     Snapshot(Arc<CallSnapshot>),
@@ -176,7 +194,10 @@ pub enum CallUpdate {
     },
     /// The newest picture only: older ones the UI has not taken are dropped.
     SharedPicture(Picture),
-    WatchedPicture(Picture),
+    WatchedPicture {
+        owner: Id,
+        picture: Picture,
+    },
     Memo {
         /// Ogg Opus.
         data: Arc<[u8]>,

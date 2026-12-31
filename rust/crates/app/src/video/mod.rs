@@ -21,6 +21,7 @@ mod playback;
 mod player;
 #[cfg(test)]
 mod tests;
+mod tiles;
 mod viewer;
 
 pub use common::{Names, UNAVAILABLE};
@@ -41,6 +42,8 @@ pub use player::{
     Changed, Engine, MediaPlayer, OpenOptions, Playback, PlaybackStatus, PlayerEvent, PlayerSetup,
     gif_autoplays,
 };
+pub use tiles::Tile;
 pub use viewer::{
-    PLACEMENTS, StreamViewer, VIEWER_MIN_SIZE, VIEWER_SIZE, ViewerEvent, ViewerState, viewer_title,
+    AWAKE, Look, PLACEMENTS, StreamViewer, VIEWER_MIN_SIZE, VIEWER_SIZE, ViewerEvent, ViewerState,
+    viewer_title,
 };

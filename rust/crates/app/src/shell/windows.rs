@@ -3,19 +3,17 @@
 //! the main window.
 
 use super::{Shell, keys};
-use crate::{frame::Frame, theme::theme, ui::Button};
+use crate::frame::Frame;
 use aaacord_state::shortcuts::{Action, Command};
 use gpui::{
     AnyView, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 
 pub(super) struct Hosted {
     shell: WeakEntity<Shell>,
     content: Option<AnyView>,
-    /// A watched stream in place of the content, as the mixer's "Screen share" shows it.
-    shown: Option<AnyView>,
     /// `None` when the content draws its own frame.
     title: Option<SharedString>,
     focus: FocusHandle,
@@ -35,15 +33,14 @@ impl Hosted {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.report(window, cx);
         });
-        // A stream shown over the mixer takes its focus along when it goes, and Escape would
-        // then reach nobody. The content hears of it later, and may take the focus itself.
+        // A focused element that goes takes the focus along, and Escape would then reach
+        // nobody. The content hears of it later, and may take the focus itself.
         let lost = cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let this = Self {
             shell,
             content: None,
-            shown: None,
             title,
             focus,
             escape_closes,
@@ -66,12 +63,6 @@ impl Hosted {
 
     pub(super) fn set_content(&mut self, content: AnyView, cx: &mut Context<Self>) {
         self.content = Some(content);
-        cx.notify();
-    }
-
-    /// Shows `view` over the content, or the content again with `None`.
-    pub(super) fn show(&mut self, view: Option<AnyView>, cx: &mut Context<Self>) {
-        self.shown = view;
         cx.notify();
     }
 
@@ -114,29 +105,7 @@ impl Hosted {
 
 impl Render for Hosted {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = theme(cx).colors;
-        let back = self.shown.is_some().then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .bg(c.bar)
-                .px(px(4.))
-                .child(
-                    Button::new("hosted-back", "Mixer")
-                        .flat()
-                        .tooltip("Back to the voice mixer")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = this.shell.update(cx, |shell, cx| shell.unhost_stream(cx));
-                        })),
-                )
-        });
-        let body = div().flex().flex_col().size_full().children(back).child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .children(self.shown.clone().or_else(|| self.content.clone())),
-        );
+        let body = div().size_full().children(self.content.clone());
         let root = div()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

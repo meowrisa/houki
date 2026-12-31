@@ -17,7 +17,7 @@ pub mod ring;
 pub mod stage;
 pub mod strip;
 pub mod talk_key;
-mod widgets;
+pub(crate) mod widgets;
 
 #[cfg(test)]
 mod tests;

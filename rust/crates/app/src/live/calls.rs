@@ -76,13 +76,15 @@ struct Queue {
     waking: bool,
 }
 
-/// Which updates make an older one of the same kind worthless.
-fn replaceable(update: &CallUpdate) -> Option<Discriminant<CallUpdate>> {
-    matches!(
-        update,
-        CallUpdate::Levels(_) | CallUpdate::SharedPicture(_) | CallUpdate::WatchedPicture(_)
-    )
-    .then(|| discriminant(update))
+/// Which updates make an older one of the same kind, and for pictures of the same stream,
+/// worthless.
+fn replaceable(update: &CallUpdate) -> Option<(Discriminant<CallUpdate>, Option<&Id>)> {
+    let owner = match update {
+        CallUpdate::Levels(_) | CallUpdate::SharedPicture(_) => None,
+        CallUpdate::WatchedPicture { owner, .. } => Some(owner),
+        _ => return None,
+    };
+    Some((discriminant(update), owner))
 }
 
 impl CallFeed {
@@ -94,8 +96,9 @@ impl CallFeed {
     /// Returns true if the UI has to be woken.
     fn push(&self, update: CallUpdate) -> bool {
         let mut queue = lock(&self.queue);
-        if let Some(kind) = replaceable(&update) {
-            queue.updates.retain(|old| replaceable(old) != Some(kind));
+        let kind = replaceable(&update);
+        if kind.is_some() {
+            queue.updates.retain(|old| replaceable(old) != kind);
         }
         // At the back, so it stays behind any snapshot sent before it.
         queue.updates.push_back(update);

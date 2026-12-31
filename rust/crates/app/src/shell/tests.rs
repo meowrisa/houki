@@ -1546,7 +1546,7 @@ fn mixer_golive_viewer_lifecycle_and_stop_commands(cx: &mut TestAppContext) {
     assert!(
         sent.borrow()
             .iter()
-            .any(|c| matches!(c, CallCmd::StopWatching))
+            .any(|c| matches!(c, CallCmd::StopWatching { owner: None }))
     );
 
     // Go Live preview sends Preview on choose and StopPreview on shutdown.
@@ -2970,26 +2970,11 @@ fn closing_a_stream_window_from_its_button_keeps_the_client(cx: &mut TestAppCont
             s.voice.golive.view().unwrap(),
         )
     });
-    viewer.update(cx, |view, cx| view.stop(cx));
+    viewer.update(cx, |view, cx| view.stop("u-mika", cx));
     cx.run_until_parked();
     golive.update(cx, |view, cx| view.close(cx));
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
-}
-
-#[gpui::test]
-fn leaving_with_a_stream_inside_the_mixer_keeps_the_client(cx: &mut TestAppContext) {
-    let (shell, store, cx) = open(mixer_in_a_window(), cx);
-    let (center, _) = call_with_windows(&shell, &store, cx);
-    let mixer = shell.read_with(cx, |s, _| s.voice.mixer.view().unwrap());
-    mixer.update(cx, |_, cx| {
-        cx.emit(crate::calls::MixerEvent::ShowStream("u-mika".into()));
-    });
-    cx.run_until_parked();
-    // The viewer's own window made way for the one inside the mixer's.
-    assert_eq!(cx.update(|_, cx| cx.windows().len()), 3);
-    apply_call(&center, None, None, cx);
-    only_the_main_window_is_left(&shell, cx);
 }
 
 /// The tray's "Stop voice and sharing" closes windows from inside the shell's update too.
@@ -3140,7 +3125,13 @@ fn closing_the_stream_window_stops_watching(cx: &mut TestAppContext) {
         let (center, sent) = call_with_windows(&shell, &store, cx);
         let window = shell.read_with(cx, |s, _| window_of(&s.voice.viewer));
         close(window, cx);
-        assert_eq!(count(&sent, |c| matches!(c, CallCmd::StopWatching)), 1);
+        assert_eq!(
+            count(&sent, |c| matches!(
+                c,
+                CallCmd::StopWatching { owner: None }
+            )),
+            1
+        );
         assert_eq!(count(&sent, |c| matches!(c, CallCmd::StopStream)), 0);
         shell.read_with(cx, |s, _| {
             assert!(matches!(s.voice.viewer, voice::Pane::Closed));
@@ -3150,45 +3141,138 @@ fn closing_the_stream_window_stops_watching(cx: &mut TestAppContext) {
     }
 }
 
-/// The stream inside the mixer goes with the mixer's window, and the next stream gets a
-/// window of its own that closes like any other.
+/// The mixer's "Screen share" opens the streams beside the mixer, which stays as it is.
 #[gpui::test]
-fn closing_a_mixer_that_shows_a_stream_stops_watching(cx: &mut TestAppContext) {
+fn the_mixer_and_the_streams_keep_their_own_windows(cx: &mut TestAppContext) {
     use aaacord_session::calls::contract::CallCmd;
 
     let (shell, store, cx) = open(mixer_in_a_window(), cx);
-    for close in CLOSINGS {
-        let (center, sent) = call_with_windows(&shell, &store, cx);
-        let mixer = shell.read_with(cx, |s, _| s.voice.mixer.view().unwrap());
+    let (center, sent) = call_with_windows(&shell, &store, cx);
+    cx.update(|_, cx| shell.update(cx, |s, cx| s.close_viewer(false, cx)));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 3);
+    sent.borrow_mut().clear();
+    let mixer = shell.read_with(cx, |s, _| s.voice.mixer.view().unwrap());
+    let ask = |cx: &mut VisualTestContext| {
         mixer.update(cx, |_, cx| {
             cx.emit(crate::calls::MixerEvent::ShowStream("u-mika".into()));
         });
         cx.run_until_parked();
-        assert!(shell.read_with(cx, |s, _| s.voice.hosts_stream()));
-        let window = shell.read_with(cx, |s, _| window_of(&s.voice.mixer));
-        sent.borrow_mut().clear();
-        close(window, cx);
-        // Escape belongs to the stream first; then it closes the mixer.
-        if cx.update(|_, cx| cx.windows().contains(&window.into())) {
-            assert!(!shell.read_with(cx, |s, _| s.voice.hosts_stream()));
-            close(window, cx);
-        }
-        assert_eq!(count(&sent, |c| matches!(c, CallCmd::StopWatching)), 1);
-        shell.read_with(cx, |s, _| {
-            assert!(!s.voice.hosts_stream());
-            assert!(matches!(s.voice.mixer, voice::Pane::Closed));
-            assert!(matches!(s.voice.viewer, voice::Pane::Closed));
-        });
+    };
+    ask(cx);
+    ask(cx);
+    assert_eq!(count(&sent, |c| matches!(c, CallCmd::Watch { .. })), 1);
+    let (from, viewer) = shell.read_with(cx, |s, _| {
+        (window_of(&s.voice.mixer), window_of(&s.voice.viewer))
+    });
+    assert_ne!(from, viewer);
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 4);
 
-        cx.update(|_, cx| {
-            shell.update(cx, |s, cx| s.watch_stream("u-mika".into(), cx));
+    // Closing the mixer leaves the streams alone.
+    close_from_caption(from, cx);
+    assert!(shell.read_with(cx, |s, _| s.voice.viewer.view().is_some()));
+    assert_eq!(
+        count(&sent, |c| matches!(c, CallCmd::StopWatching { .. })),
+        0
+    );
+    apply_call(&center, None, None, cx);
+    only_the_main_window_is_left(&shell, cx);
+}
+
+/// A second stream joins the first in the view that is already open, wherever that is.
+#[gpui::test]
+fn a_second_stream_joins_the_first(cx: &mut TestAppContext) {
+    use aaacord_session::calls::contract::{
+        CallCmd, CallSnapshot, CallTarget, CallUpdate, MAX_WATCHED, Participant, Phase,
+        StreamPhase, StreamState,
+    };
+
+    let (shell, store, cx) = open(Settings::default(), cx);
+    let voice_id = add_voice_channel(&store, cx);
+    let (center, sent) = attach_recording_sink(&shell, cx);
+    let mut call = sample_call_state(
+        CallTarget::Guild {
+            guild: "studio".into(),
+            channel: voice_id,
+        },
+        Phase::Ready,
+    );
+    let everyone: Vec<Id> = (0..=MAX_WATCHED).map(|n| format!("u-{n}").into()).collect();
+    call.participants
+        .extend(everyone.iter().map(|id| Participant {
+            id: id.clone(),
+            speaking: false,
+            muted: false,
+            deafened: false,
+            streaming: true,
+            volume: 100,
+        }));
+    let watching = |owners: &[Id], cx: &mut VisualTestContext| {
+        let state = |owner: &Id| StreamState {
+            owner: owner.clone(),
+            phase: StreamPhase::Live,
+            source: None,
+            sound: false,
+            viewers: vec![],
+            size: None,
+        };
+        let snapshot = CallSnapshot {
+            call: Some(call.clone()),
+            watching: owners.iter().map(state).collect(),
+            ..CallSnapshot::default()
+        };
+        center.update(cx, |c, cx| {
+            c.apply(CallUpdate::Snapshot(Arc::new(snapshot)), cx);
         });
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| cx.windows().len()), 3);
-        cx.update(|_, cx| shell.update(cx, |s, cx| s.close_viewer(false, cx)));
+    };
+    let watch = |n: usize, cx: &mut VisualTestContext| {
+        let owner = everyone[n].clone();
+        cx.update(|_, cx| shell.update(cx, |s, cx| s.watch_stream(owner, cx)));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
-        apply_call(&center, None, None, cx);
-        only_the_main_window_is_left(&shell, cx);
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        let view = shell.read_with(cx, |s, _| s.voice.viewer.view().expect("a viewer"));
+        view.read_with(cx, |v, _| v.owners().cloned().collect::<Vec<_>>())
+    };
+    watching(&[], cx);
+    watch(0, cx);
+    watching(&everyone[..1], cx);
+    let first = shell.read_with(cx, |s, _| s.voice.viewer.view());
+    watch(1, cx);
+    assert_eq!(shown(cx), everyone[..2]);
+    assert_eq!(shell.read_with(cx, |s, _| s.voice.viewer.view()), first);
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
+    watching(&everyone[..2], cx);
+
+    // Moving it to the main window takes both along and sends nothing.
+    sent.borrow_mut().clear();
+    let view = first.expect("a viewer");
+    for placement in ["Tab", "Right", "Window"] {
+        let view = shell.read_with(cx, |s, _| s.voice.viewer.view().unwrap());
+        view.update(cx, |v, cx| v.place(placement, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), everyone[..2], "{placement}");
     }
+    drop(view);
+    assert!(sent.borrow().is_empty());
+
+    // One more than there may be is refused before it is sent.
+    watching(&everyone[..MAX_WATCHED], cx);
+    watch(MAX_WATCHED, cx);
+    assert!(sent.borrow().is_empty());
+    assert_eq!(shown(cx), everyone[..MAX_WATCHED]);
+    // Stopping all of them is one command.
+    let view = shell.read_with(cx, |s, _| s.voice.viewer.view().unwrap());
+    view.update(cx, |v, cx| v.stop_all(cx));
+    cx.run_until_parked();
+    assert_eq!(count(&sent, |_| true), 1);
+    assert_eq!(
+        count(&sent, |c| matches!(
+            c,
+            CallCmd::StopWatching { owner: None }
+        )),
+        1
+    );
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }

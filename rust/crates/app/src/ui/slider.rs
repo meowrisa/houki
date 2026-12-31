@@ -50,6 +50,7 @@ pub struct Slider {
     step: f32,
     width: Pixels,
     disabled: bool,
+    tab_stop: bool,
     on_change: Option<Change>,
 }
 
@@ -68,6 +69,7 @@ impl Slider {
             step: 1.,
             width: px(112.),
             disabled: false,
+            tab_stop: true,
             on_change: None,
         }
     }
@@ -81,6 +83,11 @@ impl Slider {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// Whether Tab reaches it. Off for a slider that is only shown under the pointer.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
     pub fn on_change(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
@@ -113,7 +120,7 @@ impl RenderOnce for Slider {
             .read(cx)
             .clone()
             .tab_index(0)
-            .tab_stop(!self.disabled);
+            .tab_stop(self.tab_stop && !self.disabled);
         let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
         let value = step_value(self.value, &self.range, 0.);
         let span = self.range.end() - self.range.start();

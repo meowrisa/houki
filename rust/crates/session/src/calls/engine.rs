@@ -525,8 +525,8 @@ impl State {
             | CallCmd::PauseStream(_)
             | CallCmd::StopStream
             | CallCmd::Watch { .. }
-            | CallCmd::StopWatching
-            | CallCmd::StreamVolume(_)) => self.stream_command(command),
+            | CallCmd::StopWatching { .. }
+            | CallCmd::StreamVolume { .. }) => self.stream_command(command),
         }
     }
 
