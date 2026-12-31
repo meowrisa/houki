@@ -10,7 +10,7 @@ use crate::{
             copy_voice_settings,
         },
     },
-    frame::Frame,
+    frame::{self, Frame},
     icons::symbol,
     shell::addons::copy_addon_settings,
     store::{Store, StoreEvent},
@@ -1158,27 +1158,39 @@ impl Render for Preferences {
                             |s, on| s.remember_size = on,
                             cx,
                         ))
-                        .child(self.check(
-                            "gen-topmost",
-                            "Always on top",
-                            draft.topmost,
-                            |s, on| s.topmost = on,
-                            cx,
-                        ))
-                        .child(self.check(
-                            "gen-minimize-tray",
-                            "Minimize to tray",
-                            draft.minimize_to_tray,
-                            |s, on| s.minimize_to_tray = on,
-                            cx,
-                        ))
-                        .child(self.check(
-                            "gen-close-tray",
-                            "Close to tray",
-                            draft.close_to_tray,
-                            |s, on| s.close_to_tray = on,
-                            cx,
-                        )),
+                        .children((!frame::is_wayland(cx)).then(|| {
+                            self.check(
+                                "gen-topmost",
+                                "Always on top",
+                                draft.topmost,
+                                |s, on| s.topmost = on,
+                                cx,
+                            )
+                        }))
+                        .children((!frame::is_wayland(cx)).then(|| {
+                            self.check(
+                                "gen-minimize-tray",
+                                "Minimize to tray",
+                                draft.minimize_to_tray,
+                                |s, on| s.minimize_to_tray = on,
+                                cx,
+                            )
+                        }))
+                        .children(frame::can_hide(window).then(|| {
+                            // Wayland has no way off the screen but minimizing.
+                            let label = if frame::is_wayland(cx) {
+                                "Close button minimizes"
+                            } else {
+                                "Close to tray"
+                            };
+                            self.check(
+                                "gen-close-tray",
+                                label,
+                                draft.close_to_tray,
+                                |s, on| s.close_to_tray = on,
+                                cx,
+                            )
+                        })),
                     &c,
                 );
                 let scrolling = group(
@@ -1600,7 +1612,10 @@ impl Render for Preferences {
                     "Discord",
                     div()
                         .child(field("Your status", LABEL, self.presence.clone()))
-                        .child(field("Idle after", LABEL, self.away_after.clone()))
+                        .children(
+                            (!crate::shell::idle::unsupported())
+                                .then(|| field("Idle after", LABEL, self.away_after.clone())),
+                        )
                         .child(self.check(
                             "priv-show-typing",
                             "Show typing indicators",
@@ -1730,7 +1745,7 @@ impl Render for Preferences {
                         ))
                         .child(self.check(
                             "notif-tray",
-                            "Windows notification",
+                            crate::shell::alerts::DESKTOP_NOTIFICATION,
                             draft.tray_notify,
                             |s, on| s.tray_notify = on,
                             cx,
@@ -1749,13 +1764,15 @@ impl Render for Preferences {
                             |s, on| s.popup = on,
                             cx,
                         ))
-                        .child(self.check(
-                            "notif-flash",
-                            "Flash taskbar",
-                            draft.flash,
-                            |s, on| s.flash = on,
-                            cx,
-                        ))
+                        .children(frame::can_flash(cx).then(|| {
+                            self.check(
+                                "notif-flash",
+                                "Flash taskbar",
+                                draft.flash,
+                                |s, on| s.flash = on,
+                                cx,
+                            )
+                        }))
                         .child(self.check(
                             "notif-none",
                             "Mute all notifications",

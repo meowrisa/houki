@@ -836,7 +836,7 @@ impl Render for GoLiveView {
                         .child(count)
                         .when_some(names, |this, names| this.tooltip(crate::ui::tooltip(names)))
                 }))
-                .child(
+                .children((!frame::is_wayland(cx)).then(|| {
                     Button::glyph(
                         "go-live-pin",
                         if pinned { "\u{e77a}" } else { "\u{e718}" },
@@ -848,8 +848,8 @@ impl Render for GoLiveView {
                         this.pinned = !this.pinned;
                         frame::set_topmost(window, this.pinned);
                         cx.notify();
-                    })),
-                ),
+                    }))
+                })),
         )
         .child(self.stage(cx))
         .child(self.controls(cx))

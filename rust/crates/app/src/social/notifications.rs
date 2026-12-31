@@ -339,7 +339,7 @@ impl NotificationsView {
             ))
             .child(toggle(
                 "pref-tray",
-                "Windows notification",
+                crate::shell::alerts::DESKTOP_NOTIFICATION,
                 p.tray_notify,
                 NotificationPrefKey::TrayNotify,
                 cx,
@@ -351,13 +351,15 @@ impl NotificationsView {
                 NotificationPrefKey::Sound,
                 cx,
             ))
-            .child(toggle(
-                "pref-flash",
-                "Flash taskbar",
-                p.flash,
-                NotificationPrefKey::Flash,
-                cx,
-            ))
+            .children(crate::frame::can_flash(cx).then(|| {
+                toggle(
+                    "pref-flash",
+                    "Flash taskbar",
+                    p.flash,
+                    NotificationPrefKey::Flash,
+                    cx,
+                )
+            }))
             .child(toggle(
                 "pref-preview",
                 "Show sender and message",

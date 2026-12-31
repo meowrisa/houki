@@ -223,10 +223,10 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
             shell
         });
         let weak = shell.downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
+        frame::on_should_close(window, cx, move |window, cx| {
             let hide = weak
                 .update(cx, |shell, cx| {
-                    if shell.should_hide_on_close(cx) {
+                    if shell.should_hide_on_close(cx) && frame::can_hide(window) {
                         shell.close(window, cx);
                         frame::hide_window(window);
                         true

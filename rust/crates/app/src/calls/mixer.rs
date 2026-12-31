@@ -297,7 +297,7 @@ impl Mixer {
                     },
                 )),
             )))
-            .children((!self.docked).then(|| {
+            .children((!self.docked && !crate::frame::is_wayland(cx)).then(|| {
                 probe(
                     "mixer-pin",
                     Button::glyph(

@@ -1179,13 +1179,15 @@ impl Render for VoicePreferences {
                     |s, on| s.open_mixer = on,
                     cx,
                 ))
-                .child(self.check(
-                    "voice-pin-mixer",
-                    "Pin voice mixer",
-                    draft.mixer_on_top,
-                    |s, on| s.mixer_on_top = on,
-                    cx,
-                )),
+                .children((!crate::frame::is_wayland(cx)).then(|| {
+                    self.check(
+                        "voice-pin-mixer",
+                        "Pin voice mixer",
+                        draft.mixer_on_top,
+                        |s, on| s.mixer_on_top = on,
+                        cx,
+                    )
+                })),
         );
 
         let mut keybinds_body = div();

@@ -1,6 +1,6 @@
-//! Dates and times formatted according to the Windows user locale: month and day
-//! names, date patterns and the AM/PM designators
-//! come from `GetLocaleInfoEx`.
+//! Dates and times formatted according to the user's locale: month and day
+//! names, date patterns and the AM/PM designators come from `GetLocaleInfoEx` on Windows
+//! and from `LC_TIME` on Linux.
 
 use aaacord_content::times::{TimestampStyle, relative_time};
 use chrono::{DateTime, Datelike as _, NaiveDateTime, Timelike as _, Utc};
@@ -70,7 +70,7 @@ impl DateLocale {
         }
     }
 
-    /// The user's locale, read once per process. Anything Windows cannot answer stays
+    /// The user's locale, read once per process. Anything the system cannot answer stays
     /// as in `en-US`.
     pub fn system() -> &'static DateLocale {
         static SYSTEM: OnceLock<DateLocale> = OnceLock::new();
@@ -266,7 +266,16 @@ fn read_system() -> DateLocale {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn read_system() -> DateLocale {
+    // Tests read American dates whatever the machine running them is set to.
+    if cfg!(test) {
+        return DateLocale::en_us();
+    }
+    crate::platform::linux::locale::read()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_system() -> DateLocale {
     DateLocale::en_us()
 }
