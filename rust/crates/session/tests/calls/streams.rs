@@ -495,6 +495,35 @@ async fn a_replaced_or_stopped_preview_shows_nothing_more() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn nothing_is_announced_while_the_system_chooser_is_open() {
+    let server = server();
+    let mut me = joined(&server).await;
+    me.screen.state(|s| s.choosing = true);
+    me.send(preview(1)).await;
+    me.send(go_live(1, false)).await;
+    settle().await;
+    assert_eq!(me.screen.starts(), 1);
+    assert!(me.signal.streams().is_empty(), "still choosing");
+    assert_eq!(sharing_phase(&mut me), Some(StreamPhase::Starting));
+    me.screen.choose();
+    me.until("announced", |c| !c.signal.streams().is_empty())
+        .await;
+    me.send(CallCmd::StopStream).await;
+
+    // Given up on: the capture goes and nothing was said.
+    let said = me.signal.streams().len();
+    me.send(go_live(1, false)).await;
+    settle().await;
+    me.send(CallCmd::StopStream).await;
+    settle().await;
+    assert_stopped(&mut me);
+    me.screen.choose();
+    settle().await;
+    assert_eq!(me.signal.streams().len(), said);
+    assert!(me.failures().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_ui_gets_only_the_newest_picture() {
     let server = server();
     let mut me = joined(&server).await;

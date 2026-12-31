@@ -512,7 +512,87 @@ fn the_picker_works_from_the_keyboard_and_drops_closed_sources(cx: &mut TestAppC
     );
 }
 
+/// The one entry of a desktop that asks by itself.
+fn chooser() -> CaptureSource {
+    CaptureSource {
+        kind: CaptureKind::Monitor,
+        handle: 1,
+        process: CaptureSource::CHOOSER,
+        title: "Choose a screen or window…".into(),
+        detail: "Screen or window".into(),
+    }
+}
+
+#[gpui::test]
+fn the_system_chooser_is_one_entry_ready_to_confirm(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let center = rig.center.clone();
+    let (picker, cx) = cx.add_window_view(|window, cx| CapturePicker::new(center, window, cx));
+    let events = record::<_, PickerEvent>(&picker, cx);
+    cx.simulate_resize(size(px(780.), px(560.)));
+    rig.apply(CallUpdate::Sources(vec![chooser()]), cx);
+    draw(cx);
+    draw(cx);
+    assert_eq!(rig.take(), ["list"], "there is no thumbnail to ask for");
+    let text = spoken(cx);
+    assert!(!text.contains("Applications"), "{text}");
+    assert!(text.contains("Choose a screen or window"), "{text}");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [PickerEvent::Chosen(chooser())]);
+}
+
 // ---- Go Live ----
+
+#[gpui::test]
+fn a_chooser_source_goes_live_only_once_it_has_a_picture(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = go_live(&rig, cx);
+    rig.apply(snapshot(None, None), cx);
+    view.update_in(cx, |view, window, cx| view.chosen(chooser(), window, cx));
+    assert_eq!(rig.take(), ["preview 1 1080p60 cursor=true"]);
+    view.update(cx, |view, cx| view.go_live(cx));
+    assert!(rig.take().is_empty(), "nothing is chosen yet");
+
+    let previewing = |source: Option<CaptureSource>| {
+        CallUpdate::Snapshot(Arc::new(CallSnapshot {
+            call: Some(joined()),
+            previewing: source,
+            ..CallSnapshot::default()
+        }))
+    };
+    rig.apply(previewing(Some(chooser())), cx);
+    rig.apply(CallUpdate::SharedPicture(pixels(8, 8, 1)), cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.subject()),
+        "the chosen screen or window"
+    );
+    view.update(cx, |view, cx| view.go_live(cx));
+    assert_eq!(rig.take(), ["golive 1 1080p60 cursor=true sound=false"]);
+}
+
+#[gpui::test]
+fn a_refused_chooser_source_is_forgotten(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = go_live(&rig, cx);
+    rig.apply(snapshot(None, None), cx);
+    view.update_in(cx, |view, window, cx| view.chosen(chooser(), window, cx));
+    let previewing = CallUpdate::Snapshot(Arc::new(CallSnapshot {
+        call: Some(joined()),
+        previewing: Some(chooser()),
+        ..CallSnapshot::default()
+    }));
+    rig.apply(previewing, cx);
+    rig.apply(
+        CallUpdate::Failed("Nothing was chosen to share.".into()),
+        cx,
+    );
+    rig.apply(snapshot(None, None), cx);
+    assert_eq!(view.read_with(cx, |v, _| v.source().cloned()), None);
+    rig.take();
+    view.update(cx, |view, cx| view.go_live(cx));
+    close(view, cx);
+    assert!(rig.take().is_empty(), "there is nothing to stop");
+}
 
 fn go_live(rig: &Rig, cx: &mut TestAppContext) -> (Entity<GoLiveView>, VisualTestContext) {
     let center = rig.center.clone();

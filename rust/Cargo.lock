@@ -128,9 +128,15 @@ name = "aaacord-video"
 version = "0.1.0"
 dependencies = [
  "aaacord-types",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "libc",
  "libloading",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "x11rb",
+ "zbus 5.19.2",
 ]
 
 [[package]]

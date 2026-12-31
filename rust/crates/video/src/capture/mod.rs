@@ -17,7 +17,9 @@ pub use linux::LinuxCapture;
 
 use crate::signal::Signal;
 #[cfg(any(windows, test))]
-use aaacord_types::media::{Capture, CaptureEnded, Picture, PictureSink, ScreenCapture, SoundSink};
+use aaacord_types::media::{Capture, Picture, ScreenCapture};
+#[cfg(windows)]
+use aaacord_types::media::{CaptureEnded, PictureSink, SoundSink};
 use aaacord_types::media::{CaptureOptions, CaptureSource, MediaError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +84,10 @@ pub(crate) trait Frames {
     fn due_in(&self) -> Option<Duration> {
         None
     }
+    /// The user has not yet said what to share; see `Capture::when_ready`.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// Made, used and dropped on one capture thread.
@@ -102,6 +108,10 @@ pub(crate) trait Platform: Send + Sync + 'static {
     fn app_name(&self, process: u32) -> String;
     fn window(&self, handle: isize) -> Option<WindowState>;
     fn monitor(&self, handle: isize) -> Option<Monitor>;
+    /// Whether a chooser source still stands for something this platform offers.
+    fn chosen(&self, _source: &CaptureSource) -> bool {
+        false
+    }
     fn still(&self, source: &CaptureSource) -> Option<Still>;
     fn video(
         &self,
