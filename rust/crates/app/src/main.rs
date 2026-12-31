@@ -14,18 +14,21 @@ use aaacord::{
     frame,
     gallery::Gallery,
     icons,
-    live::accounts_path_beside,
+    live::{accounts_path_beside, startup_account},
     shell::Shell,
     signin::SignInMode,
     store::Store,
     theme::{self, Palette},
 };
-use aaacord_session::TransportGuard;
-#[cfg(target_os = "linux")]
-use aaacord_state::settings::MicMode;
+use aaacord_session::{AccountSlot, TransportGuard};
 use aaacord_state::{Settings, settings::default_settings_path};
 use gpui::{App, AppContext as _, Bounds, Entity, Pixels, Size, WindowBounds, px, size};
-use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Instant,
+};
 
 const USAGE: &str = "usage: houki [--demo] [--signin] [--gallery] [--bench] \
 [--shot <shell|shell-light|compact|appearance|sidebar-filter|gallery|menu|dialog|popover|probe> \
@@ -147,11 +150,6 @@ fn initial_size(looks: &Looks, settings: &Settings, display: Option<Size<Pixels>
 fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App) {
     let (mut settings, path) = demo_settings(default_settings_path());
     looks.apply(&mut settings);
-    // Nothing reads global keys on Linux, so push to talk would never open the microphone.
-    #[cfg(target_os = "linux")]
-    if settings.audio.mode == MicMode::PushToTalk {
-        settings.audio.mode = MicMode::VoiceActivity;
-    }
     aaacord::init(cx, settings.palette, settings.light);
     let display = cx.primary_display().map(|display| display.bounds().size);
     let bounds = Bounds::centered(None, initial_size(&looks, &settings, display), cx);
@@ -160,31 +158,27 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
     if maximized {
         options.window_bounds = Some(WindowBounds::Maximized(bounds));
     }
-    let (store, has_saved, auto_slot) = if offline_demo {
-        (cx.new(|_| Store::demo(settings, path)), false, None)
+    let (store, has_saved, auto_slot, read_later) = if offline_demo {
+        (cx.new(|_| Store::demo(settings, path)), false, None, false)
     } else {
         let accounts_path = path
             .as_deref()
-            .filter(|_| cfg!(windows))
+            .filter(|_| cfg!(any(windows, target_os = "linux")))
             .map(accounts_path_beside);
-        let saved = accounts_path
+        // Linux may have to wait for the keyring to be unlocked, so the session reads the file
+        // and the shell hears of it. No file means nothing to wait for.
+        let read_later =
+            cfg!(target_os = "linux") && accounts_path.as_deref().is_some_and(Path::exists);
+        let saved: Vec<AccountSlot> = accounts_path
             .as_deref()
+            .filter(|_| cfg!(windows))
             .and_then(|p| aaacord_net::accounts::AccountStore::new(p).load().ok())
-            .unwrap_or_default();
-        let has_saved = saved.iter().any(|a| !a.session_key.is_empty());
-        let auto_slot = if settings.connect_on_startup {
-            saved
-                .iter()
-                .find(|a| {
-                    !settings.last_account_id.is_empty()
-                        && a.id == settings.last_account_id
-                        && !a.session_key.is_empty()
-                })
-                .or_else(|| saved.iter().find(|a| !a.session_key.is_empty()))
-                .cloned()
-        } else {
-            None
-        };
+            .unwrap_or_default()
+            .into_iter()
+            .map(AccountSlot::from_stored)
+            .collect();
+        let has_saved = read_later || saved.iter().any(|slot| slot.session_key.is_some());
+        let auto_slot = startup_account(&saved, &settings).cloned();
         let store = cx.new(|_| {
             Store::live_interactive(
                 settings,
@@ -193,25 +187,34 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
                 accounts_path,
             )
         });
-        (store, has_saved, auto_slot)
+        (store, has_saved, auto_slot, read_later)
     };
     let saved = store.clone();
     cx.on_app_quit(move |cx| {
         // A failed write at exit has nowhere to be reported; the previous file stays.
         let _ = saved.update(cx, |store, _| store.save_now());
+        // Before the display goes.
+        #[cfg(target_os = "linux")]
+        aaacord_session::calls::keyboard::stop();
         async {}
     })
     .detach();
     cx.open_window(options, move |window, cx| {
+        #[cfg(target_os = "linux")]
+        open_keyboard(window, cx);
         let shell: Entity<Shell> = cx.new(|cx| {
             let mut shell = Shell::new(store.clone(), window, cx);
             shell.set_interactive(window, cx);
             if !offline_demo {
                 if force_signin || !has_saved {
                     shell.open_signin(SignInMode::Startup, window, cx);
-                } else if let Some(slot) = auto_slot {
+                } else if read_later {
+                    shell.await_saved_accounts(cx);
+                } else if let Some(slot) = auto_slot
+                    && let Some(token) = slot.session_key
+                {
                     store.update(cx, |s, cx| {
-                        let _ = s.live_connect(slot.session_key, slot.name, Some(slot.id), cx);
+                        let _ = s.live_connect(token, slot.name, Some(slot.id.to_string()), cx);
                     });
                 } else {
                     shell.tell("Offline · Open Accounts to connect a saved account.", cx);
@@ -249,6 +252,26 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
     .detach();
 }
 
+/// Gives push to talk the keyboard of the display the window is really on: XWayland is X11.
+#[cfg(target_os = "linux")]
+fn open_keyboard(window: &gpui::Window, cx: &App) {
+    use aaacord_session::calls::keyboard;
+    use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+    match cx.compositor_name() {
+        "Wayland" => {
+            if let Ok(handle) = window.display_handle()
+                && let RawDisplayHandle::Wayland(wayland) = handle.as_raw()
+                // SAFETY: GPUI keeps the display until the app quits, where we `stop` first.
+                && let Err(error) = unsafe { keyboard::use_wayland(wayland.display.as_ptr()) }
+            {
+                eprintln!("houki: push to talk can’t read the keyboard: {error}");
+            }
+        }
+        "X11" => keyboard::use_x11(),
+        _ => {}
+    }
+}
+
 fn open_gallery(looks: Looks, cx: &mut App) {
     aaacord::init(cx, looks.palette.unwrap_or_default(), looks.light);
     let wanted = looks.size.unwrap_or(size(px(1024.), px(754.)));
@@ -272,6 +295,8 @@ fn open_gallery(looks: Looks, cx: &mut App) {
 
 fn main() -> ExitCode {
     let start = Instant::now();
+    #[cfg(target_os = "linux")]
+    aaacord_net::accounts::set_key_source(Arc::new(aaacord_net::accounts::SecretService));
     if let Some(settings) = default_settings_path() {
         crash::install(settings.with_file_name("crash.log"));
     }

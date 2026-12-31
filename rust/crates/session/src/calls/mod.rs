@@ -33,6 +33,8 @@ mod capture;
 mod deps;
 mod engine;
 mod events;
+#[cfg(target_os = "linux")]
+pub mod keyboard;
 mod local;
 mod playback;
 mod player;

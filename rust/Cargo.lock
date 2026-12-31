@@ -56,10 +56,14 @@ name = "aaacord-net"
 version = "0.1.0"
 dependencies = [
  "aaacord-types",
+ "async-io",
  "base64 0.22.1",
+ "chacha20poly1305",
  "chrono",
+ "futures-lite",
  "futures-util",
  "iana-time-zone",
+ "oo7",
  "qrcodegen",
  "rand 0.8.8",
  "regex",
@@ -90,7 +94,10 @@ dependencies = [
  "aaacord-types",
  "aaacord-video",
  "aaacord-voice",
+ "ashpd 0.14.3",
+ "async-io",
  "chrono",
+ "futures-lite",
  "futures-util",
  "p256",
  "serde",
@@ -99,7 +106,13 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
+ "x11rb",
+ "xkbcommon",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -1161,6 +1174,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.2",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1173,6 +1187,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]

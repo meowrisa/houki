@@ -279,6 +279,25 @@ pub struct VoicePreferences {
 /// Lives while the page is drawn.
 struct Shown;
 
+/// Redraws when the desktop answers about the background shortcut.
+#[cfg(target_os = "linux")]
+fn watch_background_shortcut(cx: &mut Context<VoicePreferences>) {
+    use aaacord_session::calls::keyboard;
+    if !keyboard::is_wayland() {
+        return;
+    }
+    keyboard::probe_background();
+    let mut state = keyboard::background();
+    cx.spawn(async move |page, cx| {
+        while state.changed().await.is_ok() {
+            if page.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 impl VoicePreferences {
     /// Builds the page from the current settings and asks the engine for its devices.
     pub fn new(store: Entity<Store>, center: Entity<CallCenter>, cx: &mut Context<Self>) -> Self {
@@ -333,6 +352,8 @@ impl VoicePreferences {
         };
         this.build(cx);
         this.center.update(cx, |c, _| c.send(CallCmd::ListDevices));
+        #[cfg(target_os = "linux")]
+        watch_background_shortcut(cx);
         this
     }
 
@@ -951,7 +972,11 @@ impl Render for VoicePreferences {
                 audio.background_ptt,
                 |s, on| s.audio.background_ptt = on,
                 cx,
-            ));
+            ))
+            .when_some(
+                talk_key::background_note(audio.background_ptt),
+                |g, note| g.child(div().text_color(c.faint).child(note)),
+            );
         let activity = div()
             .child(field(
                 "Activation threshold",

@@ -97,12 +97,12 @@ impl CallSignal for SessionSignal {
     }
 }
 
-/// Whether a key is held anywhere in the system. Asked only while push to talk needs it.
+/// Whether a key is held, as far as the system tells. Asked only while push to talk needs it.
 pub trait KeyState: Send {
     fn down(&mut self, virtual_key: u16) -> bool;
 }
 
-/// `GetAsyncKeyState`, as the C# client polls it.
+/// `GetAsyncKeyState`, as the C# client polls it; on Linux, [`super::keyboard`].
 pub struct GlobalKeys;
 
 impl KeyState for GlobalKeys {
@@ -113,7 +113,12 @@ impl KeyState for GlobalKeys {
         unsafe { GetAsyncKeyState(i32::from(virtual_key)) < 0 }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn down(&mut self, virtual_key: u16) -> bool {
+        super::keyboard::down(virtual_key)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn down(&mut self, _: u16) -> bool {
         false
     }
@@ -143,6 +148,8 @@ impl CallDeps {
     /// lists nothing. Tests must
     /// not use this.
     #[cfg(any(windows, target_os = "linux"))]
+    // The codecs are a unit struct on Linux only.
+    #[cfg_attr(target_os = "linux", allow(clippy::default_constructed_unit_structs))]
     pub fn production(
         guard: Arc<TransportGuard>,
         identity: Arc<Identity>,

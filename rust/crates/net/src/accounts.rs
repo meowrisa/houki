@@ -1,13 +1,17 @@
-//! The saved-account file: a JSON array protected with
-//! DPAPI for the current user. The path is always the caller's choice.
+//! The saved-account file: a JSON array protected for the current user, with DPAPI on
+//! Windows and a Secret Service key on Linux. The path is always the caller's choice.
 //!
-//! Saving merges by account id under the same named mutex the C# client takes, then
-//! replaces the file atomically, so two running clients do not drop each other's accounts.
+//! Saving merges by account id under a lock (on Windows the same named mutex the C# client
+//! takes), then replaces the file atomically, so two running clients do not drop each
+//! other's accounts.
 
 use crate::secret::Secret;
 use serde_json::{Map, Value};
+#[cfg(not(target_os = "linux"))]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use zeroize::{Zeroize as _, Zeroizing};
 
 const ENTROPY: &[u8] = b"Relay.Accounts.v1";
@@ -38,18 +42,40 @@ pub enum AccountError {
     Write,
     #[error("Another instance is writing the saved accounts.")]
     Busy,
+    /// Linux only, as are the two below.
+    #[error("Couldn’t reach a keyring (Secret Service).")]
+    NoKeyring,
+    #[error("The keyring is locked.")]
+    Locked,
+    #[error("The saved accounts’ key is no longer in the keyring.")]
+    NoKey,
 }
 
 /// Saved accounts at one path. All calls block; keep them off the UI thread.
 #[derive(Clone, Debug)]
 pub struct AccountStore {
     path: PathBuf,
+    #[cfg(target_os = "linux")]
+    keys: Arc<dyn KeySource>,
 }
 
 impl AccountStore {
     /// `path` is the account file itself.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(target_os = "linux")]
+            keys: keyring::key_source(),
+        }
+    }
+
+    /// A store with its own keys, for tests.
+    #[cfg(target_os = "linux")]
+    pub fn with_keys(path: impl Into<PathBuf>, keys: Arc<dyn KeySource>) -> Self {
+        Self {
+            path: path.into(),
+            keys,
+        }
     }
 
     /// The file the C# client keeps beside a settings file: `<settings>.accounts`.
@@ -64,6 +90,7 @@ impl AccountStore {
     }
 
     /// A missing file is an empty list; an unreadable one is an error.
+    #[cfg(not(target_os = "linux"))]
     pub fn load(&self) -> Result<Vec<StoredAccount>, AccountError> {
         let protected = match std::fs::metadata(&self.path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -78,6 +105,7 @@ impl AccountStore {
 
     /// Merges `accounts` into the file and drops `removed` ids. Nothing is written when the
     /// existing file cannot be read.
+    #[cfg(not(target_os = "linux"))]
     pub fn save(&self, accounts: &[StoredAccount], removed: &[&str]) -> Result<(), AccountError> {
         let _lock = sys::lock_file(&self.path).ok_or(AccountError::Busy)?;
         let mut loaded = self.load();
@@ -89,16 +117,7 @@ impl AccountStore {
             loaded = self.load();
         }
         let mut rows = loaded?;
-        rows.retain(|row| !removed.contains(&row.id.as_str()));
-        for account in accounts.iter().filter(|a| !a.id.is_empty()) {
-            let index = rows.iter().position(|row| row.id == account.id);
-            match (index, account.session_key.is_empty()) {
-                (Some(i), true) => drop(rows.remove(i)),
-                (Some(i), false) => rows[i] = account.clone(),
-                (None, false) => rows.push(account.clone()),
-                (None, true) => {}
-            }
-        }
+        merge(&mut rows, accounts, removed);
         if rows.is_empty() {
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => Err(AccountError::Write),
@@ -116,6 +135,19 @@ impl AccountStore {
             let _ = std::fs::remove_file(&temp);
         }
         written.map_err(|_| AccountError::Write)
+    }
+}
+
+fn merge(rows: &mut Vec<StoredAccount>, accounts: &[StoredAccount], removed: &[&str]) {
+    rows.retain(|row| !removed.contains(&row.id.as_str()));
+    for account in accounts.iter().filter(|a| !a.id.is_empty()) {
+        let index = rows.iter().position(|row| row.id == account.id);
+        match (index, account.session_key.is_empty()) {
+            (Some(i), true) => drop(rows.remove(i)),
+            (Some(i), false) => rows[i] = account.clone(),
+            (None, false) => rows.push(account.clone()),
+            (None, true) => {}
+        }
     }
 }
 
@@ -310,8 +342,13 @@ mod sys {
     }
 }
 
-/// Saved accounts exist only on Windows; elsewhere every read and write fails.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod keyring;
+#[cfg(target_os = "linux")]
+pub use keyring::{Key, KeyId, KeySource, MemoryKeys, SecretService, set_key_source};
+
+/// Saved accounts exist only on Windows and Linux; elsewhere every read and write fails.
+#[cfg(not(any(windows, target_os = "linux")))]
 mod sys {
     use std::path::Path;
     use zeroize::Zeroizing;
@@ -329,5 +366,5 @@ mod sys {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests;

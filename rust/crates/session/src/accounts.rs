@@ -10,7 +10,9 @@ use aaacord_net::secret::Secret;
 use aaacord_state::Workspace;
 use aaacord_types::Id;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// One known account tracked in memory.
 /// Process-local drafts hold unsent composer text only — never edits, uploads, or disk state.
@@ -137,9 +139,15 @@ pub enum AccountStoreError {
     Store(AccountError),
 }
 
-/// Manages saved accounts at an explicit path and runs blocking DPAPI/file I/O off the UI thread.
+/// What a finished [`AccountsManager::save_job`] dropped from the file.
+pub type Dropped = Vec<String>;
+
+/// Manages saved accounts at an explicit path and runs blocking DPAPI, keyring and file I/O off
+/// the UI thread.
 pub struct AccountsManager {
     store: AccountStore,
+    /// One job at a time, in the order they were made.
+    turn: Arc<tokio::sync::Mutex<()>>,
     pub slots: Vec<AccountSlot>,
     removed: HashSet<String>,
 }
@@ -163,6 +171,7 @@ impl AccountsManager {
         }
         Ok(Self {
             store: AccountStore::new(path),
+            turn: Arc::default(),
             slots: Vec::new(),
             removed: HashSet::new(),
         })
@@ -182,14 +191,39 @@ impl AccountsManager {
 
     /// Loads saved accounts via `spawn_blocking`.
     pub async fn load(&mut self) -> Result<usize, AccountStoreError> {
-        let store = self.store.clone();
-        let rows = tokio::task::spawn_blocking(move || store.load())
-            .await
-            .map_err(|_| AccountStoreError::Store(AccountError::Read))?
-            .map_err(AccountStoreError::Store)?;
+        let rows = self.load_job().await?;
         self.removed.clear();
         self.slots = rows.into_iter().map(AccountSlot::from_stored).collect();
         Ok(self.slots.len())
+    }
+
+    /// Reads the file without borrowing the manager, for a keyring that may ask to be
+    /// unlocked. Hand the result to [`Self::merge_loaded`].
+    pub fn load_job(
+        &self,
+    ) -> impl Future<Output = Result<Vec<StoredAccount>, AccountStoreError>> + Send + 'static {
+        let store = self.store.clone();
+        let turn = self.turn.clone();
+        async move {
+            let _turn = turn.lock_owned().await;
+            tokio::task::spawn_blocking(move || store.load())
+                .await
+                .map_err(|_| AccountStoreError::Store(AccountError::Read))?
+                .map_err(AccountStoreError::Store)
+        }
+    }
+
+    /// Adds what the file holds. Accounts added, changed or removed here since then win.
+    pub fn merge_loaded(&mut self, rows: Vec<StoredAccount>) {
+        let mut known = std::mem::take(&mut self.slots);
+        for row in rows {
+            if let Some(index) = known.iter().position(|s| *s.id == *row.id) {
+                self.slots.push(known.remove(index));
+            } else if !self.removed.contains(&row.id) {
+                self.slots.push(AccountSlot::from_stored(row));
+            }
+        }
+        self.slots.append(&mut known);
     }
 
     /// Marks an account removed and clears its key and unsent drafts.
@@ -223,21 +257,39 @@ impl AccountsManager {
 
     /// Persists current accounts and removals via `spawn_blocking`.
     pub async fn persist(&mut self) -> Result<(), AccountStoreError> {
+        let dropped = self.save_job().await?;
+        self.saved(&dropped);
+        Ok(())
+    }
+
+    /// Writes the accounts and removals as they are now, without borrowing the manager.
+    /// Report success to [`Self::saved`]; a failed removal is retried by the next save.
+    pub fn save_job(
+        &self,
+    ) -> impl Future<Output = Result<Dropped, AccountStoreError>> + Send + 'static {
         let store = self.store.clone();
+        let turn = self.turn.clone();
         let rows: Vec<StoredAccount> = self
             .slots
             .iter()
             .filter_map(AccountSlot::to_stored)
             .collect();
         let removed: Vec<String> = self.removed.iter().cloned().collect();
-        tokio::task::spawn_blocking(move || {
-            let refs: Vec<&str> = removed.iter().map(String::as_str).collect();
-            store.save(&rows, &refs)
-        })
-        .await
-        .map_err(|_| AccountStoreError::Store(AccountError::Write))?
-        .map_err(AccountStoreError::Store)?;
-        self.removed.clear();
-        Ok(())
+        async move {
+            let _turn = turn.lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let refs: Vec<&str> = removed.iter().map(String::as_str).collect();
+                store.save(&rows, &refs).map(|()| removed)
+            })
+            .await
+            .map_err(|_| AccountStoreError::Store(AccountError::Write))?
+            .map_err(AccountStoreError::Store)
+        }
+    }
+
+    pub fn saved(&mut self, dropped: &[String]) {
+        for id in dropped {
+            self.removed.remove(id);
+        }
     }
 }

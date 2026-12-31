@@ -42,7 +42,7 @@ use crate::{
     members::{Members, MembersEvent},
     messages::{Conversation, ConversationEvent, MediaServices},
     rich_text::Link,
-    signin::{AccountButton, AccountEvent, AccountMenuPopover},
+    signin::{AccountButton, AccountEvent, AccountMenuPopover, SignInMode, StatusTone},
     social::{FriendsView, NotificationsView, ProfileView, SelfProfileView, self_profile_popover},
     store::{Store, StoreEvent},
     theme::{self, theme},
@@ -172,6 +172,8 @@ pub struct Shell {
     self_profile: Option<(Entity<SelfProfileView>, Subscription)>,
     profile_popout: Option<(Entity<ProfileView>, Subscription)>,
     modal: Option<overlays::ModalOverlay>,
+    /// Startup is waiting for the saved accounts.
+    awaiting_accounts: bool,
     qr_runner: Option<std::sync::Arc<dyn aaacord_session::QrRunner>>,
     context: Option<(Entity<MenuView>, Table, Subscription)>,
     prompt: Option<actions::Prompt>,
@@ -365,6 +367,7 @@ impl Shell {
             self_profile: None,
             profile_popout: None,
             modal: None,
+            awaiting_accounts: false,
             qr_runner: None,
             context: None,
             prompt: None,
@@ -435,6 +438,8 @@ impl Shell {
         self.alerts = alerts::AlertManager::new(true);
         self.sync_tray(window, cx);
         self.sync_idle_watcher(cx);
+        #[cfg(target_os = "linux")]
+        self.sync_background_talk(cx);
     }
 
     pub fn should_hide_on_close(&self, cx: &App) -> bool {
@@ -817,6 +822,50 @@ impl Shell {
         self.status.update(cx, |status, cx| status.tell(text, cx));
     }
 
+    /// Linux reads the saved accounts off the UI thread, as the keyring may first ask to be
+    /// unlocked. The window is up meanwhile.
+    pub fn await_saved_accounts(&mut self, cx: &mut Context<Self>) {
+        self.awaiting_accounts = true;
+        self.tell("Unlocking saved accounts…", cx);
+    }
+
+    /// What startup does with saved accounts, once they are here.
+    fn saved_accounts_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.awaiting_accounts) {
+            return;
+        }
+        self.drop_notice(cx);
+        let store = self.store.read(cx);
+        // Signing in meanwhile wins.
+        if store.controller_state() != aaacord_session::ControllerState::Offline
+            || self.signin_view().is_some()
+        {
+            return;
+        }
+        let live = store.live();
+        let error = live.accounts_notice.clone();
+        let auto = crate::live::startup_account(&live.accounts, store.settings()).cloned();
+        let saved = live.accounts.iter().any(|slot| slot.session_key.is_some());
+        if let Some(slot) = auto
+            && let Some(token) = slot.session_key
+        {
+            let _ = self.store.update(cx, |s, cx| {
+                s.live_connect(token, slot.name, Some(slot.id.to_string()), cx)
+            });
+        } else if saved {
+            self.tell("Offline · Open Accounts to connect a saved account.", cx);
+        } else {
+            self.open_signin(SignInMode::Startup, window, cx);
+            if let Some(error) = error
+                && let Some(view) = self.signin_view()
+            {
+                view.update(cx, |view, cx| {
+                    view.set_email_status(error, StatusTone::Error, cx);
+                });
+            }
+        }
+    }
+
     /// Records the window's size and maximised state, when the settings ask for that.
     pub fn remember_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         let settings = self.store.read(cx).settings();
@@ -866,6 +915,8 @@ impl Shell {
                 frame::set_topmost(window, settings.topmost);
                 self.sync_tray(window, cx);
                 self.sync_idle_watcher(cx);
+                #[cfg(target_os = "linux")]
+                self.sync_background_talk(cx);
                 self.sync(window, cx);
                 self.sync_notifications(cx);
                 cx.notify();
@@ -882,6 +933,11 @@ impl Shell {
             StoreEvent::Accounts => {
                 self.sync_account_button(cx);
                 self.sync_idle_watcher(cx);
+                cx.notify();
+            }
+            StoreEvent::AccountsLoaded => {
+                self.sync_account_button(cx);
+                self.saved_accounts_read(window, cx);
                 cx.notify();
             }
             StoreEvent::Social => {
