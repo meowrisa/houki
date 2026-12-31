@@ -1017,6 +1017,8 @@ mod tests {
         );
     }
 
+    // Windows takes every native program for a Windows one.
+    #[cfg(not(windows))]
     #[test]
     fn linux_native_proton_and_helper_filtering() {
         let list = GameList::parse(FIXTURE).unwrap();
