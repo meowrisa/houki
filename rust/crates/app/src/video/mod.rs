@@ -16,7 +16,6 @@ mod lightbox;
 mod loader;
 mod picker;
 mod picture;
-#[cfg(windows)]
 mod playback;
 mod player;
 #[cfg(test)]
@@ -36,7 +35,6 @@ pub use picker::{
     CapturePicker, PICKER_MIN_SIZE, PICKER_SIZE, PICKER_TITLE, PickerEvent, PickerTab, THUMBNAIL,
 };
 pub use picture::PictureView;
-#[cfg(windows)]
 pub use playback::playback_engine;
 pub use player::{
     Changed, Engine, MediaPlayer, OpenOptions, Playback, PlaybackStatus, PlayerEvent, PlayerSetup,

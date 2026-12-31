@@ -82,20 +82,24 @@ pub enum Cmd {
 
 /// The commands behind the menu being shown.
 #[derive(Debug, Default)]
-pub struct Table(Vec<Cmd>);
+pub struct Table {
+    commands: Vec<Cmd>,
+    /// The session cannot keep a window above others.
+    pub wayland: bool,
+}
 
 impl Table {
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.commands.clear();
     }
 
     pub fn get(&self, id: &str) -> Option<Cmd> {
-        self.0.get(id.parse::<usize>().ok()?).cloned()
+        self.commands.get(id.parse::<usize>().ok()?).cloned()
     }
 
     fn item(&mut self, label: &str, command: Cmd) -> MenuItem {
-        self.0.push(command);
-        MenuItem::new((self.0.len() - 1).to_string(), label.to_string())
+        self.commands.push(command);
+        MenuItem::new((self.commands.len() - 1).to_string(), label.to_string())
     }
 }
 
@@ -243,6 +247,7 @@ pub fn menu(
             table
                 .item("Always on top", Cmd::ToggleTopmost)
                 .checked(settings.topmost)
+                .enabled(!table.wayland)
                 .into(),
             MenuEntry::Separator,
             run(table, "Larger text", Action::Bigger).into(),

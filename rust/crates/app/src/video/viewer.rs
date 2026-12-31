@@ -795,7 +795,7 @@ impl StreamViewer {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_people(cx))),
                     )
-                    .children((!self.docked).then(|| {
+                    .children((!self.docked && !frame::is_wayland(cx)).then(|| {
                         toggle(
                             "viewer-pin",
                             if pinned { "\u{e77a}" } else { glyph::PIN },

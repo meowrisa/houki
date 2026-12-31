@@ -127,9 +127,11 @@ impl State {
                 self.memos.recorder = Some(recorder);
                 self.memos.since = Some(now());
             }
-            Err(_) => self.fail(
-                "Could not start recording. Check the selected device and Windows microphone privacy.",
-            ),
+            Err(_) => self.fail(if cfg!(windows) {
+                "Could not start recording. Check the selected device and Windows microphone privacy."
+            } else {
+                "Could not start recording. Check the selected device."
+            }),
         }
     }
 

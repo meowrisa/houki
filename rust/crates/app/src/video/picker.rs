@@ -205,6 +205,11 @@ impl CapturePicker {
         cx.notify();
     }
 
+    /// The system has a chooser of its own, so there is one entry and nothing to filter.
+    fn chooser(&self) -> bool {
+        self.sources.iter().any(CaptureSource::is_chooser)
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
         let mut sources = self.center.read(cx).sources().to_vec();
         sources.sort_by_key(|s| s.kind != CaptureKind::Monitor);
@@ -227,7 +232,15 @@ impl CapturePicker {
         // A source that closed is never replaced by another one.
         if self.selected.is_some_and(|k| !present.contains(&k)) {
             self.selected = None;
-            self.lost = true;
+            self.lost = !self.chooser();
+        }
+        // The only choice is ready for Enter.
+        if let Some(only) = self.sources.iter().find(|s| s.is_chooser()) {
+            self.tab = match only.kind {
+                CaptureKind::Monitor => PickerTab::Screens,
+                CaptureKind::Window => PickerTab::Applications,
+            };
+            self.selected = Some(key(only));
         }
         cx.notify();
     }
@@ -451,8 +464,10 @@ impl CapturePicker {
         let k = key(&source);
         let selected = self.selected == Some(k);
         let image = self.thumbnails.get(&k).map(|(image, _)| image.clone());
+        let chooser = source.is_chooser();
         let missing = image.is_none() && self.unavailable.contains(&k);
-        let wanted = !self.requested.contains(&k);
+        // Nothing to draw before the system has been asked.
+        let wanted = !chooser && !self.requested.contains(&k);
         let weak = cx.weak_entity();
         let seen = source.clone();
         let thumb = canvas(
@@ -489,12 +504,15 @@ impl CapturePicker {
             },
         )
         .size_full();
-        let named = format!(
-            "{} {}, {}",
-            common::kind_word(&source),
-            source.title,
-            source.detail
-        );
+        let (named, detail): (String, String) = if chooser {
+            (source.title.to_string(), "Your desktop asks which".into())
+        } else {
+            let kind = common::kind_word(&source);
+            (
+                format!("{kind} {}, {}", source.title, source.detail),
+                source.detail.to_string(),
+            )
+        };
         let clicked = source.clone();
         let spoken = source.clone();
         let weak = cx.weak_entity();
@@ -520,7 +538,8 @@ impl CapturePicker {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.grid, cx);
                 this.select(&clicked, cx);
-                if event.click_count() >= 2 {
+                // One entry is nothing to weigh up: a click opens the system's chooser.
+                if clicked.is_chooser() || event.click_count() >= 2 {
                     this.confirm(cx);
                 }
             }))
@@ -536,6 +555,20 @@ impl CapturePicker {
                     .overflow_hidden()
                     .bg(common::stage_color())
                     .child(thumb)
+                    .when(chooser, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    symbol(glyph::SCREEN, px(32.), cx)
+                                        .text_color(gpui::rgb(0x8B8D9C)),
+                                ),
+                        )
+                    })
                     .when(missing, |this| {
                         this.child(
                             div()
@@ -557,7 +590,7 @@ impl CapturePicker {
                     .mt(px(6.))
                     .px(px(1.))
                     .gap(px(6.))
-                    .when(source.kind == CaptureKind::Monitor, |this| {
+                    .when(!chooser && source.kind == CaptureKind::Monitor, |this| {
                         this.child(symbol(glyph::SCREEN, px(16.), cx).text_color(c.faint))
                     })
                     .child(
@@ -578,7 +611,7 @@ impl CapturePicker {
                                     .line_height(px(15.))
                                     .text_color(c.faint)
                                     .truncate()
-                                    .child(SharedString::from(source.detail.to_string())),
+                                    .child(SharedString::from(detail)),
                             ),
                     ),
             )
@@ -629,6 +662,9 @@ impl CapturePicker {
         if self.lost {
             return "That source closed. Choose another.".into();
         }
+        if self.chooser() {
+            return "Your desktop will ask what to share".into();
+        }
         let total = self
             .sources
             .iter()
@@ -649,6 +685,11 @@ impl Render for CapturePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let c = theme.colors;
+        let chooser = self.chooser();
+        // The search box is not drawn for a chooser, so the keys have to go to the grid.
+        if chooser && self.search.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.grid, cx);
+        }
         let matches = self.visible(cx).len();
         let columns = self.columns.max(1);
         let empty = self.empty_text(matches, cx);
@@ -700,36 +741,40 @@ impl Render for CapturePicker {
                 }
                 cx.stop_propagation();
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .bg(c.bar)
-                    .child(common::search_box(&self.search, "Search sources", window, cx).flex_1())
-                    .child(
-                        Button::glyph("picker-refresh", glyph::REFRESH, "Refresh sources")
-                            .disabled(!available)
-                            .width(px(32.))
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("picker-tabs")
-                    .role(Role::TabList)
-                    .flex()
-                    .flex_none()
-                    .px(px(8.))
-                    .bg(c.bar)
-                    .border_b_1()
-                    .border_color(c.line)
-                    .child(self.tab_button(PickerTab::Screens, cx))
-                    .child(self.tab_button(PickerTab::Applications, cx)),
-            )
+            .when(!chooser, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .bg(c.bar)
+                        .child(
+                            common::search_box(&self.search, "Search sources", window, cx).flex_1(),
+                        )
+                        .child(
+                            Button::glyph("picker-refresh", glyph::REFRESH, "Refresh sources")
+                                .disabled(!available)
+                                .width(px(32.))
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("picker-tabs")
+                        .role(Role::TabList)
+                        .flex()
+                        .flex_none()
+                        .px(px(8.))
+                        .bg(c.bar)
+                        .border_b_1()
+                        .border_color(c.line)
+                        .child(self.tab_button(PickerTab::Screens, cx))
+                        .child(self.tab_button(PickerTab::Applications, cx)),
+                )
+            })
             .child(
                 div()
                     .id("picker-grid")
@@ -796,7 +841,7 @@ impl Render for CapturePicker {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     )
                     .child(
-                        Button::new("picker-confirm", "Share")
+                        Button::new("picker-confirm", if chooser { "Choose" } else { "Share" })
                             .primary()
                             .width(px(86.))
                             .height(px(30.))

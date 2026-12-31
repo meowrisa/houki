@@ -117,6 +117,16 @@ pub struct CaptureSource {
     pub detail: Text,
 }
 
+impl CaptureSource {
+    /// `process` of a source that stands for the system's own chooser: what is shared is
+    /// picked in its dialog once the capture starts. `detail` names what it offers.
+    pub const CHOOSER: u32 = u32::MAX;
+
+    pub fn is_chooser(&self) -> bool {
+        self.process == Self::CHOOSER
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureOptions {
     /// Tallest picture to deliver; the aspect ratio is kept.
@@ -132,7 +142,14 @@ pub type SoundSink = Box<dyn FnMut(&[i16]) + Send>;
 pub type CaptureEnded = Box<dyn FnOnce(MediaError) + Send>;
 
 /// Capture runs until this is dropped. Dropping blocks only briefly.
-pub trait Capture: Send {}
+pub trait Capture: Send {
+    /// For a capture still waiting on the user: keeps `then`, runs it once pictures can flow
+    /// and returns true. A refusal arrives through [`CaptureEnded`] instead. False, the
+    /// usual answer, means it is already under way.
+    fn when_ready(&mut self, _then: Box<dyn FnOnce() + Send>) -> bool {
+        false
+    }
+}
 
 /// The seam between screen capture and everything that uses it. Tests use a fake.
 pub trait ScreenCapture: Send + Sync {

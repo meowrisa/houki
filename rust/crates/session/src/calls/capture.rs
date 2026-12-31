@@ -12,6 +12,7 @@ use aaacord_types::media::{
 use aaacord_voice::stream::PictureSlot;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::oneshot;
 
 /// Thumbnails drawn at once.
 const THUMBNAIL_WORKERS: usize = 2;
@@ -177,9 +178,15 @@ impl State {
         let report = self.report.clone();
         let opening = tokio::task::spawn_blocking(move || {
             if lock(&held).stopped {
-                return Ok(());
+                return Ok(None);
             }
-            let opened = start(&*capture)?;
+            let mut opened = start(&*capture)?;
+            let (ready, waiting) = oneshot::channel();
+            let waiting = opened
+                .when_ready(Box::new(move || {
+                    let _ = ready.send(());
+                }))
+                .then_some(waiting);
             let mut held = lock(&held);
             if held.stopped {
                 drop(held);
@@ -187,12 +194,20 @@ impl State {
             } else {
                 held.capture = Some(opened);
             }
-            Ok(())
+            Ok(waiting)
         });
         self.track(tokio::spawn(async move {
-            let result = opening
+            let opened = opening
                 .await
                 .unwrap_or_else(|_| Err(MediaError(CAPTURE_FAILED.into())));
+            let result = match opened {
+                Ok(Some(waiting)) => match waiting.await {
+                    Ok(()) => Ok(()),
+                    // Stopped, or the user refused, which the capture reports itself.
+                    Err(_) => return,
+                },
+                other => other.map(drop),
+            };
             let _ = report.send(Report::Stream(done(result)));
         }));
         hold

@@ -11,6 +11,7 @@ pub(crate) const WINDOW_CLOSED: &str = "The shared window closed.";
 pub(crate) const DISPLAY_CHANGED: &str = "Display changed. Choose the screen again.";
 pub(crate) const HIDDEN_WINDOW: &str = "This window hides itself from screen capture.";
 pub(crate) const BAD_SIZE: &str = "Unsupported screen size.";
+pub(crate) const CHOICE_GONE: &str = "Choose what to share again.";
 
 const SHELL_CLASSES: [&str; 4] = [
     "Progman",
@@ -97,6 +98,13 @@ pub(crate) fn verify<P: Platform + ?Sized>(
     if source.handle == 0 {
         return Err(fail("The capture source has no window or display handle."));
     }
+    if source.is_chooser() {
+        return if platform.chosen(source) {
+            Ok(())
+        } else {
+            Err(fail(CHOICE_GONE))
+        };
+    }
     match source.kind {
         CaptureKind::Window => {
             let gone = if started { WINDOW_CLOSED } else { WINDOW_GONE };
@@ -144,6 +152,7 @@ pub(crate) fn surface_ok(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Resize {
     Keep,
@@ -153,6 +162,7 @@ pub(crate) enum Resize {
 }
 
 /// What to do with a frame whose content no longer matches the frame pool.
+#[cfg(any(windows, test))]
 pub(crate) fn resize(pool: (u32, u32), content: (i32, i32)) -> Resize {
     let (Ok(width), Ok(height)) = (u32::try_from(content.0), u32::try_from(content.1)) else {
         return Resize::Unsupported;
@@ -168,6 +178,7 @@ pub(crate) fn resize(pool: (u32, u32), content: (i32, i32)) -> Resize {
 
 /// Turns the capture border off where this Windows can (`present`). Consent comes first;
 /// without it the border stays, and a failure never stops the share.
+#[cfg(any(windows, test))]
 pub(crate) fn hide_border<E>(
     present: bool,
     consent: impl FnOnce(),

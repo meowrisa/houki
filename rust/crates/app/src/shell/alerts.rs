@@ -26,6 +26,13 @@ pub const MAX_BALLOON_LEN: usize = 200;
 /// Logical width of the floating toast card.
 pub const TOAST_WIDTH: f32 = 325.;
 
+/// The setting for the system's own notifications.
+pub const DESKTOP_NOTIFICATION: &str = if cfg!(target_os = "linux") {
+    "Desktop notification"
+} else {
+    "Windows notification"
+};
+
 /// Formatted alert content ready for toast, tray balloon, and sound cue dispatch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlertPayload {

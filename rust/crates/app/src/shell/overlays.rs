@@ -1013,6 +1013,13 @@ impl Shell {
     }
 
     pub fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dismissed unlock prompt gets another chance here.
+        let live = self.store.read(cx).live();
+        if cfg!(target_os = "linux") && live.accounts.is_empty() && live.accounts_notice.is_some() {
+            let _ = self
+                .store
+                .update(cx, |s, cx| s.live_send_cmd(BridgeCmd::LoadAccounts, cx));
+        }
         let model = accounts_model(self.store.read(cx));
         let dlg = cx.new(|cx| AccountsDialog::new(model, cx));
         let sub = cx.subscribe_in(&dlg, window, |this, _, event: &AccountEvent, window, cx| {

@@ -42,6 +42,12 @@ use std::{
 /// release can be missed; nothing runs while the key is up.
 const TALK_POLL: Duration = Duration::from_millis(30);
 
+/// Linux queues our copy of each key event until asked, in a call or not.
+fn take_in_keys() {
+    #[cfg(target_os = "linux")]
+    aaacord_session::calls::keyboard::pump();
+}
+
 /// The panes that can be docked in the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -442,10 +448,6 @@ impl Shell {
 
     /// Asks to watch `owner`, or says why not.
     fn send_watch(&mut self, owner: &Id, cx: &mut Context<Self>) -> bool {
-        if cfg!(target_os = "linux") && self.interactive {
-            self.tell("Go Live is unavailable on Linux.", cx);
-            return false;
-        }
         let center = self.voice.center.read(cx);
         let snapshot = center.snapshot();
         let refused = match &snapshot.call {
@@ -703,10 +705,6 @@ impl Shell {
     }
 
     pub(super) fn go_live(&mut self, cx: &mut Context<Self>) {
-        if cfg!(target_os = "linux") && self.interactive {
-            self.tell("Go Live is unavailable on Linux.", cx);
-            return;
-        }
         if self.voice.golive.is_open() {
             if let Pane::Window { window, .. } = &self.voice.golive {
                 let window = *window;
@@ -974,8 +972,23 @@ impl Shell {
             .then_some(audio.talk_key)
     }
 
+    /// Wayland only shows us our own windows' keys, so push to talk in the background is a
+    /// shortcut the desktop holds for us. Does nothing elsewhere.
+    #[cfg(target_os = "linux")]
+    pub(super) fn sync_background_talk(&self, cx: &App) {
+        if !self.interactive {
+            return;
+        }
+        let audio = &self.store.read(cx).settings().audio;
+        let key = (audio.mode == MicMode::PushToTalk && audio.background_ptt)
+            .then(|| audio.talk_key.talk_virtual_key())
+            .flatten();
+        aaacord_session::calls::keyboard::set_background(key);
+    }
+
     /// A key went down in one of our windows. True when it is the talk key in use.
     pub(super) fn talk_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        take_in_keys();
         let Some(key) = self.talk_key(cx) else {
             return false;
         };
@@ -992,6 +1005,7 @@ impl Shell {
     }
 
     pub(super) fn talk_up(&mut self, token: &str, cx: &mut Context<Self>) {
+        take_in_keys();
         let key = self.store.read(cx).settings().audio.talk_key;
         let held = (self.voice.talk.probe)();
         if talk_key::judge(Some(token), &held) == Captured::Key(key) || !held.contains(&key) {
@@ -1001,6 +1015,7 @@ impl Shell {
 
     /// Modifiers and Caps Lock arrive only as a change, not as a key.
     pub(super) fn talk_modifiers(&mut self, cx: &mut Context<Self>) {
+        take_in_keys();
         let key = self.store.read(cx).settings().audio.talk_key;
         let held = (self.voice.talk.probe)().contains(&key);
         let was = std::mem::replace(&mut self.voice.talk.down, held);
@@ -1066,6 +1081,7 @@ impl Shell {
 
     /// One of our windows gained or lost focus.
     pub(super) fn window_focus(&mut self, id: WindowId, active: bool, cx: &mut Context<Self>) {
+        take_in_keys();
         if active {
             self.voice.focused.insert(id);
         } else {

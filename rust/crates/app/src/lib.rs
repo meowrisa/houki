@@ -15,6 +15,7 @@ pub mod media;
 pub mod members;
 pub mod messages;
 pub(crate) mod motion;
+pub mod platform;
 pub mod rich_text;
 pub mod shell;
 pub mod signin;

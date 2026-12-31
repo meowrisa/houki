@@ -39,15 +39,7 @@ pub const PLACEMENTS: [(&str, &str); 4] = [
 pub const WINDOW_SIZE: (f32, f32) = (322., 421.);
 pub const MIN_SIZE: (f32, f32) = (292., 300.);
 
-pub const MODES: [&str; 3] = [
-    if cfg!(target_os = "linux") {
-        "Push to talk (not on Linux)"
-    } else {
-        "Push to talk"
-    },
-    "Voice activity",
-    "Open microphone",
-];
+pub const MODES: [&str; 3] = ["Push to talk", "Voice activity", "Open microphone"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MixerEvent {
@@ -305,7 +297,7 @@ impl Mixer {
                     },
                 )),
             )))
-            .children((!self.docked).then(|| {
+            .children((!self.docked && !crate::frame::is_wayland(cx)).then(|| {
                 probe(
                     "mixer-pin",
                     Button::glyph(

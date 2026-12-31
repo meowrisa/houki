@@ -11,6 +11,8 @@ mod commands;
 mod header;
 pub mod idle;
 mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod message_log;
 mod overlays;
 mod pinned;
@@ -42,7 +44,7 @@ use crate::{
     members::{Members, MembersEvent},
     messages::{Conversation, ConversationEvent, MediaServices},
     rich_text::Link,
-    signin::{AccountButton, AccountEvent, AccountMenuPopover},
+    signin::{AccountButton, AccountEvent, AccountMenuPopover, SignInMode, StatusTone},
     social::{FriendsView, NotificationsView, ProfileView, SelfProfileView, self_profile_popover},
     store::{Store, StoreEvent},
     theme::{self, theme},
@@ -70,7 +72,6 @@ use status::Status;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 use tabs::{DragTab, Tabs, TabsEvent};
 use voice::{Pane, Voice};
@@ -172,6 +173,8 @@ pub struct Shell {
     self_profile: Option<(Entity<SelfProfileView>, Subscription)>,
     profile_popout: Option<(Entity<ProfileView>, Subscription)>,
     modal: Option<overlays::ModalOverlay>,
+    /// Startup is waiting for the saved accounts.
+    awaiting_accounts: bool,
     qr_runner: Option<std::sync::Arc<dyn aaacord_session::QrRunner>>,
     context: Option<(Entity<MenuView>, Table, Subscription)>,
     prompt: Option<actions::Prompt>,
@@ -186,6 +189,8 @@ pub struct Shell {
     interactive: bool,
     tray: tray::TrayController,
     tray_task: Option<Task<()>>,
+    #[cfg(target_os = "linux")]
+    desktop: linux::Desktop,
     alerts: alerts::AlertManager,
     toast: Pane<alerts::ToastView>,
     toast_dismiss: Option<Task<()>>,
@@ -261,6 +266,7 @@ impl Shell {
                     let store = store.read(cx);
                     let sharing = sharing.borrow().as_ref().and_then(WeakEntity::upgrade);
                     let state = voice::menu_state(store, center.read(cx), sharing.is_some());
+                    table.borrow_mut().wayland = frame::is_wayland(cx);
                     commands::menu(
                         index,
                         store.settings(),
@@ -335,13 +341,7 @@ impl Shell {
         });
         let resized = cx.observe_window_bounds(window, |this, window, cx| {
             if frame::is_minimized(window) {
-                if this.interactive
-                    && this
-                        .tray
-                        .should_hide_on_minimize(this.store.read(cx).settings())
-                {
-                    frame::hide_window(window);
-                }
+                this.hide_minimized(window, cx);
             } else {
                 this.tray.set_previous_maximized(window.is_maximized());
                 this.resize_wallpaper(window, cx);
@@ -375,6 +375,7 @@ impl Shell {
             self_profile: None,
             profile_popout: None,
             modal: None,
+            awaiting_accounts: false,
             qr_runner: None,
             context: None,
             prompt: None,
@@ -389,10 +390,12 @@ impl Shell {
             interactive: false,
             tray: tray::TrayController::new(false),
             tray_task: None,
+            #[cfg(target_os = "linux")]
+            desktop: Default::default(),
             alerts: alerts::AlertManager::new(false),
             toast: Pane::Closed,
             toast_dismiss: None,
-            idle: idle::IdleWatcher::new(Arc::new(idle::Win32IdleProbe)),
+            idle: idle::IdleWatcher::new(idle::system_probe()),
             #[cfg(test)]
             force_idle_for_test: false,
             exiting: false,
@@ -445,6 +448,21 @@ impl Shell {
         self.alerts = alerts::AlertManager::new(true);
         self.sync_tray(window, cx);
         self.sync_idle_watcher(cx);
+        #[cfg(target_os = "linux")]
+        self.sync_background_talk(cx);
+        #[cfg(target_os = "linux")]
+        self.watch_window_state(window, cx);
+    }
+
+    /// Takes a window that was just minimized to the tray, if the settings ask for that.
+    fn hide_minimized(&mut self, window: &Window, cx: &App) {
+        if self.interactive
+            && self
+                .tray
+                .should_hide_on_minimize(self.store.read(cx).settings())
+        {
+            frame::hide_window(window);
+        }
     }
 
     pub fn should_hide_on_close(&self, cx: &App) -> bool {
@@ -462,7 +480,7 @@ impl Shell {
         self.split_open_flag.set(self.tiling.is_split());
     }
 
-    pub(super) fn sync_tray(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.interactive {
             return;
         }
@@ -475,13 +493,17 @@ impl Shell {
                     let _ = tx.send(cmd);
                 })
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            {
+                crate::platform::linux::tray::backend(tx)
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = tx;
                 None
             }
         });
-        if self.tray.is_active() && self.tray_task.is_none() {
+        if self.tray.has_backend() && self.tray_task.is_none() {
             self.tray_task = Some(cx.spawn(async move |this, cx| {
                 while let Some(cmd) = rx.recv().await {
                     let alive = this
@@ -494,8 +516,12 @@ impl Shell {
                     }
                 }
             }));
-        } else if !self.tray.is_active() {
+        } else if !self.tray.has_backend() {
             self.tray_task = None;
+        }
+        // Turning the tray off must not strand a window that only the tray could bring back.
+        if !self.tray.has_backend() && frame::is_hidden(window) {
+            frame::show_and_activate(window, self.tray.previous_maximized());
         }
         if let Some(msg) = notice {
             self.tell(msg, cx);
@@ -516,12 +542,23 @@ impl Shell {
 
     fn handle_tray_command(&mut self, cmd: tray::TrayCommand, cx: &mut Context<Self>) {
         match cmd {
-            tray::TrayCommand::ShowWindow => {
+            tray::TrayCommand::ShowWindow => self.show_main(cx),
+            tray::TrayCommand::Availability(true) => {
+                self.status.update(cx, |status, cx| {
+                    if status.notice() == Some(tray::TRAY_UNAVAILABLE_NOTICE) {
+                        status.clear_notice(cx);
+                    }
+                });
+            }
+            tray::TrayCommand::Availability(false) => {
+                self.tell(tray::TRAY_UNAVAILABLE_NOTICE, cx);
                 let was_max = self.tray.previous_maximized();
                 let main = self.voice.main;
                 cx.defer(move |cx| {
                     let _ = main.update(cx, |_, window, _| {
-                        frame::show_and_activate(window, was_max);
+                        if frame::is_hidden(window) {
+                            frame::show_and_activate(window, was_max);
+                        }
                     });
                 });
             }
@@ -542,6 +579,17 @@ impl Shell {
         }
     }
 
+    /// Brings the main window back from the tray, a minimize or behind other windows.
+    fn show_main(&mut self, cx: &mut Context<Self>) {
+        let was_max = self.tray.previous_maximized();
+        let main = self.voice.main;
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, _| {
+                frame::show_and_activate(window, was_max);
+            });
+        });
+    }
+
     pub(super) fn sync_idle_watcher(&mut self, cx: &mut Context<Self>) {
         let (live, settings) = {
             let s = self.store.read(cx);
@@ -552,7 +600,7 @@ impl Shell {
         #[cfg(test)]
         let enabled = self.interactive || self.force_idle_for_test;
         #[cfg(not(test))]
-        let enabled = self.interactive && cfg!(windows);
+        let enabled = self.interactive;
         self.idle
             .reconfigure(live, enabled, &settings, cx, |shell, status, cx| {
                 shell.store.update(cx, |s, cx| {
@@ -724,7 +772,10 @@ impl Shell {
             }
         }
         if let Some((title, text)) = planned.balloon {
+            #[cfg(not(target_os = "linux"))]
             self.tray.show_balloon(&title, &text);
+            #[cfg(target_os = "linux")]
+            self.notify_desktop(title, text, payload.room_id.clone(), cx);
         }
         if planned.toast {
             self.show_toast(payload, cx);
@@ -758,14 +809,8 @@ impl Shell {
                             this.toast_dismiss = None;
                             this.toast.close(cx);
                             if let alerts::ToastEvent::Open(Some(room)) = event {
-                                let was_max = this.tray.previous_maximized();
-                                let main = this.voice.main;
                                 this.open(room.clone(), cx);
-                                cx.defer(move |cx| {
-                                    let _ = main.update(cx, |_, window, _| {
-                                        frame::show_and_activate(window, was_max);
-                                    });
-                                });
+                                this.show_main(cx);
                             }
                         })
                         .detach();
@@ -827,6 +872,50 @@ impl Shell {
         self.status.update(cx, |status, cx| status.tell(text, cx));
     }
 
+    /// Linux reads the saved accounts off the UI thread, as the keyring may first ask to be
+    /// unlocked. The window is up meanwhile.
+    pub fn await_saved_accounts(&mut self, cx: &mut Context<Self>) {
+        self.awaiting_accounts = true;
+        self.tell("Unlocking saved accounts…", cx);
+    }
+
+    /// What startup does with saved accounts, once they are here.
+    fn saved_accounts_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.awaiting_accounts) {
+            return;
+        }
+        self.drop_notice(cx);
+        let store = self.store.read(cx);
+        // Signing in meanwhile wins.
+        if store.controller_state() != aaacord_session::ControllerState::Offline
+            || self.signin_view().is_some()
+        {
+            return;
+        }
+        let live = store.live();
+        let error = live.accounts_notice.clone();
+        let auto = crate::live::startup_account(&live.accounts, store.settings()).cloned();
+        let saved = live.accounts.iter().any(|slot| slot.session_key.is_some());
+        if let Some(slot) = auto
+            && let Some(token) = slot.session_key
+        {
+            let _ = self.store.update(cx, |s, cx| {
+                s.live_connect(token, slot.name, Some(slot.id.to_string()), cx)
+            });
+        } else if saved {
+            self.tell("Offline · Open Accounts to connect a saved account.", cx);
+        } else {
+            self.open_signin(SignInMode::Startup, window, cx);
+            if let Some(error) = error
+                && let Some(view) = self.signin_view()
+            {
+                view.update(cx, |view, cx| {
+                    view.set_email_status(error, StatusTone::Error, cx);
+                });
+            }
+        }
+    }
+
     /// Records the window's size and maximised state, when the settings ask for that.
     pub fn remember_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         let settings = self.store.read(cx).settings();
@@ -883,6 +972,8 @@ impl Shell {
                 frame::set_topmost(window, settings.topmost);
                 self.sync_tray(window, cx);
                 self.sync_idle_watcher(cx);
+                #[cfg(target_os = "linux")]
+                self.sync_background_talk(cx);
                 self.sync(window, cx);
                 self.sync_notifications(cx);
                 cx.notify();
@@ -899,6 +990,11 @@ impl Shell {
             StoreEvent::Accounts => {
                 self.sync_account_button(cx);
                 self.sync_idle_watcher(cx);
+                cx.notify();
+            }
+            StoreEvent::AccountsLoaded => {
+                self.sync_account_button(cx);
+                self.saved_accounts_read(window, cx);
                 cx.notify();
             }
             StoreEvent::Social => {

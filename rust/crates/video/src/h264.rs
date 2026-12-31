@@ -257,6 +257,23 @@ fn colour(bits: &mut Bits<'_>, sps: &mut Sps, marks: &mut Marks) -> Option<()> {
     Some(())
 }
 
+/// Names the colour matrix in any parameter set of an access unit that leaves it open, so
+/// viewers need not guess.
+pub(crate) fn tagged(data: Vec<u8>, bt709: bool, full: bool) -> Vec<u8> {
+    if !contains_unit(&data, SPS) {
+        return data;
+    }
+    let mut out = Vec::with_capacity(data.len() + 16);
+    for unit in units(&data) {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        match with_colour(unit, bt709, full) {
+            Some(named) => out.extend(named),
+            None => out.extend_from_slice(unit),
+        }
+    }
+    out
+}
+
 /// The same parameter set saying which matrix and range it uses. `None` when it already
 /// names one, or cannot be rewritten; the original is then the thing to send.
 pub(crate) fn with_colour(unit: &[u8], bt709: bool, full: bool) -> Option<Vec<u8>> {

@@ -46,6 +46,9 @@ pub struct ScreenState {
     /// Starts and thumbnails wait while this is set.
     pub held: bool,
     waiting: usize,
+    /// Captures started now wait on the system's chooser until `choose`.
+    pub choosing: bool,
+    chosen: Vec<Box<dyn FnOnce() + Send>>,
     pub thumbnailing: usize,
     pub most_thumbnailing: usize,
     pub thumbnails: usize,
@@ -133,6 +136,13 @@ impl Screen {
         }
     }
 
+    /// The user answers the system's chooser.
+    pub fn choose(&self) {
+        for then in self.state(|s| std::mem::take(&mut s.chosen)) {
+            then();
+        }
+    }
+
     pub fn hold(&self) {
         self.state(|s| s.held = true);
     }
@@ -182,7 +192,16 @@ struct Handle {
     id: u64,
 }
 
-impl Capture for Handle {}
+impl Capture for Handle {
+    fn when_ready(&mut self, then: Box<dyn FnOnce() + Send>) -> bool {
+        self.screen.state(|s| {
+            if s.choosing {
+                s.chosen.push(then);
+            }
+            s.choosing
+        })
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {

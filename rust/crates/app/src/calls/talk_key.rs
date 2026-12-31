@@ -1,6 +1,6 @@
 //! Capturing the push-to-talk key. Stored keys use Windows/legacy key codes. GPUI reports neither
 //! which side a modifier is on nor that a digit came from the number pad, so the physical
-//! state of the allowed keys is read from Windows while a capture is open.
+//! state of the allowed keys is read from the system while a capture is open.
 
 use aaacord_state::{settings::VoiceOptions, shortcuts::Key};
 use std::rc::Rc;
@@ -27,20 +27,74 @@ fn down(virtual_key: u16) -> bool {
     GetKeyState(i32::from(virtual_key)) < 0
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn down(_: u16) -> bool {
     false
 }
 
-/// The keyboard as Windows sees it. Right Alt comes first: with AltGr layouts it also
-/// reports Ctrl.
+#[cfg(not(target_os = "linux"))]
+fn pressed(keys: Vec<Key>) -> Vec<Key> {
+    keys.into_iter()
+        .filter(|key| key.talk_virtual_key().is_some_and(down))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn pressed(keys: Vec<Key>) -> Vec<Key> {
+    let codes: Vec<u16> = keys.iter().filter_map(|k| k.talk_virtual_key()).collect();
+    let held = aaacord_session::calls::keyboard::held(&codes);
+    keys.into_iter()
+        .filter(|k| k.talk_virtual_key().is_some_and(|c| held.contains(&c)))
+        .collect()
+}
+
+/// The keyboard as the system sees it. Right Alt comes first: with AltGr layouts Windows
+/// also reports Ctrl.
 pub fn physical() -> KeyProbe {
     Rc::new(|| {
         let mut keys = choices();
         keys.sort_by_key(|&key| key != Key::RIGHT_ALT);
-        keys.into_iter()
-            .filter(|key| key.talk_virtual_key().is_some_and(down))
-            .collect()
+        pressed(keys)
+    })
+}
+
+/// What to say under "Push to talk in background" on this desktop, if anything.
+#[cfg(target_os = "linux")]
+pub fn background_note(on: bool) -> Option<String> {
+    use aaacord_session::calls::keyboard::{self, Background};
+    if !keyboard::is_wayland() {
+        // XWayland shows an X client only the keys of X windows.
+        let xwayland = on && std::env::var_os("WAYLAND_DISPLAY").is_some();
+        return xwayland.then(|| "Only sees keys pressed in X11 apps here.".into());
+    }
+    match &*keyboard::background().borrow() {
+        Background::Unavailable(why) => Some(why.clone()),
+        Background::Binding if on => Some("Waiting for the desktop…".into()),
+        Background::Bound(trigger) if on && !trigger.is_empty() => {
+            Some(format!("Desktop shortcut: {trigger}"))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn background_note(_: bool) -> Option<String> {
+    None
+}
+
+/// What the Linux names for keys mean, going by what is held: GPUI calls the number pad's
+/// keys differently there, and F13 and up arrive as media keys.
+fn linux_key(token: &str, held: &[Key]) -> Option<Key> {
+    held.iter().copied().find(|&k| {
+        matches!(
+            (token, k),
+            ("0" | "insert", Key::NUM_PAD_0)
+                | ("multiply", Key::MULTIPLY)
+                | ("divide", Key::DIVIDE)
+                | ("pause" | "break", Key::PAUSE)
+                | ("scroll_lock", Key::SCROLL)
+        ) || (token.starts_with("xf86") || token == "nosymbol")
+            && (Key::F1.0 + 12..=Key::F24.0).contains(&k.0)
     })
 }
 
@@ -62,6 +116,11 @@ pub fn judge(token: Option<&str>, held: &[Key]) -> Captured {
     };
     if token == "escape" {
         return Captured::Cancel;
+    }
+    if cfg!(target_os = "linux")
+        && let Some(key) = linux_key(token, held)
+    {
+        return Captured::Key(key);
     }
     let named = Key::from_token(token).filter(|&k| VoiceOptions::allowed_key(k));
     // A digit, `*` or `/` is the number pad only when the probe says so.
@@ -111,5 +170,28 @@ mod tests {
             Captured::Key(Key::RIGHT_CTRL)
         );
         assert_eq!(judge(None, &[]), Captured::Ignore);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_names_are_read_with_the_held_keys() {
+        let f13 = Key(Key::F2.0 + 11);
+        assert_eq!(f13.talk_virtual_key(), Some(0x7C));
+        for (token, key) in [
+            ("insert", Key::NUM_PAD_0),
+            ("0", Key::NUM_PAD_0),
+            ("multiply", Key::MULTIPLY),
+            ("divide", Key::DIVIDE),
+            ("scroll_lock", Key::SCROLL),
+            ("xf86tools", f13),
+        ] {
+            assert_eq!(judge(Some(token), &[key]), Captured::Key(key), "{token}");
+        }
+        // Insert itself is still Insert, and a letter stays refused.
+        assert_eq!(
+            judge(Some("insert"), &[Key::INSERT]),
+            Captured::Key(Key::INSERT)
+        );
+        assert_eq!(judge(Some("a"), &[f13]), Captured::Refused);
     }
 }

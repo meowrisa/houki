@@ -23,6 +23,7 @@ pub use sink::LiveSink;
 
 use crate::social::FriendEntry;
 use aaacord_directory::UserCache;
+use aaacord_net::accounts::StoredAccount;
 use aaacord_net::api::{CommandValue, InviteInfo, ModalSubmit, Target};
 use aaacord_net::cooldown::Cooldowns;
 use aaacord_net::email_auth::{AuthMethods, AuthResult, MfaMethod as NetMfaMethod};
@@ -32,10 +33,10 @@ use aaacord_net::remote_auth::{RemoteAuthError, RemoteAuthStage, RemoteAuthUpdat
 use aaacord_net::secret::Secret;
 use aaacord_net::transport::BoxFuture;
 use aaacord_session::{
-    AccountSlot, AccountsManager, ActivityHit, AlertList, ConnectError, ControllerState,
-    EmailAuthController, EmailFlowError, NotificationItem, PresenceAction, QrRunner, SendOutcome,
-    SessionController, SessionUpdate, TransportGuard, TransportGuardError, actions,
-    should_clear_session_key,
+    AccountSlot, AccountStoreError, AccountsManager, ActivityHit, AlertList, ConnectError,
+    ControllerState, Dropped, EmailAuthController, EmailFlowError, NotificationItem,
+    PresenceAction, QrRunner, SendOutcome, SessionController, SessionUpdate, TransportGuard,
+    TransportGuardError, actions, should_clear_session_key,
 };
 use aaacord_state::{
     IndexMap, Layout, Settings, Workspace,
@@ -58,6 +59,21 @@ use tokio::sync::{mpsc, watch};
 
 /// GIFs asked for at a time.
 const GIF_PAGE: u32 = 24;
+
+/// The account to sign in with at startup: the last one used, else the first with a sign-in.
+/// `None` when the settings say not to, or nothing has one.
+pub fn startup_account<'a>(
+    slots: &'a [AccountSlot],
+    settings: &Settings,
+) -> Option<&'a AccountSlot> {
+    if !settings.connect_on_startup {
+        return None;
+    }
+    let signed_in = || slots.iter().filter(|slot| slot.session_key.is_some());
+    signed_in()
+        .find(|slot| *slot.id == *settings.last_account_id)
+        .or_else(|| signed_in().next())
+}
 
 /// Explicit accounts file path placed beside the dev settings file.
 /// Never references `%LOCALAPPDATA%\RelayDiscord`.
@@ -479,6 +495,11 @@ pub enum BridgeEvent {
         slots: Vec<AccountSlot>,
         notice: Option<String>,
     },
+    /// Linux: the saved accounts were read, or `error` says why not.
+    AccountsLoaded {
+        slots: Vec<AccountSlot>,
+        error: Option<String>,
+    },
     SearchResults {
         guild_id: Id,
         hits: Vec<(Id, Post)>,
@@ -709,6 +730,10 @@ impl LiveBridge {
                     calls::ActorCalls::new(call_deps, actor_engine, call_events),
                     local,
                 ));
+                // Quitting must not wait for an unlock prompt nobody is answering.
+                if cfg!(target_os = "linux") {
+                    rt.shutdown_timeout(Duration::from_secs(2));
+                }
             })
             .ok();
 
@@ -956,6 +981,42 @@ impl Drop for ResetTimer {
 
 type ActiveQr = (watch::Sender<bool>, tokio::task::JoinHandle<()>);
 
+/// Account file work that finished off the actor.
+enum AccountJob {
+    Loaded(Result<Vec<StoredAccount>, AccountStoreError>),
+    /// With what to add to the error if it failed.
+    Saved(Result<Dropped, AccountStoreError>, &'static str),
+}
+
+type AccountJobs = mpsc::UnboundedSender<AccountJob>;
+
+/// Saves the accounts. Windows waits. Linux does not, as the keyring may ask to be unlocked:
+/// a failure arrives later as an [`AccountJob`] that says what was `lost`.
+async fn persist_accounts(
+    mgr: &mut AccountsManager,
+    jobs: &AccountJobs,
+    lost: &'static str,
+) -> Result<(), AccountStoreError> {
+    if !cfg!(target_os = "linux") {
+        return mgr.persist().await;
+    }
+    let (job, jobs) = (mgr.save_job(), jobs.clone());
+    tokio::spawn(async move {
+        let _ = jobs.send(AccountJob::Saved(job.await, lost));
+    });
+    Ok(())
+}
+
+fn load_accounts_later(mgr: &AccountsManager, jobs: &AccountJobs) {
+    let (job, jobs) = (mgr.load_job(), jobs.clone());
+    tokio::spawn(async move {
+        let _ = jobs.send(AccountJob::Loaded(job.await));
+    });
+}
+
+const SIGN_IN_LOST: &str = "This sign-in lasts until you quit.";
+const CHANGE_LOST: &str = "The change wasn’t saved.";
+
 #[allow(clippy::too_many_arguments)]
 async fn run_actor(
     guard: Arc<TransportGuard>,
@@ -977,12 +1038,19 @@ async fn run_actor(
     let qr_gen = Arc::new(AtomicU64::new(0));
     let mut active_token: Option<Secret> = None;
     let mut accounts = accounts_path.and_then(|p| AccountsManager::new(p).ok());
+    let (account_jobs, mut account_done) = mpsc::unbounded_channel();
+    // The last load failed, so a save that works is a reason to try again.
+    let mut accounts_unread = false;
     if let Some(mgr) = &mut accounts {
-        let _ = mgr.load().await;
-        let _ = event_tx.send(BridgeEvent::AccountsChanged {
-            slots: mgr.slots.clone(),
-            notice: None,
-        });
+        if cfg!(target_os = "linux") {
+            load_accounts_later(mgr, &account_jobs);
+        } else {
+            let _ = mgr.load().await;
+            let _ = event_tx.send(BridgeEvent::AccountsChanged {
+                slots: mgr.slots.clone(),
+                notice: None,
+            });
+        }
     }
 
     let mut workspace = Workspace::new(self_id, "");
@@ -1067,6 +1135,7 @@ async fn run_actor(
                         &mut settings,
                         &mut presence_retry_due,
                         &event_tx,
+                        &account_jobs,
                     ).await;
                 }
                 if preferences {
@@ -1130,7 +1199,7 @@ async fn run_actor(
                                 avatar,
                                 Some(token.clone()),
                             ));
-                            if mgr.persist().await.is_err() {
+                            if persist_accounts(mgr, &account_jobs, SIGN_IN_LOST).await.is_err() {
                                 let _ = event_tx.send(BridgeEvent::Notice {
                                     text: "Couldn’t save this account. Sign in again next time.".into(),
                                     is_error: true,
@@ -1178,6 +1247,37 @@ async fn run_actor(
                     .await
                 {
                     share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
+                }
+            }
+            Some(job) = account_done.recv() => {
+                let Some(mgr) = accounts.as_mut() else { continue };
+                match job {
+                    AccountJob::Loaded(result) => {
+                        let error = match result {
+                            Ok(rows) => {
+                                mgr.merge_loaded(rows);
+                                None
+                            }
+                            Err(error) => Some(error.to_string()),
+                        };
+                        accounts_unread = error.is_some();
+                        let _ = event_tx.send(BridgeEvent::AccountsLoaded {
+                            slots: mgr.slots.clone(),
+                            error,
+                        });
+                    }
+                    AccountJob::Saved(Ok(dropped), _) => {
+                        mgr.saved(&dropped);
+                        if std::mem::take(&mut accounts_unread) {
+                            load_accounts_later(mgr, &account_jobs);
+                        }
+                    }
+                    AccountJob::Saved(Err(error), lost) => {
+                        let _ = event_tx.send(BridgeEvent::Notice {
+                            text: format!("{error} {lost}"),
+                            is_error: true,
+                        });
+                    }
                 }
             }
             Some((batch, result)) = read_rx.recv() => {
@@ -1625,6 +1725,7 @@ async fn handle_command(
     settings: &mut Settings,
     presence_retry_due: &mut Option<(Instant, UserStatus)>,
     event_tx: &mpsc::UnboundedSender<BridgeEvent>,
+    account_jobs: &AccountJobs,
 ) {
     match cmd {
         BridgeCmd::Connect {
@@ -1718,7 +1819,7 @@ async fn handle_command(
                 if should_clear_session_key(rejection, err) {
                     let id = workspace.id().clone();
                     mgr.clear_key(&id, "Session expired");
-                    let _ = mgr.persist().await;
+                    let _ = persist_accounts(mgr, account_jobs, CHANGE_LOST).await;
                     let _ = event_tx.send(BridgeEvent::AccountsChanged {
                         slots: mgr.slots.clone(),
                         notice: Some("Session ended.".into()),
@@ -2298,6 +2399,10 @@ async fn handle_command(
         }
         BridgeCmd::LoadAccounts => {
             if let Some(mgr) = accounts.as_mut() {
+                if cfg!(target_os = "linux") {
+                    load_accounts_later(mgr, account_jobs);
+                    return;
+                }
                 let _ = mgr.load().await;
                 let _ = event_tx.send(BridgeEvent::AccountsChanged {
                     slots: mgr.slots.clone(),
@@ -2308,7 +2413,7 @@ async fn handle_command(
         BridgeCmd::RemoveAccount(id) => {
             if let Some(mgr) = accounts.as_mut() {
                 mgr.remove(&id);
-                let _ = mgr.persist().await;
+                let _ = persist_accounts(mgr, account_jobs, CHANGE_LOST).await;
                 let _ = event_tx.send(BridgeEvent::AccountsChanged {
                     slots: mgr.slots.clone(),
                     notice: Some("Account removed.".into()),
@@ -2321,7 +2426,7 @@ async fn handle_command(
             }
             if let Some(mgr) = accounts.as_mut() {
                 mgr.clear_key(&id, "Signed out");
-                let _ = mgr.persist().await;
+                let _ = persist_accounts(mgr, account_jobs, CHANGE_LOST).await;
                 let _ = event_tx.send(BridgeEvent::AccountsChanged {
                     slots: mgr.slots.clone(),
                     notice: Some("Signed out.".into()),
@@ -2338,7 +2443,7 @@ async fn handle_command(
         } => {
             if let Some(mgr) = accounts.as_mut() {
                 mgr.upsert(AccountSlot::new(id, name, handle, avatar, Some(token)));
-                let _ = mgr.persist().await;
+                let _ = persist_accounts(mgr, account_jobs, SIGN_IN_LOST).await;
                 let _ = event_tx.send(BridgeEvent::AccountsChanged {
                     slots: mgr.slots.clone(),
                     notice: None,

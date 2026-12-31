@@ -2,7 +2,9 @@
 //! or a complete buffer, on its own thread. It never opens an audio device: sound goes to
 //! a [`SoundOutput`] the caller supplies, which is then the clock.
 
+#[cfg(windows)]
 mod bytes;
+#[cfg_attr(target_os = "linux", path = "reader_linux.rs")]
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -29,6 +31,20 @@ pub fn is_supported_video(name: &str) -> bool {
     [".mp4", ".webm", ".mov", ".m4v", ".mkv"]
         .iter()
         .any(|e| name.ends_with(e))
+}
+
+/// The container, from its first bytes. Only the MP4 family and Matroska/WebM reach the
+/// system parsers.
+pub(crate) fn content_type(start: &[u8]) -> Option<&'static str> {
+    if start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some("video/webm");
+    }
+    let atom = start.get(4..8)?;
+    // QuickTime files need not begin with `ftyp`.
+    [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"]
+        .iter()
+        .any(|a| atom == *a)
+        .then_some("video/mp4")
 }
 
 #[derive(Clone)]

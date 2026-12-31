@@ -613,7 +613,7 @@ fn supported_names_and_containers() {
     for name in ["a.gif", "a.avi", "mp4", "a.mp4.exe"] {
         assert!(!is_supported_video(name), "{name}");
     }
-    use reader::content_type;
+    use super::content_type;
     assert_eq!(content_type(b"\0\0\0\x20ftypisom"), Some("video/mp4"));
     assert_eq!(
         content_type(&[0x1a, 0x45, 0xdf, 0xa3, 0]),
@@ -647,5 +647,206 @@ fn portrait_recordings_are_turned_upright() {
         assert_eq!((picture.width, picture.height), size, "{matrix:?}");
         let found = testing::sample(&picture, corner.0, corner.1);
         assert!(near(found), "{matrix:?}: {found:?}");
+    }
+}
+
+/// Containers and codecs the other tests' clips do not use, made with GStreamer.
+#[cfg(target_os = "linux")]
+mod formats {
+    use super::*;
+    use crate::gst::has_element;
+
+    const RED: [u8; 3] = [0, 0, 255];
+
+    /// A second of red, 30 frames, through `coded` into `muxer`, with a tone through
+    /// `sound` when there is one.
+    fn clip(size: (u32, u32), coded: &str, muxer: &str, sound: Option<&str>) -> Vec<u8> {
+        let (width, height) = size;
+        let mut line = format!(
+            "{muxer} name=mux ! filesink name=out \
+             videotestsrc num-buffers=30 pattern=red \
+             ! video/x-raw,format=I420,width={width},height={height},framerate=30/1 \
+             ! videoconvert ! {coded} ! mux."
+        );
+        if let Some(sound) = sound {
+            line += &format!(
+                " audiotestsrc num-buffers=50 samplesperbuffer=960 freq=500 volume=0.25 \
+                 ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! {sound} ! mux."
+            );
+        }
+        testing::launched(&line)
+    }
+
+    /// False when this system cannot make the clip, which only the optional codecs may.
+    fn can(elements: &[&str]) -> bool {
+        testing::require_codecs();
+        let missing: Vec<_> = elements.iter().filter(|name| !has_element(name)).collect();
+        if !missing.is_empty() {
+            eprintln!("NOTE: skipped, missing {missing:?}");
+        }
+        missing.is_empty()
+    }
+
+    fn assert_red(picture: &Picture, size: (u32, u32)) {
+        assert_eq!((picture.width, picture.height), size);
+        for (x, y) in [(0.02, 0.02), (0.5, 0.5), (0.98, 0.98)] {
+            let found = testing::sample(picture, x, y);
+            assert!(
+                found.iter().zip(RED).all(|(a, b)| a.abs_diff(b) <= 12),
+                "{found:?} at {x}, {y}"
+            );
+        }
+    }
+
+    /// Plays with sound to the end, seeking once on the way.
+    fn plays(data: &[u8], size: (u32, u32), audible: bool) {
+        let speaker = Speaker::default();
+        let run = open(memory(data), PlayerOptions::default(), Some(&speaker));
+        let status = run.ready();
+        assert_eq!(status.has_audio, audible);
+        if let Some(duration) = status.duration {
+            assert!(duration.abs_diff(1000 * MS) < 150 * MS, "{duration:?}");
+        }
+        let picture = run.player.take_picture().expect("a first picture");
+        assert_red(&picture, size);
+        run.player.seek(500 * MS);
+        let status = run.until("seek", |s| !s.buffering);
+        assert!(status.position.abs_diff(500 * MS) < 5 * MS, "{status:?}");
+        assert_red(&run.player.take_picture().expect("after a seek"), size);
+        run.player.play();
+        speaker.drain_until(|_| run.player.status().ended);
+        assert_eq!(run.player.status().error, None);
+        if audible {
+            let heard = speaker.heard();
+            let peak = heard.samples.iter().map(|s| s.unsigned_abs()).max();
+            assert!(peak > Some(4000), "{peak:?}");
+        }
+    }
+
+    #[test]
+    fn webm_with_vp8_and_opus() {
+        if can(&["vp8enc", "opusenc", "webmmux"]) {
+            let data = clip((320, 180), "vp8enc deadline=1", "webmmux", Some("opusenc"));
+            plays(&data, (320, 180), true);
+        }
+    }
+
+    #[test]
+    fn webm_with_vp9_and_vorbis_at_an_odd_size() {
+        if can(&["vp9enc", "vorbisenc", "webmmux"]) {
+            let data = clip(
+                (321, 181),
+                "vp9enc deadline=1",
+                "webmmux",
+                Some("vorbisenc"),
+            );
+            plays(&data, (321, 181), true);
+        }
+    }
+
+    #[test]
+    fn matroska_with_h264_and_mp3() {
+        if can(&["x264enc", "lamemp3enc", "matroskamux", "h264parse"]) {
+            let data = clip(
+                (322, 182),
+                "x264enc ! h264parse",
+                "matroskamux",
+                Some("lamemp3enc ! mpegaudioparse"),
+            );
+            plays(&data, (322, 182), true);
+        }
+    }
+
+    #[test]
+    fn mp4_with_hevc() {
+        if can(&["x265enc", "h265parse", "mp4mux"]) {
+            let data = clip((320, 180), "x265enc ! h265parse", "mp4mux", None);
+            plays(&data, (320, 180), false);
+        }
+    }
+
+    #[test]
+    fn mp4_with_av1() {
+        if can(&["av1enc", "av1parse", "mp4mux"]) {
+            let data = clip((320, 180), "av1enc cpu-used=8 ! av1parse", "mp4mux", None);
+            plays(&data, (320, 180), false);
+        }
+    }
+
+    #[test]
+    fn ten_bit_video() {
+        if can(&["x264enc", "h264parse", "mp4mux"]) {
+            let data = clip(
+                (320, 180),
+                "video/x-raw,format=I420_10LE ! x264enc ! h264parse",
+                "mp4mux",
+                None,
+            );
+            plays(&data, (320, 180), false);
+        }
+    }
+
+    #[test]
+    fn a_file_without_sound_needs_no_output() {
+        let data = Clip::silent(320, 180, 30).encode();
+        let speaker = Speaker::default();
+        let started = Instant::now();
+        let run = open(memory(&data), PlayerOptions::default(), Some(&speaker));
+        assert!(!run.ready().has_audio);
+        assert!(started.elapsed() < Duration::from_secs(15), "no waiting");
+    }
+
+    #[test]
+    fn what_is_not_allowed_says_why() {
+        if !can(&["avenc_mpeg4", "vp8enc", "voaacenc", "aacparse", "mp4mux"]) {
+            return;
+        }
+        let why = |data: &[u8]| {
+            let run = open(memory(data), PlayerOptions::default(), None);
+            run.until("an error", |s| s.error.is_some())
+                .error
+                .unwrap()
+                .0
+                .to_string()
+        };
+        // A decoder that is installed but not on the list is not used.
+        let old = clip((320, 180), "avenc_mpeg4", "mp4mux", None);
+        assert_eq!(why(&old), "This video format is unavailable.");
+        let wide = clip((8200, 16), "vp8enc deadline=1", "webmmux", None);
+        assert_eq!(why(&wide), "The video is too large to play.");
+        let sound = testing::launched(
+            "audiotestsrc num-buffers=20 ! audioconvert ! voaacenc ! aacparse \
+             ! mp4mux ! filesink name=out",
+        );
+        assert_eq!(why(&sound), "Video unavailable.");
+    }
+
+    /// Run in a process whose registry ranks every H.264 decoder out of use.
+    #[test]
+    fn a_missing_decoder_names_the_plugin() {
+        const RANKS: &str = "GST_PLUGIN_FEATURE_RANK";
+        const NAME: &str = "player::tests::formats::a_missing_decoder_names_the_plugin";
+        if std::env::var_os(RANKS).is_some() {
+            // The clip is made with encoders, which the ranks leave alone.
+            let data = Clip::silent(320, 180, 3).encode();
+            let run = open(memory(&data), PlayerOptions::default(), None);
+            let status = run.until("an error", |s| s.error.is_some());
+            assert_eq!(
+                &*status.error.unwrap().0,
+                "Install the GStreamer H.264 plugin to play this."
+            );
+            return;
+        }
+        testing::require_codecs();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--test-threads=1"])
+            .env(RANKS, "avdec_h264:NONE,openh264dec:NONE")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
     }
 }

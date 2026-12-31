@@ -10,7 +10,7 @@ use crate::{
             copy_voice_settings,
         },
     },
-    frame::Frame,
+    frame::{self, Frame},
     icons::symbol,
     shell::addons::copy_addon_settings,
     store::{Store, StoreEvent},
@@ -304,7 +304,7 @@ pub struct Preferences {
     away_after: Entity<Dropdown>,
     image_mode: Entity<Dropdown>,
     sounds: [Entity<Dropdown>; 6],
-    sound_picker: SoundPicker,
+    sound_picker: Option<SoundPicker>,
     shortcut_capture: ChordCapture,
     shortcut_focus: FocusHandle,
     focus: FocusHandle,
@@ -363,7 +363,7 @@ impl Preferences {
             away_after: empty(cx),
             image_mode: empty(cx),
             sounds: std::array::from_fn(|_| empty(cx)),
-            sound_picker: Rc::new(|_| None),
+            sound_picker: None,
             shortcut_capture: ChordCapture::default(),
             shortcut_focus,
             store,
@@ -398,7 +398,7 @@ impl Preferences {
 
     /// Installs a safe file picker for the Notifications `Browse…` buttons.
     pub fn set_sound_picker(&mut self, picker: SoundPicker) {
-        self.sound_picker = picker;
+        self.sound_picker = Some(picker);
     }
 
     /// Switches pages. The voice page needs the call center the shell made.
@@ -740,17 +740,52 @@ impl Preferences {
     }
 
     /// Opens the injected sound picker for a sound row and stores a normalized `.wav` choice.
+    /// Without one, Linux asks the desktop's file picker.
     pub fn browse_sound(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((kind, label, _)) = SOUNDS.get(index).copied() else {
+        let Some((_, label, _)) = SOUNDS.get(index).copied() else {
             return;
         };
-        let Some(picked) = (self.sound_picker)(label) else {
+        if let Some(picker) = &self.sound_picker {
+            if let Some(picked) = picker(label) {
+                self.choose_sound(index, &picked, cx);
+            }
+        } else {
+            #[cfg(target_os = "linux")]
+            self.ask_for_sound(index, cx);
+        }
+    }
+
+    fn choose_sound(&mut self, index: usize, picked: &str, cx: &mut Context<Self>) {
+        let Some((kind, _, _)) = SOUNDS.get(index).copied() else {
             return;
         };
-        let normalized = cues::normalize_choice(&picked);
-        kind.set(&mut self.draft, normalized);
+        kind.set(&mut self.draft, cues::normalize_choice(picked));
         self.build_sound_dropdown(index, cx);
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ask_for_sound(&mut self, index: usize, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose sound".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = paths.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => match paths.first().and_then(|p| p.to_str()) {
+                    Some(path) if !cues::normalize_choice(path).is_empty() => {
+                        this.choose_sound(index, path, cx);
+                    }
+                    _ => this.set_feedback("Choose a .wav file.", cx),
+                },
+                Ok(Ok(None)) => {}
+                _ => this.set_feedback("File picker unavailable.", cx),
+            });
+        })
+        .detach();
     }
 
     /// Resets all six sound selections to their built-in defaults.
@@ -1158,27 +1193,39 @@ impl Render for Preferences {
                             |s, on| s.remember_size = on,
                             cx,
                         ))
-                        .child(self.check(
-                            "gen-topmost",
-                            "Always on top",
-                            draft.topmost,
-                            |s, on| s.topmost = on,
-                            cx,
-                        ))
-                        .child(self.check(
-                            "gen-minimize-tray",
-                            "Minimize to tray",
-                            draft.minimize_to_tray,
-                            |s, on| s.minimize_to_tray = on,
-                            cx,
-                        ))
-                        .child(self.check(
-                            "gen-close-tray",
-                            "Close to tray",
-                            draft.close_to_tray,
-                            |s, on| s.close_to_tray = on,
-                            cx,
-                        )),
+                        .children((!frame::is_wayland(cx)).then(|| {
+                            self.check(
+                                "gen-topmost",
+                                "Always on top",
+                                draft.topmost,
+                                |s, on| s.topmost = on,
+                                cx,
+                            )
+                        }))
+                        .children((!frame::is_wayland(cx)).then(|| {
+                            self.check(
+                                "gen-minimize-tray",
+                                "Minimize to tray",
+                                draft.minimize_to_tray,
+                                |s, on| s.minimize_to_tray = on,
+                                cx,
+                            )
+                        }))
+                        .children(frame::can_hide(window).then(|| {
+                            // Wayland has no way off the screen but minimizing.
+                            let label = if frame::is_wayland(cx) {
+                                "Close button minimizes"
+                            } else {
+                                "Close to tray"
+                            };
+                            self.check(
+                                "gen-close-tray",
+                                label,
+                                draft.close_to_tray,
+                                |s, on| s.close_to_tray = on,
+                                cx,
+                            )
+                        })),
                     &c,
                 );
                 let scrolling = group(
@@ -1608,7 +1655,10 @@ impl Render for Preferences {
                     "Discord",
                     div()
                         .child(field("Your status", LABEL, self.presence.clone()))
-                        .child(field("Idle after", LABEL, self.away_after.clone()))
+                        .children(
+                            (!crate::shell::idle::unsupported())
+                                .then(|| field("Idle after", LABEL, self.away_after.clone())),
+                        )
                         .child(self.check(
                             "priv-show-typing",
                             "Show typing indicators",
@@ -1774,7 +1824,7 @@ impl Render for Preferences {
                         ))
                         .child(self.check(
                             "notif-tray",
-                            "Windows notification",
+                            crate::shell::alerts::DESKTOP_NOTIFICATION,
                             draft.tray_notify,
                             |s, on| s.tray_notify = on,
                             cx,
@@ -1793,13 +1843,15 @@ impl Render for Preferences {
                             |s, on| s.popup = on,
                             cx,
                         ))
-                        .child(self.check(
-                            "notif-flash",
-                            "Flash taskbar",
-                            draft.flash,
-                            |s, on| s.flash = on,
-                            cx,
-                        ))
+                        .children(frame::can_flash(cx).then(|| {
+                            self.check(
+                                "notif-flash",
+                                "Flash taskbar",
+                                draft.flash,
+                                |s, on| s.flash = on,
+                                cx,
+                            )
+                        }))
                         .child(self.check(
                             "notif-none",
                             "Mute all notifications",

@@ -146,7 +146,11 @@ fn assert_stopped(me: &mut Client) {
 
 /// Two engines; `me` shares a still picture and `peer` watches it.
 async fn on_air(server: &Server, sound: bool) -> (Client, Client) {
-    let (mut me, mut peer) = pair(server, Setup::default()).await;
+    on_air_with(server, sound, Setup::default()).await
+}
+
+async fn on_air_with(server: &Server, sound: bool, setup: Setup) -> (Client, Client) {
+    let (mut me, mut peer) = pair(server, setup).await;
     me.send(go_live(1, sound)).await;
     me.screen.until("capture starts", |s| s.open() == 1).await;
     // A still window draws once.
@@ -250,6 +254,30 @@ async fn one_engine_publishes_and_the_other_watches() {
     assert_eq!(peer.failures(), ["Stream ended."]);
     assert_eq!(me.failures(), Vec::<String>::new());
     assert_eq!(peer.phase(), Some(Phase::Ready), "the call carries on");
+}
+
+/// GStreamer on both ends, not the fakes.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stream_is_watched_through_the_real_codecs() {
+    let setup = Setup {
+        codecs: std::sync::Arc::new(aaacord_video::SystemCodecs),
+        ..Setup::default()
+    };
+    let server = server();
+    let (mut me, mut peer) = on_air_with(&server, false, setup).await;
+    let near = |c: &mut Client, colour: u8| {
+        pictures(c, true)
+            .last()
+            .is_some_and(|seen| seen.abs_diff(colour) <= 6)
+    };
+    assert!(near(&mut peer, 40));
+    me.screen.show(200);
+    peer.until("the next picture", |c| near(c, 200)).await;
+    peer.until("size", |c| watching(c).unwrap().size == Some((64, 36)))
+        .await;
+    assert_eq!(me.failures(), Vec::<String>::new());
+    assert_eq!(peer.failures(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -515,6 +543,35 @@ async fn a_replaced_or_stopped_preview_shows_nothing_more() {
     me.send(preview(1)).await;
     me.send(CallCmd::Leave).await;
     assert_stopped(&mut me);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_announced_while_the_system_chooser_is_open() {
+    let server = server();
+    let mut me = joined(&server).await;
+    me.screen.state(|s| s.choosing = true);
+    me.send(preview(1)).await;
+    me.send(go_live(1, false)).await;
+    settle().await;
+    assert_eq!(me.screen.starts(), 1);
+    assert!(me.signal.streams().is_empty(), "still choosing");
+    assert_eq!(sharing_phase(&mut me), Some(StreamPhase::Starting));
+    me.screen.choose();
+    me.until("announced", |c| !c.signal.streams().is_empty())
+        .await;
+    me.send(CallCmd::StopStream).await;
+
+    // Given up on: the capture goes and nothing was said.
+    let said = me.signal.streams().len();
+    me.send(go_live(1, false)).await;
+    settle().await;
+    me.send(CallCmd::StopStream).await;
+    settle().await;
+    assert_stopped(&mut me);
+    me.screen.choose();
+    settle().await;
+    assert_eq!(me.signal.streams().len(), said);
+    assert!(me.failures().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

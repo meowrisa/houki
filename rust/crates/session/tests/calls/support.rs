@@ -542,6 +542,7 @@ pub struct Setup {
     pub user: &'static str,
     pub settings: CallSettings,
     pub guard: Option<TransportGuard>,
+    pub codecs: Arc<dyn aaacord_video::VideoCodecs>,
     /// Deliver `READY`.
     pub ready: bool,
 }
@@ -552,6 +553,7 @@ impl Default for Setup {
             user: ME,
             settings: settings(MicMode::VoiceActivity),
             guard: None,
+            codecs: Arc::new(Codecs),
             ready: true,
         }
     }
@@ -656,7 +658,8 @@ impl Client {
                 .take()
                 .unwrap_or_else(|| TransportGuard::injected(Transports::new(NoHttp, NoSockets))),
         );
-        let (deps, parts) = deps(server, setup.user, guard.clone());
+        let (mut deps, parts) = deps(server, setup.user, guard.clone());
+        deps.codecs = setup.codecs.clone();
         let client = Self::start(deps, parts, guard, setup);
         settle().await;
         client
@@ -755,12 +758,14 @@ impl Client {
 
 /// Two engines in one guild voice channel with the encrypted group ready.
 pub async fn pair(server: &Server, mine: Setup) -> (Client, Client) {
+    let codecs = mine.codecs.clone();
     let mut me = Client::with(server, mine).await;
     me.join(guild_room(ROOM)).await;
     let mut peer = Client::with(
         server,
         Setup {
             user: PEER,
+            codecs,
             ..Setup::default()
         },
     )

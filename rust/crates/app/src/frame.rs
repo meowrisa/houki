@@ -16,6 +16,9 @@ use gpui::{
 };
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+use crate::platform::linux::window as linux;
+
 actions!(frame, [ToggleFullscreen, LeaveFullscreen]);
 
 const CONTEXT: &str = "Frame";
@@ -75,6 +78,58 @@ pub fn toggle_maximize(window: &mut Window) {
     window.zoom_window();
 }
 
+/// Wayland lets a window neither stay on top nor leave the screen and come back.
+pub fn is_wayland(cx: &App) -> bool {
+    cx.compositor_name() == "Wayland"
+}
+
+/// Whether a taskbar entry can be flashed. GNOME on Wayland would answer with a second
+/// notification instead.
+pub fn can_flash(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    return !(is_wayland(cx) && linux::on_gnome());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        true
+    }
+}
+
+/// Whether the window can be put out of sight and had back: not on a Wayland compositor
+/// that cannot minimize, or one that offers no way to restore.
+pub fn can_hide(window: &Window) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::can_hide(window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        true
+    }
+}
+
+/// Whether [`hide_window`] took the window off the screen altogether.
+pub fn is_hidden(window: &Window) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::is_hidden(window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// Asks `guard` before the window closes; `false` keeps it open.
+pub fn on_should_close(
+    window: &mut Window,
+    cx: &mut App,
+    guard: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) {
+    let guard = std::rc::Rc::new(guard);
+    #[cfg(target_os = "linux")]
+    linux::guard_close(window, cx, guard.clone());
+    window.on_window_should_close(cx, move |window, cx| guard(window, cx));
+}
+
 /// Keeps the window above others, or stops doing so.
 pub fn set_topmost(window: &Window, topmost: bool) {
     #[cfg(windows)]
@@ -109,8 +164,8 @@ pub fn set_topmost(window: &Window, topmost: bool) {
             };
         }
     }
-    #[cfg(not(windows))]
-    let _ = (window, topmost);
+    #[cfg(target_os = "linux")]
+    linux::set_topmost(window, topmost);
 }
 
 #[cfg(windows)]
@@ -132,8 +187,8 @@ pub fn hide_window(window: &Window) {
         // SAFETY: the handle belongs to this live window.
         let _ = unsafe { ShowWindowAsync(handle, SW_HIDE) };
     }
-    #[cfg(not(windows))]
-    let _ = window;
+    #[cfg(target_os = "linux")]
+    linux::hide(window);
 }
 
 /// Restores a hidden or minimized window and brings it to the foreground.
@@ -154,8 +209,12 @@ pub fn show_and_activate(window: &Window, was_maximized: bool) {
             let _ = SetForegroundWindow(handle);
         }
     }
-    #[cfg(not(windows))]
-    let _ = (window, was_maximized);
+    // The window's own state says whether it was maximised.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = was_maximized;
+        linux::show(window);
+    }
 }
 
 /// Whether the window is currently minimized to the taskbar.
@@ -166,9 +225,13 @@ pub fn is_minimized(window: &Window) -> bool {
         // SAFETY: the handle belongs to this live window.
         return unsafe { IsIconic(handle).as_bool() };
     }
-    #[cfg(not(windows))]
-    let _ = window;
-    false
+    #[cfg(target_os = "linux")]
+    return linux::is_minimized(window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        false
+    }
 }
 
 /// Flashes the window's taskbar button `count` times.
@@ -188,8 +251,10 @@ pub fn flash_taskbar(window: &Window, count: u32) {
         // SAFETY: `info` is valid and `hwnd` belongs to this live window.
         let _ = unsafe { FlashWindowEx(&info) };
     }
-    #[cfg(not(windows))]
-    let _ = (window, count);
+    #[cfg(target_os = "linux")]
+    if count > 0 {
+        linux::flash(window);
+    }
 }
 
 /// A window's content under the caption. `focus` should be focused when the window opens so
@@ -242,6 +307,17 @@ impl Frame {
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
+    }
+}
+
+/// Our own close button, which the platform does not hear of.
+fn close_window(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    linux::close(window, cx);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        window.remove_window();
     }
 }
 
@@ -299,10 +375,10 @@ fn caption_button(kind: Caption, compact: bool, maximized: bool, cx: &App) -> im
         .occlude()
         .window_control_area(area)
         .when(cfg!(target_os = "linux"), |this| {
-            this.on_click(move |_, window, _| match kind {
+            this.on_click(move |_, window, cx| match kind {
                 Caption::Minimize => window.minimize_window(),
                 Caption::Maximize => toggle_maximize(window),
-                Caption::Close => window.remove_window(),
+                Caption::Close => close_window(window, cx),
             })
         })
         .map(|this| {

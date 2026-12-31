@@ -2,7 +2,7 @@
 //! hardware transform, which is asynchronous.
 
 use super::mf::{self, Output, mf};
-use super::{MAX_BITRATE, MIN_BITRATE, encoded_size};
+use super::{MAX_BITRATE, MIN_BITRATE, check};
 use crate::com::Apartment;
 use crate::h264;
 use crate::pixels::{self, Colour};
@@ -64,17 +64,6 @@ pub(crate) struct Encoder {
     force_next: bool,
     // Last, so every interface is released first.
     _apartment: Apartment,
-}
-
-pub(crate) fn check(settings: EncoderSettings) -> Result<(u32, u32), MediaError> {
-    let size = encoded_size(settings.width, settings.height)
-        .ok_or_else(|| fail("Unsupported stream dimensions."))?;
-    if !(1..=120).contains(&settings.fps)
-        || !(MIN_BITRATE..=MAX_BITRATE).contains(&settings.bitrate)
-    {
-        return Err(fail("Unsupported stream settings."));
-    }
-    Ok(size)
 }
 
 /// Activation objects for the hardware H.264 encoders, best first.
@@ -288,23 +277,6 @@ impl Encoder {
         }
     }
 
-    /// Names the colour matrix in any parameter set that leaves it open, so viewers need
-    /// not guess. The software encoder writes none.
-    fn tag(&self, data: Vec<u8>) -> Vec<u8> {
-        if !h264::contains_unit(&data, 7) {
-            return data;
-        }
-        let mut out = Vec::with_capacity(data.len() + 16);
-        for unit in h264::units(&data) {
-            out.extend_from_slice(&[0, 0, 0, 1]);
-            match h264::with_colour(unit, self.colour.bt709, self.colour.full) {
-                Some(tagged) => out.extend(tagged),
-                None => out.extend_from_slice(unit),
-            }
-        }
-        out
-    }
-
     /// Takes finished output into `ready`, with parameter sets ahead of every IDR.
     fn take_output(&mut self) -> Result<bool, MediaError> {
         match mf::process_output(&self.transform, self.ids.1, &self.info)? {
@@ -327,7 +299,7 @@ impl Encoder {
             }
             Output::Sample(sample) => {
                 let data = mf::with_bytes(&sample, |bytes| Ok(bytes.to_vec()))?;
-                let data = self.tag(data);
+                let data = h264::tagged(data, self.colour.bt709, self.colour.full);
                 let key = h264::contains_unit(&data, 5);
                 let data = if key && !h264::contains_unit(&data, 7) {
                     if self.header.is_empty() {
@@ -336,7 +308,11 @@ impl Encoder {
                     if !h264::contains_unit(&self.header, 7) {
                         return Err(fail("The encoder did not describe its stream."));
                     }
-                    [self.tag(self.header.clone()), data].concat()
+                    [
+                        h264::tagged(self.header.clone(), self.colour.bt709, self.colour.full),
+                        data,
+                    ]
+                    .concat()
                 } else {
                     data
                 };

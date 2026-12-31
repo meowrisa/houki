@@ -15,8 +15,10 @@ dependencies = [
  "aaacord-types",
  "aaacord-video",
  "aaacord-voice",
+ "async-io",
  "chrono",
  "embed-resource",
+ "futures-lite",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -24,11 +26,18 @@ dependencies = [
  "image",
  "libc",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "tokio",
  "unicode-segmentation",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows 0.62.2",
+ "x11rb",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -57,10 +66,14 @@ name = "aaacord-net"
 version = "0.1.0"
 dependencies = [
  "aaacord-types",
+ "async-io",
  "base64 0.22.1",
+ "chacha20poly1305",
  "chrono",
+ "futures-lite",
  "futures-util",
  "iana-time-zone",
+ "oo7",
  "qrcodegen",
  "rand 0.8.8",
  "regex",
@@ -95,6 +108,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aaacord-pulse"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pulseaudio",
+]
+
+[[package]]
 name = "aaacord-session"
 version = "0.1.0"
 dependencies = [
@@ -105,7 +126,10 @@ dependencies = [
  "aaacord-types",
  "aaacord-video",
  "aaacord-voice",
+ "ashpd 0.14.3",
+ "async-io",
  "chrono",
+ "futures-lite",
  "futures-util",
  "p256",
  "serde",
@@ -114,7 +138,13 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
+ "x11rb",
+ "xkbcommon",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -142,15 +172,24 @@ dependencies = [
 name = "aaacord-video"
 version = "0.1.0"
 dependencies = [
+ "aaacord-pulse",
  "aaacord-types",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "libc",
+ "libloading",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "x11rb",
+ "zbus 5.19.2",
 ]
 
 [[package]]
 name = "aaacord-voice"
 version = "0.1.0"
 dependencies = [
+ "aaacord-pulse",
  "aaacord-state",
  "aaacord-types",
  "aes-gcm",
@@ -1175,6 +1214,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.2",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1187,6 +1227,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -1988,6 +2029,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "685adfa4d6f3d765a26bc5dbc936577de9abf756c1feeb3089b01dd395034842"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "enum-primitive-derive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba7795da175654fe16979af73f81f26a8ea27638d8d9823d317016888a63dc4c"
+dependencies = [
+ "num-traits",
  "quote",
  "syn 2.0.119",
 ]
@@ -5907,6 +5959,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "pulseaudio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ba79a4c6904c987cc31fa50e9b750539404511c2dbd9ce95e5e58444177a21e"
+dependencies = [
+ "bitflags 2.13.3",
+ "byteorder",
+ "enum-primitive-derive",
+ "futures",
+ "log",
+ "mio",
+ "num-traits",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

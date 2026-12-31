@@ -1,8 +1,9 @@
 use super::*;
+#[cfg(windows)]
 use crate::com::LIVE;
 use crate::h264::{contains_unit, unit_types};
 use crate::testing::{Random, assert_bars, pattern, psnr};
-use aaacord_types::media::{AccessUnit, Picture};
+use aaacord_types::media::{AccessUnit, Picture, VideoCodecs, VideoEncoder};
 
 fn settings(width: u32, height: u32, fps: u32, bitrate: u32) -> EncoderSettings {
     EncoderSettings {
@@ -13,8 +14,20 @@ fn settings(width: u32, height: u32, fps: u32, bitrate: u32) -> EncoderSettings 
     }
 }
 
-fn software() -> MediaFoundationCodecs {
+#[cfg(windows)]
+type Codecs = MediaFoundationCodecs;
+#[cfg(target_os = "linux")]
+type Codecs = GStreamerCodecs;
+
+#[cfg(windows)]
+fn software() -> Codecs {
     MediaFoundationCodecs::default()
+}
+
+#[cfg(target_os = "linux")]
+fn software() -> Codecs {
+    crate::testing::require_codecs();
+    GStreamerCodecs
 }
 
 fn encode(encoder: &mut Box<dyn VideoEncoder>, picture: &Picture, key: bool) -> AccessUnit {
@@ -26,7 +39,7 @@ fn encode(encoder: &mut Box<dyn VideoEncoder>, picture: &Picture, key: bool) -> 
     unit
 }
 
-fn round_trip(codecs: MediaFoundationCodecs, width: u32, height: u32) {
+fn round_trip(codecs: Codecs, width: u32, height: u32) {
     let mut encoder = codecs
         .encoder(settings(width, height, 30, 6_000_000))
         .unwrap();
@@ -295,6 +308,7 @@ fn damaged_units_never_panic_or_grow_without_bound() {
     assert!(decoder.decode(&units[0]).unwrap().is_some());
 }
 
+#[cfg(windows)]
 #[test]
 fn startup_is_balanced_per_thread() {
     std::thread::spawn(|| {
@@ -326,6 +340,7 @@ fn unused_codecs_drop_cleanly_and_repeatedly() {
 }
 
 /// A hardware encoder is optional. When Windows lists one it must meet the same contract.
+#[cfg(windows)]
 #[test]
 fn hardware_encoder_meets_the_same_contract_when_present() {
     let hardware = MediaFoundationCodecs {

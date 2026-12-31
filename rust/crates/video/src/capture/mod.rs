@@ -4,16 +4,25 @@
 mod engine;
 #[cfg(any(test, feature = "fake"))]
 pub(crate) mod fake;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_sound;
 mod rules;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
 mod win;
 
+#[cfg(target_os = "linux")]
+pub use linux::LinuxCapture;
+
 use crate::signal::Signal;
-use aaacord_types::media::{
-    Capture, CaptureEnded, CaptureOptions, CaptureSource, MediaError, Picture, PictureSink,
-    ScreenCapture, SoundSink,
-};
+#[cfg(any(windows, test))]
+use aaacord_types::media::{Capture, Picture, ScreenCapture};
+#[cfg(windows)]
+use aaacord_types::media::{CaptureEnded, PictureSink, SoundSink};
+use aaacord_types::media::{CaptureOptions, CaptureSource, MediaError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,6 +86,10 @@ pub(crate) trait Frames {
     fn due_in(&self) -> Option<Duration> {
         None
     }
+    /// The user has not yet said what to share; see `Capture::when_ready`.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// Made, used and dropped on one capture thread.
@@ -97,6 +110,10 @@ pub(crate) trait Platform: Send + Sync + 'static {
     fn app_name(&self, process: u32) -> String;
     fn window(&self, handle: isize) -> Option<WindowState>;
     fn monitor(&self, handle: isize) -> Option<Monitor>;
+    /// Whether a chooser source still stands for something this platform offers.
+    fn chosen(&self, _source: &CaptureSource) -> bool {
+        false
+    }
     fn still(&self, source: &CaptureSource) -> Option<Still>;
     fn video(
         &self,
@@ -109,8 +126,10 @@ pub(crate) trait Platform: Send + Sync + 'static {
 
 /// Capture through Windows. Making one does nothing; only its methods look at the desktop,
 /// and every one of them follows an explicit choice by the user.
+#[cfg(windows)]
 pub struct WindowsCapture(engine::Engine<win::Desktop>);
 
+#[cfg(windows)]
 impl WindowsCapture {
     pub fn new() -> Self {
         Self(engine::Engine {
@@ -119,12 +138,14 @@ impl WindowsCapture {
     }
 }
 
+#[cfg(windows)]
 impl Default for WindowsCapture {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(windows)]
 impl ScreenCapture for WindowsCapture {
     fn sources(&self) -> Result<Vec<CaptureSource>, MediaError> {
         self.0.sources()
