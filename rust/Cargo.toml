@@ -13,6 +13,7 @@ aaacord-state = { path = "crates/state" }
 aaacord-content = { path = "crates/content" }
 aaacord-directory = { path = "crates/directory" }
 aaacord-net = { path = "crates/net" }
+aaacord-pulse = { path = "crates/pulse" }
 aaacord-session = { path = "crates/session" }
 aaacord-voice = { path = "crates/voice" }
 aaacord-video = { path = "crates/video" }

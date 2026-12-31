@@ -8,25 +8,13 @@ mod tests;
 mod x11;
 
 use super::engine::Engine;
+use super::linux_sound;
 use aaacord_types::media::{
     Capture, CaptureEnded, CaptureOptions, CaptureSource, MediaError, Picture, PictureSink,
     ScreenCapture, SoundSink,
 };
 use std::ffi::OsStr;
 use std::sync::Arc;
-
-/// Stands in until the system-sound module lands. The lead replaces this with
-/// `capture/linux_sound.rs`.
-mod linux_sound {
-    use crate::capture::Samples;
-    use crate::signal::Signal;
-    use aaacord_types::media::MediaError;
-    use std::sync::Arc;
-
-    pub(crate) fn open(_wake: Arc<Signal>) -> Result<Box<dyn Samples>, MediaError> {
-        Err(crate::fail("System sound is unavailable."))
-    }
-}
 
 enum Backend {
     X11(Engine<x11::X11>),

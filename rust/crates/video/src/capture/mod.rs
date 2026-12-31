@@ -6,6 +6,8 @@ mod engine;
 pub(crate) mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_sound;
 mod rules;
 #[cfg(test)]
 mod tests;
