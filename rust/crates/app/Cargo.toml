@@ -16,6 +16,7 @@ aaacord-content.workspace = true
 aaacord-directory.workspace = true
 aaacord-net.workspace = true
 aaacord-session.workspace = true
+aaacord-presence.workspace = true
 aaacord-voice.workspace = true
 aaacord-video.workspace = true
 gpui.workspace = true

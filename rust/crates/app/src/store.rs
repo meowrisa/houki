@@ -2153,6 +2153,11 @@ impl Store {
                 cx.emit(StoreEvent::Social);
             }
             BridgeEvent::OpenUrl(url) => cx.open_url(&url),
+            BridgeEvent::LaunchGame(id) => {
+                if let Some(address) = crate::live::launch_address(&id) {
+                    cx.open_url(&address);
+                }
+            }
             BridgeEvent::DmCreated(id) => {
                 self.edit(
                     [StoreEvent::Tabs, StoreEvent::Sidebar],

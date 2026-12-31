@@ -9,6 +9,7 @@ dependencies = [
  "aaacord-content",
  "aaacord-directory",
  "aaacord-net",
+ "aaacord-presence",
  "aaacord-session",
  "aaacord-state",
  "aaacord-types",
