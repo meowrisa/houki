@@ -7,7 +7,7 @@
 use aaacord_content::parse::{
     ModalRequest, apply_reaction_event, merge_post, parse_modal, parse_post,
 };
-use aaacord_content::plain::safe_preview;
+use aaacord_content::plain::{invite_preview, safe_preview};
 use aaacord_directory::dms;
 use aaacord_directory::roster::{MemberPanel, RosterChange};
 use aaacord_directory::typing::{Typing, typing_name};
@@ -52,11 +52,15 @@ impl NotificationItem {
         let preview = if post.text.contains("||") {
             "Contains a spoiler   ·   Jump to reveal in chat".to_owned()
         } else if post.text.is_empty() {
-            post.attachments
-                .iter()
-                .map(|a| &*a.name)
-                .collect::<Vec<_>>()
-                .join(", ")
+            if let Some(invite) = &post.invite {
+                invite_preview(invite)
+            } else {
+                post.attachments
+                    .iter()
+                    .map(|a| &*a.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
         } else {
             safe_preview(&post.text)
         };
@@ -1009,7 +1013,7 @@ impl SessionReducer {
                         .unwrap_or_else(|| "".into()),
                     message_id: post.id.clone(),
                     author: post.author.clone(),
-                    preview: safe_preview(&post.text).into(),
+                    preview: activity_preview(&post),
                     at: post.at,
                 },
             );
@@ -1099,7 +1103,7 @@ impl SessionReducer {
         {
             updated.history.push(before_text);
         }
-        let preview: Text = safe_preview(&updated.text).into();
+        let preview: Text = activity_preview(&updated);
         room.messages[index] = Arc::new(updated);
         if let Some(hit) = self
             .activity
@@ -1112,6 +1116,16 @@ impl SessionReducer {
             channel: channel_id.into(),
             message_id,
         });
+    }
+}
+
+fn activity_preview(post: &Post) -> Text {
+    if !post.text.is_empty() {
+        safe_preview(&post.text).into()
+    } else if let Some(invite) = &post.invite {
+        invite_preview(invite).into()
+    } else {
+        "".into()
     }
 }
 

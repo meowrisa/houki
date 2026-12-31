@@ -8,6 +8,7 @@ pub mod auth;
 pub mod calls;
 pub mod controller;
 pub mod reducer;
+pub mod rich;
 pub mod send;
 pub mod transport;
 
@@ -25,6 +26,7 @@ pub use reducer::{
     ActivityHit, AlertList, DispatchContext, InteractionUpdate, MAX_ACTIVITY, MAX_NOTIFICATIONS,
     NotificationItem, SessionReducer, SessionUpdate,
 };
+pub use rich::{AppDirectory, FAILURE_TTL, RichPresence, Source, matching_activity};
 pub use send::{
     MutationOutcome, SendOutcome, SendPipeline, convert_upload, draft_signature,
     outgoing_allowed_mentions,

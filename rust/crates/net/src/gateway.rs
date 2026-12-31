@@ -187,6 +187,8 @@ pub(crate) struct GatewayState {
     auto_reconnect: AtomicBool,
     refresh_build_number: AtomicBool,
     initial_status: Mutex<UserStatus>,
+    initial_activities: Mutex<Vec<Value>>,
+    identified_presence: Mutex<Option<(UserStatus, Vec<Value>)>>,
     hook: RwLock<Option<Arc<dyn VoiceHook>>>,
     listening: AtomicBool,
 }
@@ -201,6 +203,8 @@ impl Default for GatewayState {
             auto_reconnect: AtomicBool::new(true),
             refresh_build_number: AtomicBool::new(true),
             initial_status: Mutex::new(UserStatus::Online),
+            initial_activities: Mutex::new(Vec::new()),
+            identified_presence: Mutex::new(None),
             hook: RwLock::new(None),
             listening: AtomicBool::new(false),
         }
@@ -300,6 +304,16 @@ impl Session {
     /// Status sent with the next Identify.
     pub fn set_initial_status(&self, status: UserStatus) {
         *lock(&self.gateway.initial_status) = status;
+    }
+
+    /// Activities sent with the next Identify.
+    pub fn set_initial_activities(&self, activities: Vec<Value>) {
+        *lock(&self.gateway.initial_activities) = activities;
+    }
+
+    /// Status and activities sent in the most recent Identify, if any.
+    pub fn identified_presence(&self) -> Option<(UserStatus, Vec<Value>)> {
+        lock(&self.gateway.identified_presence).clone()
     }
 
     /// Whether Identify refreshes the build number in the background (on by default).
@@ -497,6 +511,12 @@ impl Session {
             );
         }
         let status = *lock(&self.gateway.initial_status);
+        let activities = if status == UserStatus::Invisible {
+            Vec::new()
+        } else {
+            lock(&self.gateway.initial_activities).clone()
+        };
+        *lock(&self.gateway.identified_presence) = Some((status, activities.clone()));
         let properties = IdentifyProperties {
             base: self.identity.properties(),
             is_fast_connect: false,
@@ -506,7 +526,7 @@ impl Session {
             "token": self.token().expose(),
             "capabilities": USER_CAPABILITIES,
             "properties": properties,
-            "presence": {"since": null, "activities": [], "status": status.wire(), "afk": status == UserStatus::Idle},
+            "presence": {"since": null, "activities": activities, "status": status.wire(), "afk": status == UserStatus::Idle},
             "compress": false,
             "client_state": {"guild_versions": {}},
         }})

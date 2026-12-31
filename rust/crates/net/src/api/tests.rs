@@ -882,3 +882,418 @@ async fn components_and_modals_need_a_live_session() {
     s.close();
     task.await.unwrap().unwrap();
 }
+
+#[test]
+fn activity_payload_shapes_match_wire_spec() {
+    use aaacord_types::activity::{ActivityButton, OwnActivity, flag, kind};
+
+    let full = OwnActivity {
+        app_id: Some("379286085710381999".into()),
+        name: "Rocket League".into(),
+        kind: kind::PLAYING,
+        details: "Ranked Duos".into(),
+        details_url: "https://example.com/match".into(),
+        state: "In a Match".into(),
+        state_url: "https://example.com/party".into(),
+        start: Some(1_700_000_000_000),
+        end: Some(1_700_000_300_000),
+        large_image: "stadium".into(),
+        large_text: "DFH Stadium".into(),
+        small_image: "rank".into(),
+        small_text: "Silver III".into(),
+        party_id: "party-1".into(),
+        party_size: Some((2, 4)),
+        join_secret: "join-sec".into(),
+        buttons: vec![
+            ActivityButton {
+                label: "Join".into(),
+                url: "https://example.com/join".into(),
+            },
+            ActivityButton {
+                label: "Stats".into(),
+                url: "https://example.com/stats".into(),
+            },
+            ActivityButton {
+                label: "Ignored".into(),
+                url: "https://example.com/three".into(),
+            },
+        ],
+        instance: true,
+        status_display: Some(2),
+        sync_id: "".into(),
+        album_id: "".into(),
+    };
+    let resolved = ResolvedActivity {
+        name: "Rocket League".into(),
+        large_image: Some("351371005538729000".into()),
+        small_image: Some("mp:external/abc/https/example.com/icon.png".into()),
+        party_id: None,
+    };
+    assert_eq!(
+        activity_payload(&full, &resolved),
+        json!({
+            "name": "Rocket League",
+            "type": 0,
+            "application_id": "379286085710381999",
+            "details": "Ranked Duos",
+            "details_url": "https://example.com/match",
+            "state": "In a Match",
+            "state_url": "https://example.com/party",
+            "timestamps": {"start": 1_700_000_000_000_i64, "end": 1_700_000_300_000_i64},
+            "assets": {
+                "large_image": "351371005538729000",
+                "large_text": "DFH Stadium",
+                "small_image": "mp:external/abc/https/example.com/icon.png",
+                "small_text": "Silver III"
+            },
+            "party": {"id": "party-1", "size": [2, 4]},
+            "secrets": {"join": "join-sec"},
+            "buttons": ["Join", "Stats"],
+            "metadata": {"button_urls": ["https://example.com/join", "https://example.com/stats"]},
+            "status_display_type": 2,
+            "flags": flag::INSTANCE | flag::JOIN,
+        })
+    );
+
+    // Minimal activity omits empty fields.
+    let minimal = OwnActivity {
+        name: "Notepad".into(),
+        kind: kind::PLAYING,
+        ..Default::default()
+    };
+    assert_eq!(
+        activity_payload(&minimal, &ResolvedActivity::default()),
+        json!({"name": "Notepad", "type": 0})
+    );
+
+    // Spotify wire shape.
+    let spotify = OwnActivity {
+        kind: kind::LISTENING,
+        details: "Never Gonna Give You Up".into(),
+        state: "Rick Astley".into(),
+        start: Some(1_700_000_000_000),
+        end: Some(1_700_000_213_000),
+        large_image: "spotify:ab67616d0000b273".into(),
+        large_text: "Whenever You Need Somebody".into(),
+        party_id: "spotify:42".into(),
+        sync_id: "4cOdK2wGLETKBW3PvgPWqT".into(),
+        album_id: "6N9PS4QXF1D0OWPk0Sxtb4".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        activity_payload(&spotify, &ResolvedActivity::default()),
+        json!({
+            "name": "Spotify",
+            "type": 2,
+            "details": "Never Gonna Give You Up",
+            "state": "Rick Astley",
+            "timestamps": {"start": 1_700_000_000_000_i64, "end": 1_700_000_213_000_i64},
+            "assets": {
+                "large_image": "spotify:ab67616d0000b273",
+                "large_text": "Whenever You Need Somebody"
+            },
+            "party": {"id": "spotify:42"},
+            "sync_id": "4cOdK2wGLETKBW3PvgPWqT",
+            "flags": flag::SYNC | flag::PLAY,
+            "metadata": {"album_id": "6N9PS4QXF1D0OWPk0Sxtb4", "type": "track"}
+        })
+    );
+}
+
+#[tokio::test]
+async fn activity_rest_endpoints_validate_and_parse() {
+    let http = FakeHttp::new(|req, _| match req.path() {
+        "/api/v9/applications/555/rpc" => ok(r#"{"id":"555","name":"Hades","icon":"ic1"}"#),
+        "/api/v9/oauth2/applications/555/assets" => {
+            ok(r#"[{"id":"11","name":"hero","type":1},{"id":"","name":"bad"}]"#)
+        }
+        "/api/v9/applications/555/external-assets" => ok(r#"[
+            {"url":"https://a.test/1.png","external_asset_path":"external/hash1/https/a.test/1.png"},
+            {"url":"https://b.test/2.png","external_asset_path":"not-external/bad"}
+        ]"#),
+        "/api/v9/users/10/sessions/sess_1-A/activities/555/metadata" => ok(
+            r#"{"button_urls":["https://a.test","javascript:alert(1)","http://b.test","https://c.test"]}"#,
+        ),
+        "/api/v9/users/10/sessions/sess_1-A/activities/0/metadata" => status(204, ""),
+        "/api/v9/users/10/sessions/sess_1-A/activities/555/1"
+        | "/api/v9/users/10/sessions/sess_1-A/activities/555/1?channel_id=87&message_id=251" => {
+            ok(r#"{"secret":"top-secret-join"}"#)
+        }
+        _ => status(404, "{}"),
+    });
+    let s = session(&http);
+
+    let app = s.rpc_application("555").await.unwrap();
+    assert_eq!((&*app.id, &*app.name, &*app.icon), ("555", "Hades", "ic1"));
+    assert_eq!(
+        s.application_assets("555").await.unwrap(),
+        vec![("hero".to_owned(), "11".to_owned())]
+    );
+    assert_eq!(
+        s.proxy_assets("555", &["https://a.test/1.png", "https://b.test/2.png"])
+            .await
+            .unwrap(),
+        vec![(
+            "https://a.test/1.png".to_owned(),
+            "external/hash1/https/a.test/1.png".to_owned()
+        )]
+    );
+    assert_eq!(
+        s.activity_metadata_buttons("10", "sess_1-A", "555")
+            .await
+            .unwrap(),
+        vec!["https://a.test".to_owned(), "http://b.test".to_owned()]
+    );
+    assert!(
+        s.activity_metadata_buttons("10", "sess_1-A", "0")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let secret = s
+        .activity_secret("10", "sess_1-A", "555", Some(("87", "251")))
+        .await
+        .unwrap();
+    assert_eq!(secret.expose(), "top-secret-join");
+    assert!(!format!("{secret:?}").contains("top-secret-join"));
+    let direct = s
+        .activity_secret("10", "sess_1-A", "555", None)
+        .await
+        .unwrap();
+    assert_eq!(direct.expose(), "top-secret-join");
+
+    // Refused arguments send nothing.
+    let calls = http.calls();
+    assert!(s.rpc_application("bad").await.is_err());
+    assert!(s.application_assets("bad").await.is_err());
+    assert!(s.proxy_assets("bad", &[]).await.is_err());
+    assert!(
+        s.proxy_assets(
+            "555",
+            &["https://a.test", "https://b.test", "https://c.test"]
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        s.proxy_assets("555", &["file:///etc/passwd"])
+            .await
+            .is_err()
+    );
+    assert!(
+        s.activity_metadata_buttons("10", "../bad", "555")
+            .await
+            .is_err()
+    );
+    assert!(
+        s.activity_secret("10", "bad/sess", "555", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        s.activity_secret("10", "sess_1", "555", Some(("bad", "251")))
+            .await
+            .is_err()
+    );
+    assert_eq!(http.calls(), calls);
+}
+
+#[tokio::test]
+async fn send_activity_requires_live_session_and_builds_expected_body() {
+    use aaacord_types::activity::InviteKind;
+
+    let http = FakeHttp::always(MESSAGE);
+    let sockets = FakeSockets::default();
+    let s = session_with(&http, &sockets);
+
+    let draft = ActivityInviteDraft {
+        kind: InviteKind::Join,
+        app_id: Some("555".into()),
+        party_id: "party-1".into(),
+        nonce: "nonce-1".into(),
+    };
+    // No live gateway session -> refused locally, nothing sent.
+    assert_eq!(
+        s.send_activity("87", &draft).await,
+        Err(Error::NotConnected)
+    );
+    assert_eq!(http.calls(), 0);
+
+    // Bring gateway to READY so gateway_session_id is live.
+    let (socket, mut peer) = wire();
+    let (tx, mut rx) = crate::gateway::event_channel(8);
+    peer.feed(json!({"op": 10, "d": {"heartbeat_interval": 150_000}}));
+    peer.feed(json!({"op": 0, "t": "READY", "s": 1, "d": {"session_id": "gw_sess_9", "resume_gateway_url": "wss://gateway.discord.gg", "user": {"id": "1"}}}));
+    let task = tokio::spawn({
+        let s = s.clone();
+        async move { s.run_gateway(socket, &tx, None).await }
+    });
+    peer.expect(2).await;
+    assert_eq!(&*rx.recv().await.unwrap().kind, "READY");
+
+    s.send_activity("87", &draft).await.unwrap();
+    assert_eq!(
+        http.last().json(),
+        json!({
+            "content": "",
+            "nonce": "nonce-1",
+            "tts": false,
+            "flags": 0,
+            "activity": {"type": 1, "session_id": "gw_sess_9", "party_id": "party-1"},
+            "application_id": "555"
+        })
+    );
+
+    let listen = ActivityInviteDraft {
+        kind: InviteKind::Listen,
+        app_id: None,
+        party_id: "spotify:1".into(),
+        nonce: "nonce-2".into(),
+    };
+    s.send_activity("87", &listen).await.unwrap();
+    assert_eq!(
+        http.last().json(),
+        json!({
+            "content": "",
+            "nonce": "nonce-2",
+            "tts": false,
+            "flags": 0,
+            "activity": {"type": 3, "session_id": "gw_sess_9", "party_id": "spotify:1"}
+        })
+    );
+
+    let req = ActivityInviteDraft {
+        kind: InviteKind::Request,
+        app_id: Some("555".into()),
+        party_id: "party-2".into(),
+        nonce: "nonce-3".into(),
+    };
+    s.send_activity("88", &req).await.unwrap();
+    assert_eq!(
+        http.last().json(),
+        json!({
+            "content": "",
+            "nonce": "nonce-3",
+            "tts": false,
+            "flags": 0,
+            "activity": {"type": 5, "session_id": "gw_sess_9", "party_id": "party-2"},
+            "application_id": "555"
+        })
+    );
+
+    s.close();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn detectable_games_sends_no_auth_or_discord_headers() {
+    let http = FakeHttp::always(r#"[{"id":"1","name":"Game"}]"#);
+    let s = session(&http);
+    let raw = s.detectable_games().await.unwrap();
+    assert_eq!(raw, br#"[{"id":"1","name":"Game"}]"#);
+    let sent = http.last();
+    assert_eq!(sent.method, Method::Get);
+    assert_eq!(sent.url, "https://discord.com/api/v9/games/detectable");
+    assert!(sent.header("Authorization").is_none());
+    assert!(sent.header("X-Super-Properties").is_none());
+    assert!(sent.header("X-Fingerprint").is_none());
+    assert!(sent.header("X-Discord-Locale").is_none());
+}
+
+#[tokio::test]
+async fn spotify_connection_token_and_api_stay_isolated_from_discord() {
+    let http = FakeHttp::new(|req, _| {
+        if req.url == "https://discord.com/api/v9/users/@me/connections" {
+            return ok(r#"[
+                {"type":"spotify","id":"old","revoked":true},
+                {"type":"github","id":"gh1","revoked":false},
+                {"type":"spotify","id":"sp_user_1","revoked":false}
+            ]"#);
+        }
+        if req.url
+            == "https://discord.com/api/v9/users/@me/connections/spotify/sp_user_1/access-token"
+        {
+            return ok(r#"{"access_token":"sp-tok-123"}"#);
+        }
+        if req.url == "https://api.spotify.com/v1/me/player/currently-playing" {
+            return ok(r#"{
+                "is_playing": true,
+                "progress_ms": 12000,
+                "currently_playing_type": "track",
+                "item": {
+                    "id": "track123",
+                    "name": "Track One",
+                    "duration_ms": 200000,
+                    "artists": [{"name": "Artist A"}, {"name": "Artist B"}],
+                    "album": {
+                        "id": "alb1",
+                        "name": "Album One",
+                        "images": [{"url": "https://i.scdn.co/image/ab67616d0000b273"}]
+                    }
+                }
+            }"#);
+        }
+        if req.url == "https://api.spotify.com/v1/me/player/play" {
+            return status(204, "");
+        }
+        status(404, "{}")
+    });
+    let s = session(&http);
+    let conn = s.spotify_connection().await.unwrap();
+    assert_eq!(conn.as_deref(), Some("sp_user_1"));
+    let sp_tok = s.spotify_token("sp_user_1").await.unwrap();
+    assert_eq!(sp_tok.expose(), "sp-tok-123");
+
+    let spotify = SpotifyApi::new(s.transports().http.clone());
+    let track = spotify.now_playing(&sp_tok).await.unwrap().expect("track");
+    assert_eq!(
+        track,
+        SpotifyTrack {
+            track_id: "track123".into(),
+            title: "Track One".into(),
+            artists: "Artist A; Artist B".into(),
+            album: "Album One".into(),
+            album_id: "alb1".into(),
+            art_id: "ab67616d0000b273".into(),
+            duration_ms: 200_000,
+            progress_ms: 12_000,
+            is_playing: true,
+        }
+    );
+    let sent = http.last();
+    assert_eq!(sent.header("Authorization"), Some("Bearer sp-tok-123"));
+    assert!(sent.header("X-Super-Properties").is_none());
+    assert!(sent.header("X-Discord-Locale").is_none());
+    assert!(sent.header("X-Fingerprint").is_none());
+    assert!(sent.header("Origin").is_none());
+
+    spotify.play(&sp_tok, "track123", 45_000).await.unwrap();
+    let play_req = http.last();
+    assert_eq!(play_req.method, Method::Put);
+    assert_eq!(
+        play_req.json(),
+        json!({"uris": ["spotify:track:track123"], "position_ms": 45_000})
+    );
+    assert!(spotify.play(&sp_tok, "bad/id", 0).await.is_err());
+
+    // 204 and non-track return None; 401 and 403 do NOT reject the Discord session.
+    let sp_http = FakeHttp::new(|_, n| match n {
+        0 => status(204, ""),
+        1 => ok(r#"{"currently_playing_type":"episode","item":{"id":"ep1","name":"Ep"}}"#),
+        2 => status(401, "{}"),
+        _ => status(403, "{}"),
+    });
+    let sp_session = session(&sp_http);
+    let sp_api = SpotifyApi::new(sp_session.transports().http.clone());
+    assert_eq!(sp_api.now_playing(&sp_tok).await, Ok(None));
+    assert_eq!(sp_api.now_playing(&sp_tok).await, Ok(None));
+    assert_eq!(
+        sp_api.now_playing(&sp_tok).await,
+        Err(SpotifyError::Unauthorized)
+    );
+    assert_eq!(
+        sp_api.play(&sp_tok, "track123", 0).await,
+        Err(SpotifyError::PremiumRequired)
+    );
+    assert!(!sp_session.ended() && sp_session.rejection().is_none());
+}

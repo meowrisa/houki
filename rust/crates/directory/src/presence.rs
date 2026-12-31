@@ -146,6 +146,20 @@ impl Activity {
     }
 }
 
+fn timestamp(value: &Value, key: &str) -> Option<i64> {
+    let field = value.field(key);
+    field.as_i64().or_else(|| field.as_str()?.parse().ok())
+}
+
+fn party_size(party: &Value) -> Option<(u32, u32)> {
+    let [current, max] = party.list("size") else {
+        return None;
+    };
+    let current = current.as_u64().and_then(|n| u32::try_from(n).ok())?;
+    let max = max.as_u64().and_then(|n| u32::try_from(n).ok())?;
+    (current > 0 && max > 0).then_some((current, max))
+}
+
 /// Activities other than the custom status, at most four.
 pub fn parse_activities(presence: &Value) -> Vec<Activity> {
     presence
@@ -156,6 +170,15 @@ pub fn parse_activities(presence: &Value) -> Vec<Activity> {
         .map(|a| {
             let assets = a.field("assets");
             let stamps = a.field("timestamps");
+            let party = a.field("party");
+            let buttons = a
+                .list("buttons")
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|label| !label.is_empty())
+                .take(2)
+                .map(Into::into)
+                .collect();
             Activity {
                 kind: number(a, "type").unwrap_or(0),
                 name: a.text("name"),
@@ -165,11 +188,16 @@ pub fn parse_activities(presence: &Value) -> Vec<Activity> {
                 small_image: assets.text("small_image"),
                 large_text: assets.text("large_text"),
                 small_text: assets.text("small_text"),
-                start: stamps.int("start"),
-                end: stamps.int("end"),
+                start: timestamp(stamps, "start"),
+                end: timestamp(stamps, "end"),
                 application_id: a.text("application_id"),
                 url: a.text("url"),
-                ..Activity::default()
+                session_id: a.text("session_id"),
+                party_id: party.text("id"),
+                party_size: party_size(party),
+                sync_id: a.text("sync_id"),
+                flags: a.bits("flags").unwrap_or(0),
+                buttons,
             }
         })
         .collect()
