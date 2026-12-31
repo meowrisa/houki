@@ -165,6 +165,12 @@ stored! {
         "JoinDeafened" => pub join_deafened: bool = false,
         "Presence" => pub presence: UserStatus = UserStatus::Online,
         "AwayAfter" => pub away_after: i32 = 0,
+        /// Shares what games and apps report about themselves.
+        "ShareRichPresence" => pub share_rich_presence: DefaultOff = DefaultOff(false),
+        /// Shares games that are running but report nothing.
+        "ShareDetectedGames" => pub share_detected_games: DefaultOff = DefaultOff(false),
+        /// Shares the song playing in Spotify.
+        "ShareSpotify" => pub share_spotify: DefaultOff = DefaultOff(false),
         "HideTitle" => pub hide_title: bool = false,
         "RememberRead" => pub remember_read: bool = true,
         "Notify" => pub notify: Alerts = Alerts::MentionsAndDms,

@@ -275,6 +275,10 @@ pub struct LiveState {
     pub threads: HashMap<Id, Vec<Channel>>,
     pub pins: HashMap<Id, PinnedCache>,
     pub message_log: Vec<String>,
+    /// What this account shares now.
+    pub own_activities: Vec<aaacord_types::activity::OwnActivity>,
+    /// Whose music is being followed.
+    pub listening: Option<Id>,
     /// A message to show as soon as its part of the history has loaded.
     pub jump: Option<(Id, Id)>,
 }
@@ -905,6 +909,8 @@ impl Store {
         self.show_typing(typed.into_iter().map(|room| (room, None)).collect(), cx);
         self.live.member_rows.clear();
         self.live.pins.clear();
+        self.live.own_activities.clear();
+        self.live.listening = None;
         if !self.live.message_log.is_empty() {
             self.live.message_log.clear();
             cx.emit(StoreEvent::MessageLog);
@@ -2138,6 +2144,15 @@ impl Store {
                 cx.emit(StoreEvent::LiveStatus);
                 cx.emit(StoreEvent::Social);
             }
+            BridgeEvent::OwnActivities(activities) => {
+                self.live.own_activities = activities;
+                cx.emit(StoreEvent::Social);
+            }
+            BridgeEvent::Listening(user) => {
+                self.live.listening = user;
+                cx.emit(StoreEvent::Social);
+            }
+            BridgeEvent::OpenUrl(url) => cx.open_url(&url),
             BridgeEvent::DmCreated(id) => {
                 self.edit(
                     [StoreEvent::Tabs, StoreEvent::Sidebar],

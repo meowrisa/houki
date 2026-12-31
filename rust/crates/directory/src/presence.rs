@@ -1,6 +1,7 @@
 //! A bounded presence and activity store.
 
 use crate::util::{non_empty, number};
+use aaacord_types::activity::flag;
 use aaacord_types::json::Json;
 use aaacord_types::{Id, Text};
 use serde_json::Value;
@@ -102,9 +103,31 @@ pub struct Activity {
     pub end: Option<i64>,
     pub application_id: Text,
     pub url: Text,
+    /// The Gateway session it belongs to, needed to join it.
+    pub session_id: Text,
+    pub party_id: Text,
+    /// Current and maximum size.
+    pub party_size: Option<(u32, u32)>,
+    /// The Spotify track.
+    pub sync_id: Text,
+    /// Bits of [`aaacord_types::activity::flag`].
+    pub flags: u64,
+    /// Button labels. Discord hands out their addresses separately.
+    pub buttons: Vec<Text>,
 }
 
 impl Activity {
+    /// Whether its party can be asked to let someone in.
+    pub fn joinable(&self) -> bool {
+        self.flags & flag::JOIN != 0 && !self.party_id.is_empty() && !self.application_id.is_empty()
+    }
+    /// Whether it is a song others can play along with.
+    pub fn can_listen_along(&self) -> bool {
+        self.kind == 2
+            && self.flags & flag::SYNC != 0
+            && !self.sync_id.is_empty()
+            && self.party_id.starts_with("spotify:")
+    }
     pub fn verb(&self) -> &'static str {
         match self.kind {
             1 => "Streaming",
@@ -146,6 +169,7 @@ pub fn parse_activities(presence: &Value) -> Vec<Activity> {
                 end: stamps.int("end"),
                 application_id: a.text("application_id"),
                 url: a.text("url"),
+                ..Activity::default()
             }
         })
         .collect()

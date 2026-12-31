@@ -80,6 +80,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aaacord-presence"
+version = "0.1.0"
+dependencies = [
+ "aaacord-types",
+ "libc",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aaacord-session"
 version = "0.1.0"
 dependencies = [

@@ -39,7 +39,8 @@ use aaacord_state::{
     workspace::{Group, QueuedSend},
 };
 use aaacord_types::{
-    Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember, compare_ids,
+    Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember,
+    activity::OwnActivity, compare_ids,
 };
 use chrono::Utc;
 use std::path::{Path, PathBuf};
@@ -162,6 +163,35 @@ pub enum BridgeCmd {
     ReportTyping {
         room_id: Id,
         focused: bool,
+    },
+    /// Invites the people in a room to what this account is doing.
+    InviteToActivity {
+        room_id: Id,
+        /// `None` for the song that is playing.
+        app_id: Option<Id>,
+    },
+    /// Asks someone to let this account into their game.
+    AskToJoin {
+        user_id: Id,
+        app_id: Id,
+    },
+    /// Accepts an invitation.
+    JoinActivity {
+        user_id: Id,
+        app_id: Id,
+        room_id: Id,
+        message_id: Id,
+    },
+    /// Plays what someone else hears, until told to stop.
+    ListenAlong {
+        user_id: Id,
+    },
+    StopListening,
+    /// Looks up the address behind a button on someone's activity and opens it.
+    OpenActivityButton {
+        user_id: Id,
+        app_id: Id,
+        index: usize,
     },
     RosterShow {
         guild_id: Id,
@@ -485,6 +515,12 @@ pub enum BridgeEvent {
         status: UserStatus,
         deferred: bool,
     },
+    /// What this account shares now.
+    OwnActivities(Vec<OwnActivity>),
+    /// Whose music is being followed.
+    Listening(Option<Id>),
+    /// An address the user asked for.
+    OpenUrl(String),
     DmCreated(Id),
     /// The account that is ready has a call engine. Repeats after a new `READY`.
     CallsReady {
@@ -1864,6 +1900,12 @@ async fn handle_command(
         BridgeCmd::SetEffectivePresence(status) => {
             apply_presence(controller, status, presence_retry_due, event_tx).await;
         }
+        BridgeCmd::InviteToActivity { .. }
+        | BridgeCmd::AskToJoin { .. }
+        | BridgeCmd::JoinActivity { .. }
+        | BridgeCmd::ListenAlong { .. }
+        | BridgeCmd::StopListening
+        | BridgeCmd::OpenActivityButton { .. } => {}
         BridgeCmd::ReportTyping { room_id, focused } => {
             let Some(session) = controller.session().cloned() else {
                 return;
