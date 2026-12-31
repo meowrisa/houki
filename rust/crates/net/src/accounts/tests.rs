@@ -1,8 +1,11 @@
-//! Fake accounts in a fresh temp directory only.
+//! Fake accounts in a fresh temp directory only. On Linux the keys stay in memory.
 
 use super::*;
 
-struct Temp(PathBuf);
+struct Temp(
+    PathBuf,
+    #[cfg(target_os = "linux")] std::sync::Arc<MemoryKeys>,
+);
 
 impl Temp {
     fn new() -> Self {
@@ -11,11 +14,43 @@ impl Temp {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(
+            dir,
+            #[cfg(target_os = "linux")]
+            std::sync::Arc::default(),
+        )
     }
 
+    #[cfg(windows)]
     fn store(&self) -> AccountStore {
         AccountStore::beside(self.0.join("workspace.json"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn store(&self) -> AccountStore {
+        AccountStore::with_keys(self.0.join("workspace.json.accounts"), self.1.clone())
+    }
+
+    /// Protects arbitrary content the way the store would.
+    #[cfg(windows)]
+    fn protect(&self, plain: &[u8]) -> Vec<u8> {
+        sys::protect(plain, ENTROPY).unwrap().to_vec()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn protect(&self, plain: &[u8]) -> Vec<u8> {
+        keyring::seal(plain, ENTROPY, &self.1.current().unwrap()).unwrap()
+    }
+
+    /// Whether `file` opens with this entropy.
+    #[cfg(windows)]
+    fn opens_with(&self, file: &[u8], entropy: &[u8]) -> bool {
+        sys::unprotect(file, entropy).is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn opens_with(&self, file: &[u8], entropy: &[u8]) -> bool {
+        keyring::open(file, entropy, &self.1.current().unwrap()).is_some()
     }
 
     fn files(&self) -> Vec<String> {
@@ -74,11 +109,7 @@ fn reads_the_csharp_format() {
         r#"[{"Id":"1","Name":"Mika","Handle":null,"Avatar":null,"SessionKey":"offline-fixture-1","Extra":1},"#,
         r#"null,{"Id":"demo","Name":"x","SessionKey":"k"},{"Id":"2","Name":"","SessionKey":"k"},{"Id":"3","Name":"n","SessionKey":""}]"#
     );
-    std::fs::write(
-        store.path(),
-        sys::protect(json.as_bytes(), ENTROPY).unwrap().as_slice(),
-    )
-    .unwrap();
+    std::fs::write(store.path(), temp.protect(json.as_bytes())).unwrap();
     let rows = store.load().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(
@@ -99,7 +130,8 @@ fn reads_the_csharp_format() {
         .unwrap()
     );
     // Another entropy cannot read it.
-    assert!(sys::unprotect(&std::fs::read(store.path()).unwrap(), b"other").is_none());
+    let file = std::fs::read(store.path()).unwrap();
+    assert!(temp.opens_with(&file, ENTROPY) && !temp.opens_with(&file, b"other"));
 }
 
 #[test]
@@ -127,7 +159,15 @@ fn concurrent_saves_keep_every_account() {
     let threads: Vec<_> = (1..=8)
         .map(|i| {
             let store = temp.store();
-            std::thread::spawn(move || store.save(&[account(&i.to_string(), "n", "k")], &[]))
+            // A slow disk can keep a writer waiting past the lock's limit.
+            std::thread::spawn(move || {
+                loop {
+                    match store.save(&[account(&i.to_string(), "n", "k")], &[]) {
+                        Err(AccountError::Busy) => {}
+                        done => return done,
+                    }
+                }
+            })
         })
         .collect();
     for thread in threads {
@@ -140,12 +180,12 @@ fn concurrent_saves_keep_every_account() {
 fn unreadable_file_is_never_overwritten() {
     let temp = Temp::new();
     let store = temp.store();
-    for content in [
-        b"not protected".to_vec(),
-        sys::protect(b"{\"Id\":1}", ENTROPY).unwrap().to_vec(),
-    ] {
+    for content in [b"not protected".to_vec(), temp.protect(b"{\"Id\":1}")] {
         std::fs::write(store.path(), &content).unwrap();
         assert_eq!(store.load(), Err(AccountError::Read));
+        assert_eq!(store.save(&[], &["1"]), Err(AccountError::Read));
+        // Linux lets a new sign-in replace it and keeps a copy; see `linux`.
+        #[cfg(windows)]
         assert_eq!(
             store.save(&[account("1", "Mika", "k")], &[]),
             Err(AccountError::Read)
@@ -158,9 +198,10 @@ fn unreadable_file_is_never_overwritten() {
 fn lock_is_shared_and_held() {
     let temp = Temp::new();
     let store = temp.store();
-    let name = sys::lock_name(store.path()).unwrap();
-    assert!(name.starts_with("Local\\RelayFile-") && name.len() == "Local\\RelayFile-".len() + 32);
+    #[cfg(windows)]
     let held = sys::lock_file(store.path()).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = keyring::lock_file(store.path()).unwrap();
     let other = temp.store();
     let blocked = std::thread::spawn(move || other.save(&[account("1", "n", "k")], &[]))
         .join()
@@ -170,9 +211,21 @@ fn lock_is_shared_and_held() {
     store.save(&[account("1", "n", "k")], &[]).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn lock_is_named_for_the_path() {
+    let name = sys::lock_name(Temp::new().store().path()).unwrap();
+    assert!(name.starts_with("Local\\RelayFile-") && name.len() == "Local\\RelayFile-".len() + 32);
+}
+
 /// Expected value computed with the C# expression for this exact path.
+#[cfg(windows)]
 #[test]
 fn lock_name_matches_dotnet() {
     let name = sys::lock_name(Path::new(r"C:\aaacord-fixture\workspace.json.accounts")).unwrap();
     assert_eq!(name, "Local\\RelayFile-6596D7FD531D925AC1E52E577C11B1BB");
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux_tests.rs"]
+mod linux;

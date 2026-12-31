@@ -2393,6 +2393,9 @@ fn live_interactive_seeds_demo_without_timers_and_supports_mfa_and_qr_signin(
     ));
     std::fs::create_dir_all(&temp).expect("temp dir");
     let accounts_path = temp.join("workspace.json.accounts");
+    // Never the real keyring.
+    #[cfg(target_os = "linux")]
+    aaacord_net::accounts::set_key_source(Arc::new(aaacord_net::accounts::MemoryKeys::default()));
 
     let http = Arc::new(FakeHttp::new(|req| {
         if req.url.contains("/auth/login") {
@@ -2462,10 +2465,14 @@ fn live_interactive_seeds_demo_without_timers_and_supports_mfa_and_qr_signin(
             !s.workspace().is_demo() && s.workspace().group(TEST_GUILD_ID).is_some()
         })
     });
-    #[cfg(not(windows))]
-    assert!(!accounts_path.exists(), "no plaintext account fallback");
-    #[cfg(windows)]
+    // Linux saves off the actor.
+    wait_until(&store, cx, |_| accounts_path.exists());
     {
+        let raw = std::fs::read(&accounts_path).expect("accounts file");
+        assert!(
+            !raw.windows(14).any(|w| w == b"fake-token-mfa"),
+            "no plaintext account fallback"
+        );
         let saved = aaacord_net::accounts::AccountStore::new(&accounts_path)
             .load()
             .expect("load saved accounts");

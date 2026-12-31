@@ -126,6 +126,8 @@ pub enum StoreEvent {
     },
     /// Account slots, controller state, or active user changed.
     Accounts,
+    /// Linux: the saved accounts arrived after startup, or could not be read.
+    AccountsLoaded,
     /// Incoming typing indicator line changed for a room.
     Typing(Id),
     /// Live notice or rejection status changed.
@@ -1999,6 +2001,15 @@ impl Store {
                 self.live.accounts = slots;
                 self.live.accounts_notice = notice;
                 cx.emit(StoreEvent::Accounts);
+            }
+            BridgeEvent::AccountsLoaded { slots, error } => {
+                self.live.accounts = slots;
+                self.live.accounts_notice = error.clone();
+                if let Some(error) = error {
+                    self.live.last_notice = Some((error, true));
+                    cx.emit(StoreEvent::LiveStatus);
+                }
+                cx.emit(StoreEvent::AccountsLoaded);
             }
             BridgeEvent::SearchResults { guild_id: _, hits } => {
                 self.live.search_hits = hits;

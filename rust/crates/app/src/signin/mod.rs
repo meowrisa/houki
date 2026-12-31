@@ -34,11 +34,7 @@ use crate::theme::Colors;
 use gpui::Hsla;
 
 /// Shared compact safety notice.
-#[cfg(windows)]
 pub const SAFETY_WARNING: &str = "Unofficial client. Discord may restrict your account.";
-#[cfg(not(windows))]
-pub const SAFETY_WARNING: &str =
-    "Unofficial client. Discord may restrict your account. Sign-in lasts until you quit.";
 
 /// Semantic foreground tone for status and error lines across sign-in and server dialogs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

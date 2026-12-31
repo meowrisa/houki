@@ -1447,6 +1447,36 @@ async fn explicit_only_qr_start_and_cancel() {
 }
 
 #[test]
+fn accounts_read_late_do_not_undo_what_happened_meanwhile() {
+    let row = |id: &str, key: &str| aaacord_net::accounts::StoredAccount {
+        id: id.into(),
+        name: format!("name-{id}"),
+        handle: String::new(),
+        avatar: String::new(),
+        session_key: Secret::new(key),
+    };
+    let mut mgr = AccountsManager::new("unused.accounts").expect("explicit path");
+    // Signed in again as 2, newly as 3 and signed out of 4 while the file was being read.
+    for id in ["3", "2"] {
+        mgr.upsert(AccountSlot::new(
+            id,
+            "new",
+            "",
+            "",
+            Some(Secret::new("fresh")),
+        ));
+    }
+    mgr.clear_key("4", "Signed out");
+    mgr.merge_loaded(vec![row("1", "a"), row("2", "stale"), row("4", "d")]);
+    let slots: Vec<(&str, &str)> = mgr
+        .slots
+        .iter()
+        .map(|s| (&*s.id, s.session_key.as_ref().map_or("", |k| k.expose())))
+        .collect();
+    assert_eq!(slots, [("1", "a"), ("2", "fresh"), ("3", "fresh")]);
+}
+
+#[test]
 fn accounts_manager_requires_explicit_path_and_tracks_drafts() {
     assert!(AccountsManager::new("").is_err());
     let mut mgr =
