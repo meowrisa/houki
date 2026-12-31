@@ -84,6 +84,8 @@ struct ExeRule {
 pub struct GameList {
     games: Vec<Game>,
     by_name: HashMap<Box<str>, Vec<ExeRule>>,
+    /// Steam app ids, for games Steam started.
+    by_steam: HashMap<u32, u32>,
 }
 
 /// Bare file names (no directory prefix and no `arguments`) that are too generic to identify a
@@ -211,6 +213,17 @@ struct RawGame {
     name: String,
     #[serde(default)]
     executables: Vec<RawExecutable>,
+    #[serde(default)]
+    third_party_skus: Vec<RawSku>,
+}
+
+#[derive(Deserialize)]
+struct RawSku {
+    #[serde(default)]
+    distributor: String,
+    /// Not always text.
+    #[serde(default)]
+    id: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -231,13 +244,22 @@ impl GameList {
         let raw: Vec<RawGame> = serde_json::from_slice(json).ok()?;
         let mut games = Vec::new();
         let mut by_name: HashMap<Box<str>, Vec<ExeRule>> = HashMap::new();
+        let mut by_steam = HashMap::new();
 
         for entry in raw {
-            if entry.id.is_empty() || entry.name.is_empty() || entry.executables.is_empty() {
+            if entry.id.is_empty() || entry.name.is_empty() {
                 continue;
             }
             let game_idx = u32::try_from(games.len()).ok()?;
             let mut added = false;
+            for sku in &entry.third_party_skus {
+                if sku.distributor == "steam"
+                    && let Some(id) = sku.id.as_str().and_then(|id| id.parse::<u32>().ok())
+                {
+                    by_steam.entry(id).or_insert(game_idx);
+                    added = true;
+                }
+            }
 
             for exe in entry.executables {
                 if exe.is_launcher {
@@ -303,7 +325,12 @@ impl GameList {
             rules.shrink_to_fit();
         }
 
-        Some(GameList { games, by_name })
+        by_steam.shrink_to_fit();
+        Some(GameList {
+            games,
+            by_name,
+            by_steam,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -319,10 +346,12 @@ impl GameList {
         self.find_ranked(process).map(|(game, _)| game)
     }
 
-    /// Returns the matched game together with a priority (`1` for direct/argv0, `0` for wine arg).
+    /// Returns the matched game together with a priority: `2` for a game Steam names, `1` for
+    /// a program's own path or `argv[0]`, `0` for a Wine argument.
     fn find_ranked(&self, process: &Process) -> Option<(&Game, u8)> {
-        if self.by_name.is_empty() {
-            return None;
+        if let Some(id) = steam_launch(process) {
+            let game = *self.by_steam.get(&id)?;
+            return Some((&self.games[game as usize], 2));
         }
         let (candidate, os, priority) = extract_candidate(process)?;
         let norm = normalize_path(candidate);
@@ -563,8 +592,6 @@ fn strip_drive_prefix(norm: &str) -> &str {
     let bytes = norm.as_bytes();
     if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
         &norm[3..]
-    } else if norm.starts_with("//?/") {
-        strip_drive_prefix(&norm[4..])
     } else {
         norm
     }
@@ -580,7 +607,10 @@ fn has_windows_drive(path: &str) -> bool {
 }
 
 fn ends_with_exe(path: &str) -> bool {
-    path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".exe")
+    path.len() > 4
+        && path
+            .get(path.len() - 4..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".exe"))
 }
 
 fn raw_basename(path: &str) -> &str {
@@ -603,6 +633,24 @@ fn is_wine_loader(path: &str) -> bool {
 fn is_wrapper_binary(path: &str) -> bool {
     let base = raw_basename(path).to_ascii_lowercase();
     WRAPPER_BINARIES.binary_search(&base.as_str()).is_ok()
+}
+
+/// The Steam app id if this is the process Steam keeps for as long as a game runs, native or
+/// through Proton.
+fn steam_launch(process: &Process) -> Option<u32> {
+    let named = |path: &str| raw_basename(path) == "reaper";
+    if !named(&process.path) && !process.args.first().is_some_and(|arg| named(arg)) {
+        return None;
+    }
+    let options = process.args.iter().take_while(|arg| *arg != "--");
+    let mut launched = false;
+    for arg in options {
+        launched |= arg == "SteamLaunch";
+        if launched && let Some(id) = arg.strip_prefix("AppId=") {
+            return id.parse().ok();
+        }
+    }
+    None
 }
 
 /// Extracts `(executable_path, os, priority)` from a process.
@@ -1049,6 +1097,69 @@ mod tests {
             list.find(&proc(8, "/usr/bin/wineserver", &[], None))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn steam_names_native_and_proton_games() {
+        let list = GameList::parse(
+            br#"[{"id":"900","name":"Factory","executables":[],
+                 "third_party_skus":[{"distributor":"steam","id":"427520"},{"distributor":"x","id":7}]}]"#,
+        )
+        .unwrap();
+        let steam = "/home/me/.local/share/Steam/ubuntu12_32/reaper";
+        let launch = |id| {
+            let id = format!("AppId={id}");
+            proc(
+                5,
+                steam,
+                &[steam, "SteamLaunch", &id, "--", "/games/factorio"],
+                Some(1),
+            )
+        };
+        assert_eq!(&*list.find(&launch("427520")).unwrap().app_id, "900");
+        assert!(list.find(&launch("1")).is_none());
+        let after = [steam, "SteamLaunch", "--", "AppId=427520"];
+        assert!(list.find(&proc(5, steam, &after, None)).is_none());
+        let other = ["/bin/cat", "SteamLaunch", "AppId=427520"];
+        assert!(list.find(&proc(5, "/bin/cat", &other, None)).is_none());
+    }
+
+    #[test]
+    fn names_in_other_scripts_are_harmless() {
+        let list = GameList::parse(FIXTURE).unwrap();
+        for path in ["/usr/bin/日本", "/usr/bin/{1F980}ab", "é"] {
+            assert!(list.find(&proc(1, path, &[path], None)).is_none());
+        }
+    }
+
+    /// Prints how long one look at this computer takes, and what it finds. Needs a copy of
+    /// Discord's list.
+    #[test]
+    #[ignore]
+    fn real_list() {
+        let path = std::env::var("HOUKI_GAME_LIST").unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let started = Instant::now();
+        let list = GameList::parse(&bytes).unwrap();
+        println!(
+            "{} games, {} Steam ids in {:?}",
+            list.len(),
+            list.by_steam.len(),
+            started.elapsed()
+        );
+        for _ in 0..3 {
+            let started = Instant::now();
+            let all = SystemProcesses.processes();
+            let found: Vec<_> = all
+                .iter()
+                .filter_map(|p| Some((&p.path, list.find(p)?)))
+                .collect();
+            println!(
+                "{} programs in {:?}: {found:?}",
+                all.len(),
+                started.elapsed()
+            );
+        }
     }
 
     #[test]

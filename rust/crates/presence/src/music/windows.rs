@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, w};
 
 const DEBOUNCE: Duration = Duration::from_millis(120);
 const PLAY_WAIT: Duration = Duration::from_secs(5);
+const WINDOWS_TO_UNIX_EPOCH_MS: i64 = 11_644_473_600_000;
 
 struct ComGuard;
 
@@ -191,6 +192,8 @@ fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Op
         .and_then(|p| p.PlaybackStatus().ok())
         .is_some_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
 
+    // The position is the one at the last update, which Spotify does not repeat often.
+    let now = unix_now_ms();
     let (duration_ms, position_ms) = session
         .GetTimelineProperties()
         .ok()
@@ -198,9 +201,19 @@ fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Op
             let start = tl.StartTime().map(|d| d.Duration).unwrap_or(0);
             let end = tl.EndTime().map(|d| d.Duration).unwrap_or(0);
             let pos = tl.Position().map(|d| d.Duration).unwrap_or(0);
+            let duration = ((end - start) / 10_000).max(0);
+            let since = tl.LastUpdatedTime().map_or(0, |at| {
+                now - (at.UniversalTime / 10_000 - WINDOWS_TO_UNIX_EPOCH_MS)
+            });
+            // Never set reads as the year 1601.
+            let since = if playing && (0..=duration).contains(&since) {
+                since
+            } else {
+                0
+            };
             (
-                ((end - start) / 10_000).max(0),
-                ((pos - start) / 10_000).max(0),
+                duration,
+                (((pos - start) / 10_000).max(0) + since).min(duration),
             )
         })
         .unwrap_or((0, 0));
@@ -213,7 +226,7 @@ fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Op
         art: "".into(),
         duration_ms,
         position_ms,
-        at_ms: unix_now_ms(),
+        at_ms: now,
         playing,
     })
 }

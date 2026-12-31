@@ -150,7 +150,8 @@ pub(crate) fn parse_track_id(raw: &str) -> &str {
 pub(crate) fn parse_art_id(raw: &str) -> &str {
     let candidate = raw
         .strip_prefix("https://i.scdn.co/image/")
-        .or_else(|| raw.strip_prefix("http://i.scdn.co/image/"));
+        .or_else(|| raw.strip_prefix("http://i.scdn.co/image/"))
+        .or_else(|| raw.strip_prefix("https://open.spotify.com/image/"));
     match candidate {
         Some(id) if is_valid_image_id(id) => id,
         _ => "",
@@ -198,7 +199,7 @@ pub(crate) fn track_from_mpris(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(", ");
+        .join("; ");
     Some(Track {
         id: id.into(),
         title: meta.title.as_str().into(),

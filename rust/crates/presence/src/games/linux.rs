@@ -9,8 +9,14 @@ use std::sync::OnceLock;
 
 const PF_KTHREAD: u64 = 0x0020_0000;
 
+/// How long a program may still turn into another one, or rename itself as Wine does.
+const SETTLE_MS: i64 = 60_000;
+
 struct CachedProc {
     start_ms: i64,
+    /// The program, which `exec` replaces without a new process.
+    exe: String,
+    settled: bool,
     process: Option<Process>,
 }
 
@@ -69,6 +75,7 @@ fn read_cmdline(path: &str) -> Vec<String> {
 pub(super) fn scan_processes() -> Vec<Process> {
     let my_uid = current_uid();
     let (btime, clk_tck) = boot_time_and_ticks();
+    let now_ms = super::unix_now_ms();
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -108,9 +115,15 @@ pub(super) fn scan_processes() -> Vec<Process> {
                 .saturating_add(((start_ticks as i128 * 1000) / clk_tck as i128) as i64);
 
             seen.insert(pid);
+            let exe_path = fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
 
             if let Some(cached) = cache.get(&pid)
+                && cached.settled
                 && cached.start_ms == start_ms
+                && cached.exe == exe_path
             {
                 if let Some(proc) = &cached.process {
                     out.push(proc.clone());
@@ -118,10 +131,6 @@ pub(super) fn scan_processes() -> Vec<Process> {
                 continue;
             }
 
-            let exe_path = fs::read_link(format!("/proc/{pid}/exe"))
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
             let args = read_cmdline(&format!("/proc/{pid}/cmdline"));
 
             let process = if exe_path.is_empty() && args.is_empty() {
@@ -129,7 +138,7 @@ pub(super) fn scan_processes() -> Vec<Process> {
             } else {
                 Some(Process {
                     pid,
-                    path: exe_path,
+                    path: exe_path.clone(),
                     args,
                     start_ms: Some(start_ms),
                 })
@@ -138,7 +147,16 @@ pub(super) fn scan_processes() -> Vec<Process> {
             if let Some(proc) = &process {
                 out.push(proc.clone());
             }
-            cache.insert(pid, CachedProc { start_ms, process });
+            let settled = now_ms.saturating_sub(start_ms) > SETTLE_MS;
+            cache.insert(
+                pid,
+                CachedProc {
+                    start_ms,
+                    exe: exe_path,
+                    settled,
+                    process,
+                },
+            );
         }
 
         cache.retain(|pid, _| seen.contains(pid));

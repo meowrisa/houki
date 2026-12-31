@@ -453,12 +453,11 @@ async fn run_watch(
 
             () = &mut debounce, if debounce_armed => {
                 debounce_armed = false;
-                if let Some((bus_name, _)) = &active {
-                    if let Some((track, _)) = fetch_player_state(&conn, bus_name).await {
-                        if let Some(emit) = filter.update(track) {
-                            changed(emit);
-                        }
-                    }
+                if let Some((bus_name, _)) = &active
+                    && let Some((track, _)) = fetch_player_state(&conn, bus_name).await
+                    && let Some(emit) = filter.update(track)
+                {
+                    changed(emit);
                 }
             }
         }
