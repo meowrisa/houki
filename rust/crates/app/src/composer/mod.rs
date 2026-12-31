@@ -1533,7 +1533,7 @@ impl Composer {
             .child(
                 Textarea::new(&self.input)
                     .appearance(false)
-                    .when(theme.has_wallpaper(), |input| input.bg(theme.colors.base))
+                    .when(theme.translucent(), |input| input.bg(theme.colors.base))
                     .disabled(self.seen.disabled)
                     .aria_label("Message")
                     .w_full()

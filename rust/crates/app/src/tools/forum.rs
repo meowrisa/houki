@@ -851,7 +851,7 @@ impl Render for ForumView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(c.panel)
+            .bg(theme.dock_panel())
             .font_family(theme.fonts.ui.clone())
             .text_size(theme.metrics.ui_text)
             .text_color(c.ink)

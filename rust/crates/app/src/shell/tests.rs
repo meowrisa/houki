@@ -777,6 +777,44 @@ fn server_groups_are_made_and_renamed_through_the_prompt(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn transparent_backgrounds_clear_the_main_window_and_restore_it(cx: &mut TestAppContext) {
+    init(cx);
+    let store = cx.new(|_| Store::demo(Settings::default(), None));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new(store.clone(), window, cx));
+        Shell::root(shell, window, cx)
+    });
+    for enabled in [false, true, false] {
+        store.update(cx, |store, cx| {
+            store.configure(cx, |s| s.transparent_backgrounds = enabled);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let size = window.viewport_size().scale(window.scale_factor());
+            let large_fills: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    // GPUI paints borders as full-size quads clipped to narrow strips.
+                    let visible = q.bounds.intersect(&q.content_mask.bounds).size;
+                    visible.width > size.width * 0.5 && visible.height > size.height * 0.5
+                })
+                .filter_map(|q| q.background.as_solid())
+                .filter(|color| color.a > 0.)
+                .collect();
+            assert!(!large_fills.is_empty());
+            let expected = if enabled { 0.82 } else { 1. };
+            assert!(
+                large_fills.iter().all(|c| (c.a - expected).abs() < 0.001),
+                "{large_fills:?}"
+            );
+            assert_eq!(theme(cx).colors.ink.a, 1.);
+        });
+    }
+}
+
+#[gpui::test]
 fn preferences_change_nothing_until_applied(cx: &mut TestAppContext) {
     init(cx);
     let store = cx.new(|_| Store::demo(Settings::default(), None));

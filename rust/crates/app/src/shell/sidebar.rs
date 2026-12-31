@@ -281,7 +281,7 @@ impl Sidebar {
         let participant = matches!(row.kind, RowKind::Participant { .. });
         let favorite = matches!(row.kind, RowKind::Section { favorite: true, .. });
         // A favorite server header is accented: name and a faint wash of the accent.
-        let tint = if theme.has_wallpaper() {
+        let tint = if theme.translucent() {
             theme.vivid_accent().opacity(0.1)
         } else {
             theme.accent_tint(c.bar)

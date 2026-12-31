@@ -198,6 +198,7 @@ pub fn flash_taskbar(window: &Window, count: u32) {
 pub struct Frame {
     title: SharedString,
     icon: Option<Arc<RenderImage>>,
+    transparent: bool,
     compact: bool,
     focus: FocusHandle,
     active: Option<bool>,
@@ -213,11 +214,17 @@ impl Frame {
         Self {
             title: title.into(),
             icon: None,
+            transparent: false,
             compact: false,
             focus: focus.clone(),
             active: None,
             content: content.into_any_element(),
         }
+    }
+
+    pub(crate) fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
     }
 
     pub fn icon(mut self, icon: Option<Arc<RenderImage>>) -> Self {
@@ -423,7 +430,7 @@ impl RenderOnce for Frame {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.panel)
+            .when(!self.transparent, |frame| frame.bg(c.panel))
             .font_family(font)
             .text_size(ui_text)
             .line_height(line)

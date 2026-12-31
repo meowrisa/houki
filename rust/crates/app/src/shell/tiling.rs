@@ -1519,7 +1519,7 @@ impl Render for ToolsDock {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(c.panel)
+            .bg(theme(cx).dock_panel())
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(list)

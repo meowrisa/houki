@@ -157,6 +157,9 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
     let bounds = Bounds::centered(None, initial_size(&looks, &settings, display), cx);
     let maximized = settings.remember_size && settings.maximized;
     let mut options = frame::window_options("Houki", bounds, frame::minimum_size());
+    if settings.transparent_backgrounds {
+        options.window_background = gpui::WindowBackgroundAppearance::Transparent;
+    }
     if maximized {
         options.window_bounds = Some(WindowBounds::Maximized(bounds));
     }
@@ -244,7 +247,7 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
             }
         })
         .detach();
-        cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+        cx.new(|cx| Shell::root(shell, window, cx))
     })
     .detach();
 }

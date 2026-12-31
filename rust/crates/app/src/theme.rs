@@ -251,6 +251,7 @@ pub struct Theme {
     pub metrics: Metrics,
     /// Color author names, as the Messages setting asks.
     pub name_colors: bool,
+    pub(crate) transparent_backgrounds: bool,
     // No image in this global: other windows and cached rows can only hold colors.
     background: Option<Arc<Scheme>>,
 }
@@ -258,6 +259,8 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
+    const DESKTOP_OPACITY: f32 = 0.18;
+
     pub fn new(palette: Palette, light: bool) -> Self {
         Self {
             palette,
@@ -266,6 +269,7 @@ impl Theme {
             fonts: Fonts::default(),
             metrics: Metrics::default(),
             name_colors: true,
+            transparent_backgrounds: false,
             background: None,
         }
     }
@@ -355,17 +359,46 @@ impl Theme {
         self.background.as_ref().is_some_and(|b| b.opacity > 0.)
     }
 
+    pub(crate) fn translucent(&self) -> bool {
+        self.transparent_backgrounds || self.has_wallpaper()
+    }
+
+    // Reserve 18% of the final pixel for the desktop. The wallpaper sits
+    // behind the pane, so its alpha is relative to what the pane leaves clear.
+    fn pane_opacity(&self) -> f32 {
+        let opacity = if self.transparent_backgrounds {
+            1. - Self::DESKTOP_OPACITY
+        } else {
+            1.
+        };
+        opacity * (1. - self.background.as_ref().map_or(0., |bg| bg.opacity))
+    }
+
+    pub(crate) fn wallpaper_alpha(&self) -> f32 {
+        if self.transparent_backgrounds {
+            1. - Self::DESKTOP_OPACITY / (1. - self.pane_opacity())
+        } else {
+            1.
+        }
+    }
+
     /// Main-window leaf brushes only. Containers around these panes must be
     /// clear so no pixel is dimmed twice. Menus and fields use colors directly.
     pub(crate) fn surface(&self, brush: Hsla) -> Hsla {
-        match &self.background {
-            Some(bg) => brush.opacity(1. - bg.opacity),
-            None => brush,
+        brush.opacity(self.pane_opacity())
+    }
+
+    /// Forums and the tools dock traditionally cover the wallpaper.
+    pub(crate) fn dock_panel(&self) -> Hsla {
+        if self.transparent_backgrounds {
+            self.surface(self.colors.panel)
+        } else {
+            self.colors.panel
         }
     }
 
     pub(crate) fn backing(&self, brush: Hsla) -> Hsla {
-        if self.has_wallpaper() {
+        if self.translucent() {
             Hsla::transparent_black()
         } else {
             brush
@@ -475,6 +508,7 @@ pub(crate) fn apply_picture(cx: &mut App, settings: &Settings, sample: Option<Sa
         fonts,
         metrics: Metrics::from_settings(settings, spacing),
         name_colors: settings.name_colors,
+        transparent_backgrounds: settings.transparent_backgrounds,
         background: None,
     };
     if settings.background.enabled

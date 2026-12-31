@@ -205,6 +205,16 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// The frame paints the main window. An opaque component root underneath
+    /// would hide the desktop when transparency is enabled at runtime.
+    pub fn root(
+        shell: Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<gpui_component::Root>,
+    ) -> gpui_component::Root {
+        gpui_component::Root::new(shell, window, cx).bg(gpui::transparent_black())
+    }
+
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (palette, light) = {
             let settings = store.read(cx).settings();
@@ -860,6 +870,13 @@ impl Shell {
         match event {
             StoreEvent::Settings => {
                 let settings = store.read(cx).settings().clone();
+                if theme(cx).transparent_backgrounds != settings.transparent_backgrounds {
+                    window.set_background_appearance(if settings.transparent_backgrounds {
+                        gpui::WindowBackgroundAppearance::Transparent
+                    } else {
+                        gpui::WindowBackgroundAppearance::Opaque
+                    });
+                }
                 theme::apply(cx, &settings);
                 crate::media::allow_icons(!store.read(cx).is_offline(), !settings.low_data, cx);
                 self.sync_wallpaper(window, cx);
@@ -1427,7 +1444,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .px(px(16.))
-            .when(theme(cx).has_wallpaper(), |this| {
+            .when(theme(cx).translucent(), |this| {
                 this.bg(theme(cx).surface(c.base))
             })
             .text_color(c.faint)
@@ -1815,6 +1832,7 @@ impl Render for Shell {
                             .top_0()
                             .left_0()
                             .size_full()
+                            .opacity(theme(cx).wallpaper_alpha())
                             .object_fit(gpui::ObjectFit::Cover),
                     )
                 })
@@ -1859,6 +1877,7 @@ impl Render for Shell {
 
         let scale = window.scale_factor();
         let mut frame = Frame::new(chrome.title, &self.focus, content)
+            .transparent(theme(cx).transparent_backgrounds)
             .icon(art::icon(cx, (16. * scale).round() as u32));
         if let Some(active) = self.active {
             frame = frame.active(active);
