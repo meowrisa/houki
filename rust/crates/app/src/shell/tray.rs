@@ -13,6 +13,8 @@ pub enum TrayCommand {
     ShowWindow,
     StopVoiceAndSharing,
     Exit,
+    /// Something started or stopped drawing the icon. Only sent where that can change.
+    Availability(bool),
 }
 
 /// Platform tray implementation; dropping it must hide and remove the icon.
@@ -20,6 +22,10 @@ pub trait TrayBackend {
     fn show_balloon(&mut self, title: &str, text: &str) -> bool;
     fn set_theme(&mut self, bg: u32, fg: u32, line: u32, hover: u32);
     fn poll_command(&mut self) -> Option<TrayCommand>;
+    /// Whether the icon can be seen, so that a window hidden behind it can be had back.
+    fn is_available(&self) -> bool {
+        true
+    }
 }
 
 /// Coordinates tray icon lifetime and window hide/close policy.
@@ -45,7 +51,7 @@ impl TrayController {
     }
 
     pub fn is_unavailable(&self) -> bool {
-        self.unavailable
+        self.unavailable || (self.has_backend() && !self.is_active())
     }
 
     pub fn previous_maximized(&self) -> bool {
@@ -92,6 +98,13 @@ impl TrayController {
     }
 
     pub fn is_active(&self) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.is_available())
+    }
+
+    /// Whether an icon was asked for, seen or not.
+    pub fn has_backend(&self) -> bool {
         self.backend.is_some()
     }
 
@@ -558,6 +571,33 @@ mod tests {
         assert_eq!(controller.configure(&settings, || None), None);
         assert!(!controller.is_active());
         assert!(dropped.get());
+    }
+
+    #[test]
+    fn an_icon_nobody_draws_hides_nothing() {
+        struct Unseen;
+        impl TrayBackend for Unseen {
+            fn show_balloon(&mut self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn set_theme(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+            fn poll_command(&mut self) -> Option<TrayCommand> {
+                None
+            }
+            fn is_available(&self) -> bool {
+                false
+            }
+        }
+        let mut controller = TrayController::new(true);
+        let settings = Settings {
+            minimize_to_tray: true,
+            close_to_tray: true,
+            ..Default::default()
+        };
+        controller.configure(&settings, || Some(Box::new(Unseen)));
+        assert!(controller.has_backend() && controller.is_unavailable());
+        assert!(!controller.should_hide_on_minimize(&settings));
+        assert!(!controller.should_hide_on_close(&settings, false));
     }
 
     #[test]

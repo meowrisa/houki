@@ -13,6 +13,22 @@ pub trait IdleProbe: Send + Sync {
     fn idle_duration(&self) -> Option<Duration>;
 }
 
+/// The probe for the platform this was built for.
+pub fn system_probe() -> Arc<dyn IdleProbe> {
+    #[cfg(target_os = "linux")]
+    return Arc::new(crate::platform::linux::idle::SystemIdle::default());
+    #[cfg(not(target_os = "linux"))]
+    Arc::new(Win32IdleProbe)
+}
+
+/// Whether this desktop was found unable to say when the user is idle.
+pub fn unsupported() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::idle::unsupported();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Real Win32 idle probe backed by `GetLastInputInfo` and `GetTickCount`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Win32IdleProbe;

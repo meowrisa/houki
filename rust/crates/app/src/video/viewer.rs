@@ -557,7 +557,7 @@ impl Render for StreamViewer {
                                     this.tooltip(crate::ui::tooltip(names))
                                 })
                         }))
-                        .children((!self.docked).then(|| {
+                        .children((!self.docked && !frame::is_wayland(cx)).then(|| {
                             Button::glyph(
                                 "viewer-pin",
                                 if pinned { "\u{e77a}" } else { "\u{e718}" },

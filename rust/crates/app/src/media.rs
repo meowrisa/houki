@@ -609,9 +609,13 @@ fn local_parts(path: &Path) -> Option<(PathBuf, std::collections::VecDeque<std::
     Some((format!("{}:\\", char::from(letter)).into(), names))
 }
 
+/// Only an ordinary file: opening a pipe or a device could block for good.
 #[cfg(not(windows))]
 fn local_file(path: &Path) -> Option<PathBuf> {
-    Some(path.to_owned())
+    std::fs::metadata(path)
+        .ok()?
+        .is_file()
+        .then(|| path.to_owned())
 }
 
 /// Read on the background executor only. A 4K BMP is about 24 MiB. Keep
