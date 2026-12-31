@@ -454,10 +454,6 @@ impl Shell {
 
     /// Asks to watch `owner`, or says why not.
     fn send_watch(&mut self, owner: &Id, cx: &mut Context<Self>) -> bool {
-        if cfg!(target_os = "linux") && self.interactive {
-            self.tell("Go Live is unavailable on Linux.", cx);
-            return false;
-        }
         let center = self.voice.center.read(cx);
         let snapshot = center.snapshot();
         let refused = match &snapshot.call {
@@ -724,10 +720,6 @@ impl Shell {
     }
 
     pub(super) fn go_live(&mut self, cx: &mut Context<Self>) {
-        if cfg!(target_os = "linux") && self.interactive {
-            self.tell("Go Live is unavailable on Linux.", cx);
-            return;
-        }
         if self.voice.golive.is_open() {
             if let Pane::Window { window, .. } = &self.voice.golive {
                 let window = *window;

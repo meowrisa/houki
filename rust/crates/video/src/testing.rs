@@ -103,6 +103,7 @@ pub(crate) fn assert_bars(picture: &Picture, tolerance: u8) {
 }
 
 /// Private memory of the test process.
+#[cfg(windows)]
 pub(crate) fn private_bytes() -> usize {
     use windows::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -210,6 +211,12 @@ impl Clip {
         std::fs::read(&path).unwrap()
     }
 
+    #[cfg(target_os = "linux")]
+    fn write(&self, _: &std::path::Path) {
+        todo!("encode with GStreamer")
+    }
+
+    #[cfg(windows)]
     fn write(&self, path: &std::path::Path) {
         use crate::codec::mf;
         use windows::Win32::Media::MediaFoundation::*;

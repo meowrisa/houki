@@ -2,9 +2,12 @@
 //! or a complete buffer, on its own thread. It never opens an audio device: sound goes to
 //! a [`SoundOutput`] the caller supplies, which is then the clock.
 
+#[cfg(windows)]
 mod bytes;
+#[cfg_attr(target_os = "linux", path = "reader_linux.rs")]
 mod reader;
 #[cfg(test)]
+#[cfg(windows)]
 mod tests;
 mod worker;
 

@@ -570,6 +570,6 @@ fn the_fake_hums_in_blocks() {
 #[test]
 fn building_the_real_capture_does_nothing() {
     // Its methods look at the desktop and are deliberately not called.
-    drop(WindowsCapture::new());
-    drop(WindowsCapture::default());
+    drop(crate::SystemCapture::new());
+    drop(crate::SystemCapture::default());
 }

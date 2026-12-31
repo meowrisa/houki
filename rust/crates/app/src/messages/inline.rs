@@ -56,16 +56,9 @@ impl MediaServices {
         devices: Arc<dyn AudioDevices>,
         output: impl Into<String>,
     ) -> Self {
-        #[cfg(windows)]
-        let engine = Some(crate::video::playback_engine(devices, output));
-        #[cfg(not(windows))]
-        let engine = {
-            let _ = (devices, output);
-            None
-        };
         Self {
             loader: Some(Rc::new(RemoteMedia::new(guard))),
-            engine,
+            engine: Some(crate::video::playback_engine(devices, output)),
         }
     }
 

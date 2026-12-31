@@ -11,6 +11,9 @@ fake = []
 [dependencies]
 aaacord-types.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows = { version = "0.62", features = [

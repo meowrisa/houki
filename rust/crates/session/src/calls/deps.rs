@@ -163,14 +163,8 @@ impl CallDeps {
             devices,
             dave: Box::new(Dave::load_beside_executable),
             keys: Box::new(GlobalKeys),
-            #[cfg(not(windows))]
-            capture: Arc::new(aaacord_video::Unavailable),
-            #[cfg(not(windows))]
-            codecs: Arc::new(aaacord_video::Unavailable),
-            #[cfg(windows)]
-            capture: Arc::new(aaacord_video::WindowsCapture::new()),
-            #[cfg(windows)]
-            codecs: Arc::new(aaacord_video::MediaFoundationCodecs::default()),
+            capture: Arc::new(aaacord_video::SystemCapture::new()),
+            codecs: Arc::new(aaacord_video::SystemCodecs::default()),
             signal,
         }
     }
