@@ -959,8 +959,8 @@ impl Shell {
         match event {
             StoreEvent::Settings => {
                 let settings = store.read(cx).settings().clone();
-                if theme(cx).transparent_backgrounds != settings.transparent_backgrounds {
-                    window.set_background_appearance(if settings.transparent_backgrounds {
+                if theme(cx).transparent_backgrounds != settings.transparent_backgrounds.0 {
+                    window.set_background_appearance(if settings.transparent_backgrounds.0 {
                         gpui::WindowBackgroundAppearance::Transparent
                     } else {
                         gpui::WindowBackgroundAppearance::Opaque

@@ -508,7 +508,7 @@ pub(crate) fn apply_picture(cx: &mut App, settings: &Settings, sample: Option<Sa
         fonts,
         metrics: Metrics::from_settings(settings, spacing),
         name_colors: settings.name_colors,
-        transparent_backgrounds: settings.transparent_backgrounds,
+        transparent_backgrounds: settings.transparent_backgrounds.0,
         background: None,
     };
     if settings.background.enabled

@@ -1310,8 +1310,8 @@ impl Render for Preferences {
                         .child(self.check(
                             "transparent-backgrounds",
                             "Transparent backgrounds",
-                            draft.transparent_backgrounds,
-                            |s, on| s.transparent_backgrounds = on,
+                            draft.transparent_backgrounds.0,
+                            |s, on| s.transparent_backgrounds.0 = on,
                             cx,
                         )),
                     &c,

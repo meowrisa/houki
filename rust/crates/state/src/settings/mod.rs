@@ -81,7 +81,7 @@ stored! {
         "GoLiveHeight" => pub go_live_height: i32 = 720,
         "GoLiveFps" => pub go_live_fps: i32 = 30,
         "Light" => pub light: bool = false,
-        "TransparentBackgrounds" => pub transparent_backgrounds: bool = false,
+        "TransparentBackgrounds" => pub transparent_backgrounds: DefaultOff = DefaultOff(false),
         "Avatars" => pub avatars: bool = true,
         "Clock24" => pub clock24: bool = false,
         "Restore" => pub restore: bool = true,

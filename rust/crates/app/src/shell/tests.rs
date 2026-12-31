@@ -786,7 +786,7 @@ fn transparent_backgrounds_clear_the_main_window_and_restore_it(cx: &mut TestApp
     });
     for enabled in [false, true, false] {
         store.update(cx, |store, cx| {
-            store.configure(cx, |s| s.transparent_backgrounds = enabled);
+            store.configure(cx, |s| s.transparent_backgrounds.0 = enabled);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
