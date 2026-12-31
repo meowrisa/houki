@@ -542,7 +542,7 @@ pub struct Setup {
     pub user: &'static str,
     pub settings: CallSettings,
     pub guard: Option<TransportGuard>,
-    pub codecs: Arc<dyn aaacord_video::VideoCodecs>,
+    pub codecs: Arc<dyn aaacord_types::media::VideoCodecs>,
     /// Deliver `READY`.
     pub ready: bool,
 }
