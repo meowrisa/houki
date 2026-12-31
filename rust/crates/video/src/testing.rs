@@ -102,6 +102,68 @@ pub(crate) fn assert_bars(picture: &Picture, tolerance: u8) {
     }
 }
 
+/// Says what is missing rather than failing somewhere obscure.
+#[cfg(target_os = "linux")]
+pub(crate) fn require_codecs() {
+    let any = |names: &[&str]| names.iter().any(|name| crate::gst::has_element(name));
+    assert!(
+        any(&["x264enc", "openh264enc"]) && any(&["avdec_h264", "openh264dec"]),
+        "these tests need GStreamer with an H.264 encoder (x264enc or openh264enc) and \
+         decoder (gst-libav or openh264dec); set GST_PLUGIN_SYSTEM_PATH_1_0 if they are \
+         installed"
+    );
+}
+
+/// The AAC encoder for a clip with sound.
+#[cfg(target_os = "linux")]
+fn require_clip_tools(sound: bool) -> Option<&'static str> {
+    require_codecs();
+    assert!(
+        crate::gst::has_element("mp4mux") && crate::gst::has_element("h264parse"),
+        "these tests need the GStreamer mp4mux and h264parse elements to make their clips"
+    );
+    sound.then(|| {
+        ["avenc_aac", "fdkaacenc", "voaacenc"]
+            .into_iter()
+            .find(|name| crate::gst::has_element(name))
+            .expect("these tests need a GStreamer AAC encoder (avenc_aac, fdkaacenc or voaacenc)")
+    })
+}
+
+/// Runs a `gst-launch` line that ends in `filesink name=out` and returns the file.
+#[cfg(target_os = "linux")]
+pub(crate) fn launched(description: &str) -> Vec<u8> {
+    use crate::gst::{Pipeline, State};
+    let dir = TempDir::new();
+    let path = dir.0.join("made");
+    let pipeline = Pipeline::parse(description)
+        .unwrap_or_else(|_| panic!("these tests need every element of: {description}"));
+    pipeline
+        .element("out")
+        .unwrap()
+        .set("location", path.to_str().unwrap())
+        .unwrap();
+    assert!(pipeline.set_state(State::Playing));
+    assert!(
+        pipeline.wait_end(std::time::Duration::from_secs(120)),
+        "not written: {description}"
+    );
+    drop(pipeline);
+    std::fs::read(&path).unwrap()
+}
+
+/// Private memory of the test process.
+#[cfg(target_os = "linux")]
+pub(crate) fn private_bytes() -> usize {
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+    rollup
+        .lines()
+        .filter(|line| line.starts_with("Private_Dirty:") || line.starts_with("Swap:"))
+        .filter_map(|line| line.split_whitespace().nth(1)?.parse::<usize>().ok())
+        .sum::<usize>()
+        * 1024
+}
+
 /// Private memory of the test process.
 #[cfg(windows)]
 pub(crate) fn private_bytes() -> usize {
@@ -212,8 +274,88 @@ impl Clip {
     }
 
     #[cfg(target_os = "linux")]
-    fn write(&self, _: &std::path::Path) {
-        todo!("encode with GStreamer")
+    fn write(&self, path: &std::path::Path) {
+        use crate::gst::{Pipeline, State};
+        use std::time::Duration;
+
+        let audio = require_clip_tools(self.tone.is_some());
+        let (w, h, fps) = (self.width, self.height, self.fps);
+        let colour = crate::pixels::Colour::for_height(h);
+        let matrix = if colour.bt709 { "bt709" } else { "bt601" };
+        let video = if crate::gst::has_element("x264enc") {
+            format!(
+                "x264enc bitrate={} key-int-max=30 bframes=2 speed-preset=veryfast",
+                self.bitrate / 1000
+            )
+        } else {
+            format!(
+                "openh264enc rate-control=bitrate bitrate={} gop-size=30",
+                self.bitrate
+            )
+        };
+        // A few frames of queue: enough for the sound to keep up, not for a whole clip.
+        let mut description = format!(
+            "mp4mux name=mux ! filesink name=out \
+             appsrc name=video format=time block=true max-bytes={} \
+             caps=video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1 \
+             ! videoconvert ! video/x-raw,format=I420,colorimetry={matrix} \
+             ! {video} ! h264parse ! mux.",
+            u64::from(w) * u64::from(h) * 4 * 16
+        );
+        if let Some(audio) = audio {
+            description += &format!(
+                " appsrc name=audio format=time \
+                 caps=audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved \
+                 ! audioconvert ! {audio} ! aacparse ! mux."
+            );
+        }
+        let pipeline = Pipeline::parse(&description).unwrap();
+        pipeline
+            .element("out")
+            .unwrap()
+            .set("location", path.to_str().unwrap())
+            .unwrap();
+        let video = pipeline.element("video").unwrap();
+        let audio = audio.map(|_| pipeline.element("audio").unwrap());
+        assert!(pipeline.set_state(State::Playing));
+        let total = self
+            .tone
+            .map_or(0, |t| (t.as_secs_f64() * 48_000.0).round() as u64);
+        let time = |frames: u64| Duration::from_nanos(frames * 1_000_000_000 / 48_000);
+        let step = Duration::from_secs(1) / fps;
+        let mut written = 0u64;
+        for number in 0..self.frames {
+            let picture = numbered(w, h, number);
+            assert!(video.push(picture.bgra(), Some(step * number), Some(step)));
+            // Sound up to the end of this frame, or all of it after the last.
+            let until = if number + 1 == self.frames {
+                total
+            } else {
+                total.min(u64::from(number + 1) * 48_000 / u64::from(fps))
+            };
+            if let Some(audio) = &audio
+                && until > written
+            {
+                let data: Vec<u8> = (written..until)
+                    .flat_map(|i| {
+                        let phase = (i % 96) as f64 / 96.0;
+                        let value = ((phase * std::f64::consts::TAU).sin() * 8000.0) as i16;
+                        let [low, high] = value.to_le_bytes();
+                        [low, high, low, high]
+                    })
+                    .collect();
+                assert!(audio.push(&data, Some(time(written)), Some(time(until - written))));
+                written = until;
+                if written == total {
+                    audio.finish();
+                }
+            }
+        }
+        video.finish();
+        assert!(
+            pipeline.wait_end(Duration::from_secs(120)),
+            "the test clip was not written"
+        );
     }
 
     #[cfg(windows)]

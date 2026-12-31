@@ -28,7 +28,7 @@ pub fn hardware_encoder_present() -> bool {
 
 impl VideoCodecs for MediaFoundationCodecs {
     fn encoder(&self, settings: EncoderSettings) -> Result<Box<dyn VideoEncoder>, MediaError> {
-        encoder::check(settings)?;
+        super::check(settings)?;
         Ok(match self.preference {
             EncoderPreference::Software => Box::new(encoder::Encoder::software(settings)?),
             EncoderPreference::Hardware => Box::new(encoder::Encoder::hardware(settings)?),

@@ -1,7 +1,7 @@
 //! A Media Foundation source reader: NV12 pictures and 48 kHz stereo PCM.
 
 use super::bytes::Memory;
-use super::{MAX_BYTES, MediaSource};
+use super::{MAX_BYTES, MediaSource, content_type};
 use crate::codec::mf;
 use crate::pixels::{self, Colour, Nv12, Pool};
 use crate::{fail, os_error};
@@ -33,20 +33,6 @@ const MAX_SIDE: u32 = 8192;
 
 fn failed(error: windows::core::Error) -> MediaError {
     os_error(UNAVAILABLE, &error)
-}
-
-/// The container, from its first bytes. Only the MP4 family and Matroska/WebM reach the
-/// system parsers.
-pub(crate) fn content_type(start: &[u8]) -> Option<&'static str> {
-    if start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        return Some("video/webm");
-    }
-    let atom = start.get(4..8)?;
-    // QuickTime files need not begin with `ftyp`.
-    [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"]
-        .iter()
-        .any(|a| atom == *a)
-        .then_some("video/mp4")
 }
 
 fn byte_stream(source: &MediaSource) -> Result<IMFByteStream, MediaError> {
