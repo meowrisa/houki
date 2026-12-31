@@ -32,6 +32,8 @@ const MAX_CONNECTIONS: usize = 32;
 const OUTGOING_QUEUE_CAP: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Wait after a failed accept.
+const ACCEPT_RETRY: Duration = Duration::from_millis(500);
 
 /// Where to listen. Default finds the platform location; tests pass their own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,7 +229,14 @@ async fn accept_loop(
             _ = shutdown.changed() => break,
             res = listener.accept() => match res {
                 Ok(stream) => stream,
-                Err(_) => break,
+                Err(_) => {
+                    // Out of file handles, or a program that connected and left at once.
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.changed() => break,
+                        () = tokio::time::sleep(ACCEPT_RETRY) => continue,
+                    }
+                }
             }
         };
 

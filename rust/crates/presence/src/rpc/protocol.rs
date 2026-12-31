@@ -153,9 +153,18 @@ fn has_ascii_prefix(s: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
+/// The text, or nothing if it is too long to be used whole.
+fn whole_text(s: &str, max_chars: usize) -> Text {
+    if truncate_chars(s, max_chars).len() == s.len() {
+        s.into()
+    } else {
+        "".into()
+    }
+}
+
 fn sanitize_http_url(s: &str, max_chars: usize) -> Text {
     if has_ascii_prefix(s, "http://") || has_ascii_prefix(s, "https://") {
-        truncate_text(s, max_chars)
+        whole_text(s, max_chars)
     } else {
         "".into()
     }
@@ -165,7 +174,7 @@ fn sanitize_image(s: &str, max_chars: usize) -> Text {
     if has_ascii_prefix(s, "http://") {
         "".into()
     } else {
-        truncate_text(s, max_chars)
+        whole_text(s, max_chars)
     }
 }
 
@@ -280,9 +289,9 @@ pub fn convert_activity(client_id: &Id, raw: &Value) -> Result<Option<OwnActivit
         large_text: truncate_text(assets.str_("large_text"), TEXT_LIMIT),
         small_image: sanitize_image(assets.str_("small_image"), IMAGE_LIMIT),
         small_text: truncate_text(assets.str_("small_text"), TEXT_LIMIT),
-        party_id: truncate_text(party.str_("id"), TEXT_LIMIT),
+        party_id: whole_text(party.str_("id"), TEXT_LIMIT),
         party_size: parse_party_size(party.field("size")),
-        join_secret: truncate_text(secrets.str_("join"), TEXT_LIMIT),
+        join_secret: whole_text(secrets.str_("join"), TEXT_LIMIT),
         buttons,
         instance: raw.flag("instance"),
         status_display,
@@ -457,13 +466,14 @@ mod tests {
         assert_eq!(&*act.state_url, "https://example.com/ok");
         assert_eq!(act.start, Some(1_700_000_000_500));
         assert_eq!(act.end, Some(1_700_000_001_000));
-        assert_eq!(act.large_image.chars().count(), 313);
+        // A part of an address, id or secret is worth nothing.
+        assert_eq!(&*act.large_image, "");
         assert_eq!(act.large_text.chars().count(), 128);
         assert_eq!(&*act.small_image, "");
         assert_eq!(&*act.small_text, "st");
-        assert_eq!(act.party_id.chars().count(), 128);
+        assert_eq!(&*act.party_id, "");
         assert_eq!(act.party_size, Some((2, 5)));
-        assert_eq!(act.join_secret.chars().count(), 128);
+        assert_eq!(&*act.join_secret, "");
         assert_eq!(act.buttons.len(), 2);
         assert_eq!(act.buttons[0].label.chars().count(), 32);
         assert_eq!(&*act.buttons[0].url, "https://a.example");

@@ -186,12 +186,14 @@ mod imp {
         }
 
         pub async fn accept(&mut self) -> io::Result<RpcStream> {
-            self.pending.connect().await?;
+            let connected = self.pending.connect().await;
+            // An instance whose client has already gone cannot be waited on again.
             let next = ServerOptions::new()
                 .first_pipe_instance(false)
                 .reject_remote_clients(true)
                 .create(&self.address)?;
-            Ok(std::mem::replace(&mut self.pending, next))
+            let stream = std::mem::replace(&mut self.pending, next);
+            connected.map(|()| stream)
         }
     }
 }
