@@ -13,12 +13,33 @@ use std::sync::Arc;
 /// Copies a picture into the form GPUI draws. Like the C# `Bgr32` bitmaps, alpha is
 /// ignored: a decoder that leaves it at zero must not give an invisible picture.
 pub(crate) fn render_image(picture: &Picture) -> Option<Arc<RenderImage>> {
-    let mut bytes = picture.bgra().to_vec();
+    thinned(picture, 1)
+}
+
+/// [`render_image`] with only every `step`th pixel each way. A picture drawn small has
+/// most of its pixels skipped on the graphics card anyway; this skips copying them there.
+fn thinned(picture: &Picture, step: usize) -> Option<Arc<RenderImage>> {
+    let (mut width, mut height) = (picture.width, picture.height);
+    let mut bytes = if step <= 1 {
+        picture.bgra().to_vec()
+    } else {
+        let row = width as usize * 4;
+        let step_u32 = u32::try_from(step).ok()?;
+        width = width.div_ceil(step_u32);
+        height = height.div_ceil(step_u32);
+        let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+        for line in picture.bgra().chunks_exact(row).step_by(step) {
+            for pixel in line.as_chunks::<4>().0.iter().step_by(step) {
+                bytes.extend_from_slice(pixel);
+            }
+        }
+        bytes
+    };
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     // `RenderImage` holds BGRA already, so no channel swap.
-    let buffer = image::RgbaImage::from_raw(picture.width, picture.height, bytes)?;
+    let buffer = image::RgbaImage::from_raw(width, height, bytes)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -57,8 +78,10 @@ fn fit(area: Bounds<Pixels>, width: u32, height: u32, covering: bool) -> Bounds<
 pub struct PictureView {
     name: SharedString,
     next: Option<Picture>,
-    /// The picture on the graphics card and what it was made from.
-    shown: Option<(Arc<[u8]>, Arc<RenderImage>)>,
+    /// The picture on the graphics card, what it was made from and its [`thinned`] step.
+    shown: Option<(Arc<[u8]>, Arc<RenderImage>, usize)>,
+    /// How tall the view is on screen, in device pixels, when it is drawn small.
+    small: Option<u32>,
     visible: bool,
     window: WindowId,
     visibility: Option<Subscription>,
@@ -69,7 +92,7 @@ impl PictureView {
     /// `name` is what a screen reader calls the picture.
     pub fn new(name: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut Self, cx| {
-            if let Some((_, image)) = this.shown.take() {
+            if let Some((_, image, _)) = this.shown.take() {
                 cx.drop_image(image, None);
             }
         })
@@ -78,6 +101,7 @@ impl PictureView {
             name: name.into(),
             next: None,
             shown: None,
+            small: None,
             visible: true,
             window: window.window_handle().window_id(),
             visibility: None,
@@ -113,7 +137,7 @@ impl PictureView {
         }
         let blanked = picture.is_none();
         self.next = picture;
-        if blanked && let Some((_, image)) = self.shown.take() {
+        if blanked && let Some((_, image, _)) = self.shown.take() {
             cx.drop_image(image, None);
         }
         if self.visible || blanked {
@@ -129,6 +153,18 @@ impl PictureView {
         }
     }
 
+    /// Says how tall the view will be drawn, in device pixels, so that a small one costs
+    /// less. `None` keeps every pixel. Takes effect with the next draw.
+    pub(crate) fn draw_small(&mut self, height: Option<u32>) {
+        self.small = height;
+    }
+
+    /// Leaves at least two pixels for each one on screen.
+    fn step(&self, picture: &Picture) -> usize {
+        self.small
+            .map_or(1, |h| (picture.height / (h.max(1) * 2)).max(1) as usize)
+    }
+
     /// The newest picture's size in pixels.
     pub fn picture_size(&self) -> Option<(u32, u32)> {
         self.next.as_ref().map(|p| (p.width, p.height))
@@ -141,29 +177,31 @@ impl PictureView {
 
     #[cfg(test)]
     pub(crate) fn image(&self) -> Option<&Arc<RenderImage>> {
-        self.shown.as_ref().map(|(_, image)| image)
+        self.shown.as_ref().map(|(_, image, _)| image)
     }
 
     /// Brings the image up to date with the newest picture, releasing the replaced one.
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picture) = &self.next else {
-            if let Some((_, old)) = self.shown.take() {
+            if let Some((_, old, _)) = self.shown.take() {
                 cx.drop_image(old, Some(window));
             }
             return;
         };
+        let step = self.step(picture);
         if self
             .shown
             .as_ref()
-            .is_some_and(|(pixels, _)| Arc::ptr_eq(pixels, picture.bgra()))
+            .is_some_and(|(pixels, _, had)| Arc::ptr_eq(pixels, picture.bgra()) && *had == step)
         {
             return;
         }
-        let Some(image) = render_image(picture) else {
+        let Some(image) = thinned(picture, step) else {
             return;
         };
         self.uploads += 1;
-        if let Some((_, old)) = self.shown.replace((picture.bgra().clone(), image)) {
+        let next = (picture.bgra().clone(), image, step);
+        if let Some((_, old, _)) = self.shown.replace(next) {
             cx.drop_image(old, Some(window));
         }
     }
@@ -176,7 +214,7 @@ impl Render for PictureView {
             self.watch(window, cx);
         }
         self.refresh(window, cx);
-        let image = self.shown.as_ref().map(|(_, image)| image.clone());
+        let image = self.shown.as_ref().map(|(_, image, _)| image.clone());
         let label: SharedString = match self.picture_size() {
             Some((w, h)) => format!("{}, {w} by {h}", self.name).into(),
             None => format!("{}, no picture", self.name).into(),
@@ -227,6 +265,18 @@ mod tests {
         assert_eq!(wide.size, size(px(200.), px(400.)));
         assert_eq!(wide.origin, point(px(0.), px(-150.)));
         assert_eq!(contain(area, 0, 5), area);
+    }
+
+    #[test]
+    fn a_small_picture_keeps_every_nth_pixel() {
+        // Five by three, each pixel its own column and row.
+        let bytes: Vec<u8> = (0..15u8).flat_map(|n| [n % 5, n / 5, 9, 0]).collect();
+        let picture = Picture::new(5, 3, bytes).expect("fifteen pixels");
+        let image = thinned(&picture, 2).expect("image");
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (3, 2));
+        let kept: Vec<[u8; 4]> = image.as_bytes(0).unwrap().as_chunks::<4>().0.to_vec();
+        let want = [[0, 0], [2, 0], [4, 0], [0, 2], [2, 2], [4, 2]];
+        assert_eq!(kept, want.map(|[x, y]| [x, y, 9, 255]));
     }
 
     #[test]

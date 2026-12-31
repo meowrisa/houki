@@ -79,7 +79,7 @@ impl Tap {
             if let Some(stream) = &state.stream {
                 stream.offer(picture.clone());
             }
-            tap.pictures.offer(Screen::Shared, state.epoch, picture);
+            tap.pictures.offer(&Screen::Shared, state.epoch, picture);
         })
     }
 
@@ -140,7 +140,7 @@ impl State {
         let tap = Tap {
             state: Arc::new(Mutex::new(Tapped {
                 live: true,
-                epoch: self.updates.retire(Screen::Shared),
+                epoch: self.updates.renew(Screen::Shared),
                 ..Tapped::default()
             })),
             pictures: self.updates.pictures(),
@@ -200,7 +200,7 @@ impl State {
 
     pub fn close_feed(&mut self, feed: Feed) {
         feed.tap.close();
-        self.updates.retire(Screen::Shared);
+        self.updates.retire(&Screen::Shared);
         self.stop_capture(&feed.hold);
     }
 

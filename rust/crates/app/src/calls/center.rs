@@ -9,7 +9,7 @@ use aaacord_types::{
     media::{CaptureSource, Picture},
 };
 use gpui::{Context, EventEmitter};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub enum CallCenterEvent {
@@ -23,7 +23,8 @@ pub enum CallCenterEvent {
         picture: Option<Picture>,
     },
     SharedPicture,
-    WatchedPicture,
+    /// A new picture of this owner's stream.
+    WatchedPicture(Id),
     Memo {
         data: Arc<[u8]>,
         seconds: f64,
@@ -55,7 +56,7 @@ pub struct CallCenter {
     devices: DeviceList,
     sources: Vec<CaptureSource>,
     shared: Option<Picture>,
-    watched: Option<Picture>,
+    watched: HashMap<Id, Picture>,
     meters: usize,
 }
 
@@ -128,8 +129,9 @@ impl CallCenter {
     pub fn shared_picture(&self) -> Option<&Picture> {
         self.shared.as_ref()
     }
-    pub fn watched_picture(&self) -> Option<&Picture> {
-        self.watched.as_ref()
+    /// The newest picture of a watched stream.
+    pub fn watched_picture(&self, owner: &str) -> Option<&Picture> {
+        self.watched.get(owner)
     }
 
     pub fn apply(&mut self, update: CallUpdate, cx: &mut Context<Self>) {
@@ -139,11 +141,9 @@ impl CallCenter {
                 if shown(&next).is_none() || shown(&next) != shown(&self.snapshot) {
                     self.shared = None;
                 }
-                // Never show one person's last picture under another person's name.
-                let owner = |s: &CallSnapshot| s.watching.as_ref().map(|w| w.owner.clone());
-                if owner(&next) != owner(&self.snapshot) || next.watching.is_none() {
-                    self.watched = None;
-                }
+                // A stream that is watched again starts without its old picture.
+                self.watched
+                    .retain(|owner, _| next.watched(owner).is_some());
                 self.snapshot = next;
                 CallCenterEvent::Changed
             }
@@ -172,12 +172,12 @@ impl CallCenter {
                 self.shared = Some(picture);
                 CallCenterEvent::SharedPicture
             }
-            CallUpdate::WatchedPicture(picture) => {
-                if self.snapshot.watching.is_none() {
+            CallUpdate::WatchedPicture { owner, picture } => {
+                if self.snapshot.watched(&owner).is_none() {
                     return;
                 }
-                self.watched = Some(picture);
-                CallCenterEvent::WatchedPicture
+                self.watched.insert(owner.clone(), picture);
+                CallCenterEvent::WatchedPicture(owner)
             }
             CallUpdate::Memo {
                 data,
@@ -202,16 +202,17 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
     use std::{cell::RefCell, rc::Rc};
 
-    fn watching(owner: &str) -> CallUpdate {
+    fn watching(owners: &[&str]) -> CallUpdate {
+        let state = |owner: &&str| StreamState {
+            owner: (*owner).into(),
+            phase: StreamPhase::Live,
+            source: None,
+            sound: false,
+            viewers: vec![],
+            size: None,
+        };
         CallUpdate::Snapshot(Arc::new(CallSnapshot {
-            watching: Some(StreamState {
-                owner: owner.into(),
-                phase: StreamPhase::Live,
-                source: None,
-                sound: false,
-                viewers: vec![],
-                size: None,
-            }),
+            watching: owners.iter().map(state).collect(),
             ..CallSnapshot::default()
         }))
     }
@@ -219,19 +220,25 @@ mod tests {
     #[gpui::test]
     fn a_picture_never_outlives_its_stream(cx: &mut TestAppContext) {
         let center = cx.new(|_| CallCenter::default());
-        let picture = Picture::new(1, 1, vec![0; 4]).unwrap();
+        let of = |owner: &str, shade: u8| CallUpdate::WatchedPicture {
+            owner: owner.into(),
+            picture: Picture::new(1, 1, vec![shade; 4]).unwrap(),
+        };
+        let shade = |center: &CallCenter, owner| center.watched_picture(owner).map(|p| p.bgra()[0]);
         center.update(cx, |center, cx| {
-            center.apply(CallUpdate::WatchedPicture(picture.clone()), cx);
-            assert!(
-                center.watched_picture().is_none(),
-                "nothing is being watched"
-            );
-            center.apply(watching("1"), cx);
-            center.apply(CallUpdate::WatchedPicture(picture), cx);
-            center.apply(watching("1"), cx);
-            assert!(center.watched_picture().is_some());
-            center.apply(watching("2"), cx);
-            assert!(center.watched_picture().is_none(), "another owner");
+            center.apply(of("1", 1), cx);
+            assert_eq!(shade(center, "1"), None, "nothing is being watched");
+            center.apply(watching(&["1", "2"]), cx);
+            center.apply(of("1", 1), cx);
+            center.apply(of("2", 2), cx);
+            center.apply(of("3", 3), cx);
+            assert_eq!(shade(center, "1"), Some(1));
+            assert_eq!(shade(center, "2"), Some(2));
+            assert_eq!(shade(center, "3"), None, "not watched");
+            center.apply(watching(&["2"]), cx);
+            assert_eq!(shade(center, "2"), Some(2), "the other carries on");
+            center.apply(watching(&["1", "2"]), cx);
+            assert_eq!(shade(center, "1"), None, "watched again");
         });
     }
 

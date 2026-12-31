@@ -1,5 +1,5 @@
 //! Calls in the shell: the one [`CallCenter`], the call views placed in the main window,
-//! the windows and docked panes for the mixer, Go Live and a watched stream, and push to
+//! the windows and docked panes for the mixer, Go Live and watched streams, and push to
 //! talk.
 
 use super::{Preferences, Shell, commands::VoiceMenu, tiling::TileContent, windows::Hosted};
@@ -15,11 +15,11 @@ use crate::{
     theme::theme,
     ui::Button,
     video::{
-        GO_LIVE_MIN_SIZE, GO_LIVE_SIZE, GoLiveEvent, GoLiveView, Names, PLACEMENTS, StreamViewer,
-        VIEWER_MIN_SIZE, VIEWER_SIZE, ViewerEvent, go_live_title, viewer_title,
+        GO_LIVE_MIN_SIZE, GO_LIVE_SIZE, GoLiveEvent, GoLiveView, Look, Names, PLACEMENTS,
+        StreamViewer, VIEWER_MIN_SIZE, VIEWER_SIZE, ViewerEvent, go_live_title, viewer_title,
     },
 };
-use aaacord_session::calls::contract::{CallCmd, CallState, CallTarget, Phase};
+use aaacord_session::calls::contract::{CallCmd, CallState, CallTarget, MAX_WATCHED, Phase};
 use aaacord_state::{
     settings::MicMode,
     shortcuts::{Action, Key},
@@ -27,8 +27,8 @@ use aaacord_state::{
 use aaacord_types::Id;
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, WindowHandle, WindowId, div, px, size,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Task, WeakEntity, Window, WindowHandle, WindowId, div, px, size,
 };
 use gpui_component::Root;
 use std::{
@@ -38,8 +38,6 @@ use std::{
     time::Duration,
 };
 
-/// How wide the mixer's window becomes while it shows a stream.
-const HOSTING_WIDTH: f32 = 560.;
 /// How often a held talk key is checked. GPUI reports no release of Caps Lock, and a
 /// release can be missed; nothing runs while the key is up.
 const TALK_POLL: Duration = Duration::from_millis(30);
@@ -77,7 +75,6 @@ pub(super) enum Pane<V> {
     Opening(u64),
     Window {
         window: WindowHandle<Root>,
-        host: WeakEntity<Hosted>,
         view: WeakEntity<V>,
     },
     Docked {
@@ -148,8 +145,6 @@ pub(super) struct Voice {
     pub(super) mixer: Pane<Mixer>,
     pub(super) golive: Pane<GoLiveView>,
     pub(super) viewer: Pane<StreamViewer>,
-    /// The viewer is shown inside the mixer's window, which had this width before.
-    hosted: Option<Pixels>,
     /// The docked pane shown in place of the conversation.
     pub(super) tab: Option<Kind>,
     /// Told to the Voice menu, which is built while the shell may be busy.
@@ -183,7 +178,7 @@ impl Voice {
         let strip = cx.new(|cx| ConnectedStrip::new(store.clone(), center.clone(), cx));
         let from_stage = cx.subscribe(&stage, |this, _, event: &StageEvent, cx| match event {
             StageEvent::OpenMixer => this.open_mixer(cx),
-            StageEvent::Watching(owner) => this.open_viewer(owner.clone(), None, cx),
+            StageEvent::Watching(owner) => this.show_stream(owner.clone(), cx),
         });
         let from_bar = cx.subscribe_in(&bar, window, Shell::strip_event);
         let from_strip = cx.subscribe_in(&strip, window, Shell::strip_event);
@@ -216,7 +211,6 @@ impl Voice {
             mixer: Pane::Closed,
             golive: Pane::Closed,
             viewer: Pane::Closed,
-            hosted: None,
             tab: None,
             sharing_view: Rc::default(),
             talk: Talk {
@@ -232,12 +226,6 @@ impl Voice {
             focused: HashSet::new(),
         };
         (voice, vec![heard, from_stage, from_bar, from_strip])
-    }
-
-    /// Whether a watched stream is shown inside the mixer's window.
-    #[cfg(test)]
-    pub(super) fn hosts_stream(&self) -> bool {
-        self.hosted.is_some()
     }
 
     fn next(&mut self) -> u64 {
@@ -442,14 +430,14 @@ impl Shell {
         if !self.showing(&owner, cx) && !self.send_watch(&owner, cx) {
             return;
         }
-        self.open_viewer(owner, None, cx);
+        self.show_stream(owner, cx);
     }
 
     fn showing(&self, owner: &Id, cx: &App) -> bool {
         self.voice
             .viewer
             .view()
-            .is_some_and(|view| view.read(cx).owner() == owner)
+            .is_some_and(|view| view.read(cx).watches(owner))
     }
 
     /// Asks to watch `owner`, or says why not.
@@ -473,12 +461,15 @@ impl Shell {
             self.tell(reason, cx);
             return false;
         }
-        if snapshot
-            .watching
-            .as_ref()
-            .is_some_and(|w| &w.owner == owner)
-        {
+        if snapshot.watched(owner).is_some() {
             return true;
+        }
+        if snapshot.watching.len() >= MAX_WATCHED {
+            self.tell(
+                format!("You can watch {MAX_WATCHED} streams at once. Stop one first."),
+                cx,
+            );
+            return false;
         }
         let command = CallCmd::Watch {
             owner: owner.clone(),
@@ -538,13 +529,7 @@ impl Shell {
         &mut self,
         spec: Spec,
         make: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
-        done: impl FnOnce(
-            &mut Self,
-            WindowHandle<Root>,
-            WeakEntity<Hosted>,
-            WeakEntity<V>,
-            &mut Context<Self>,
-        ) + 'static,
+        done: impl FnOnce(&mut Self, WindowHandle<Root>, WeakEntity<V>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let shell = cx.weak_entity();
@@ -552,14 +537,13 @@ impl Shell {
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let options =
             frame::window_options(&spec.title, bounds, size(px(spec.min.0), px(spec.min.1)));
-        type Made<V> = Rc<RefCell<Option<(WeakEntity<Hosted>, WeakEntity<V>)>>>;
-        let made: Made<V> = Rc::default();
+        let made: Rc<RefCell<Option<WeakEntity<V>>>> = Rc::default();
         let slot = made.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let title = spec.framed.then_some(spec.title);
             let host = cx.new(|cx| Hosted::new(shell, title, spec.escape_closes, window, cx));
             let view = make(window, cx);
-            *slot.borrow_mut() = Some((host.downgrade(), view.downgrade()));
+            *slot.borrow_mut() = Some(view.downgrade());
             host.update(cx, |host, cx| host.set_content(view.into(), cx));
             if spec.topmost {
                 frame::set_topmost(window, true);
@@ -570,12 +554,12 @@ impl Shell {
             let Ok(window) = opened.await else {
                 return;
             };
-            let Some((host, view)) = made.take() else {
+            let Some(view) = made.take() else {
                 return;
             };
             let _ = shell.update(cx, |shell, cx| {
                 shell.voice.others.borrow_mut().push(window);
-                done(shell, window, host, view, cx);
+                done(shell, window, view, cx);
             });
         })
         .detach();
@@ -655,11 +639,11 @@ impl Shell {
         self.spawn_window(
             spec,
             move |_, cx| cx.new(|cx| Mixer::new(store, center, cx)),
-            move |this, window, host, view, cx| {
+            move |this, window, view, cx| {
                 let wanted = matches!(this.voice.mixer, Pane::Opening(s) if s == serial);
                 if let Some(entity) = view.upgrade().filter(|_| wanted) {
                     cx.subscribe(&entity, Self::mixer_event).detach();
-                    this.voice.mixer = Pane::Window { window, host, view };
+                    this.voice.mixer = Pane::Window { window, view };
                 } else {
                     if wanted {
                         this.voice.mixer = Pane::Closed;
@@ -689,7 +673,6 @@ impl Shell {
             }
             MixerEvent::Place(placement) => {
                 let placement = *placement;
-                self.unhost_stream(cx);
                 self.close_mixer(cx);
                 self.store.update(cx, |store, cx| {
                     store.edit([], cx, |_, layout| {
@@ -698,15 +681,11 @@ impl Shell {
                 });
                 self.open_mixer(cx);
             }
-            MixerEvent::ShowStream(owner) => self.host_stream(owner.clone(), cx),
+            MixerEvent::ShowStream(owner) => self.watch_stream(owner.clone(), cx),
         }
     }
 
     pub(super) fn close_mixer(&mut self, cx: &mut Context<Self>) {
-        // A stream shown inside the mixer goes with it.
-        if self.voice.hosted.is_some() {
-            self.close_viewer(false, cx);
-        }
         self.voice.mixer.close(cx);
         if self.voice.tab == Some(Kind::Mixer) {
             self.voice.tab = None;
@@ -771,12 +750,12 @@ impl Shell {
                 view.update(cx, |view, cx| view.choose_source(window, cx));
                 view
             },
-            move |this, window, host, view, cx| {
+            move |this, window, view, cx| {
                 let wanted = matches!(this.voice.golive, Pane::Opening(s) if s == serial);
                 if let Some(entity) = view.upgrade().filter(|_| wanted) {
                     cx.subscribe(&entity, Self::golive_event).detach();
                     *this.voice.sharing_view.borrow_mut() = Some(view.clone());
-                    this.voice.golive = Pane::Window { window, host, view };
+                    this.voice.golive = Pane::Window { window, view };
                 } else {
                     if wanted {
                         this.voice.golive = Pane::Closed;
@@ -812,13 +791,27 @@ impl Shell {
         self.voice.sharing_view.borrow_mut().take();
     }
 
-    /// Shows the stream of `owner`, whose `Watch` has been sent.
-    pub(super) fn open_viewer(&mut self, owner: Id, volume: Option<i32>, cx: &mut Context<Self>) {
-        if self.showing(&owner, cx) {
-            self.reveal(|voice| &voice.viewer, Kind::Viewer, cx);
-            return;
-        }
-        // One viewer at a time: the watch that replaces the old one is already sent.
+    /// Shows the stream of `owner`, whose `Watch` has been sent, beside any others.
+    fn show_stream(&mut self, owner: Id, cx: &mut Context<Self>) {
+        let Some(view) = self.voice.viewer.view() else {
+            return self.open_viewer(Some(owner), Look::default(), cx);
+        };
+        // The view may be drawn in any of our windows, and is told once this update is over.
+        let window = match &self.voice.viewer {
+            Pane::Window { window, .. } => AnyWindowHandle::from(*window),
+            _ => self.voice.main,
+        };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.show(owner, window, cx));
+            });
+        });
+        self.reveal(|voice| &voice.viewer, Kind::Viewer, cx);
+    }
+
+    /// Opens the view of every watched stream, with `owner`'s large.
+    fn open_viewer(&mut self, owner: Option<Id>, look: Look, cx: &mut Context<Self>) {
+        // One that is still opening starts over.
         self.close_viewer(true, cx);
         let settings = self.store.read(cx).settings();
         let hide = settings.hide_title;
@@ -828,24 +821,14 @@ impl Shell {
             .map(|(value, _)| *value)
             .find(|value| value == stored)
             .unwrap_or("Window");
-        let channel = self.call_channel(cx);
-        let name = {
-            let center = self.voice.center.read(cx);
-            let in_channel = center
-                .snapshot()
-                .call
-                .as_ref()
-                .and_then(|call| call.target.channel());
-            model::name_of(self.store.read(cx), in_channel.map(|id| &**id), &owner).to_string()
-        };
-        let title = viewer_title(&name, &channel, hide);
-        let (center, names) = (self.voice.center.clone(), self.names(cx));
+        let title = viewer_title(&self.call_channel(cx), hide);
+        let (store, center) = (self.store.clone(), self.voice.center.clone());
         let make = move |window: &mut Window, cx: &mut App| {
             cx.new(|cx| {
-                let mut view = StreamViewer::new(center, owner, name, window, cx).with_names(names);
+                let mut view = StreamViewer::new(store, center, look, window, cx);
                 view.set_placement(placement, cx);
-                if let Some(volume) = volume {
-                    view.adopt_volume(volume, cx);
+                if let Some(owner) = owner {
+                    view.show(owner, window, cx);
                 }
                 view
             })
@@ -895,11 +878,11 @@ impl Shell {
         self.spawn_window(
             spec,
             make,
-            move |this, window, host, view, cx| {
+            move |this, window, view, cx| {
                 let wanted = matches!(this.voice.viewer, Pane::Opening(s) if s == serial);
                 if let Some(entity) = view.upgrade().filter(|_| wanted) {
                     cx.subscribe(&entity, Self::viewer_event).detach();
-                    this.voice.viewer = Pane::Window { window, host, view };
+                    this.voice.viewer = Pane::Window { window, view };
                 } else {
                     if wanted {
                         this.voice.viewer = Pane::Closed;
@@ -926,22 +909,22 @@ impl Shell {
                 self.close_viewer(false, cx);
                 self.tell("Stream ended.", cx);
             }
+            ViewerEvent::Watch(owner) => self.watch_stream(owner.clone(), cx),
             ViewerEvent::Move(placement) => {
                 let placement = *placement;
-                let owner = view.read(cx).owner().clone();
-                let volume = view.read(cx).volume();
+                let look = view.read(cx).look().clone();
                 self.close_viewer(true, cx);
                 self.store.update(cx, |store, cx| {
                     store.edit([], cx, |_, layout| {
                         layout.stream_placement = placement.into();
                     });
                 });
-                self.open_viewer(owner, Some(volume), cx);
+                self.open_viewer(None, look, cx);
             }
         }
     }
 
-    /// Closes the viewer. `keep` leaves the watch running, for a view about to replace
+    /// Closes the viewer. `keep` leaves the watches running, for a view about to replace
     /// this one or a call that is already gone.
     pub(super) fn close_viewer(&mut self, keep: bool, cx: &mut Context<Self>) {
         if let Some(view) = self.voice.viewer.view() {
@@ -952,20 +935,6 @@ impl Shell {
                     view.shutdown(cx);
                 }
             });
-        }
-        if let Some(width) = self.voice.hosted.take() {
-            // The window is the mixer's: only the stream leaves it.
-            if let Pane::Window { window, host, .. } =
-                std::mem::replace(&mut self.voice.viewer, Pane::Closed)
-            {
-                let _ = host.update(cx, |host, cx| host.show(None, cx));
-                cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, _| {
-                        let height = window.viewport_size().height;
-                        window.resize(size(width, height));
-                    });
-                });
-            }
         }
         self.voice.viewer.close(cx);
         if self.voice.tab == Some(Kind::Viewer) {
@@ -981,72 +950,6 @@ impl Shell {
             self.update_split_flag();
         }
         cx.notify();
-    }
-
-    /// The mixer's "Screen share": the stream inside the mixer's window, or where streams
-    /// are placed when the mixer is docked.
-    fn host_stream(&mut self, owner: Id, cx: &mut Context<Self>) {
-        let Pane::Window { window, host, .. } = &self.voice.mixer else {
-            self.watch_stream(owner, cx);
-            return;
-        };
-        let (window, host) = (*window, host.clone());
-        if !self.send_watch(&owner, cx) {
-            return;
-        }
-        self.close_viewer(true, cx);
-        let channel = self
-            .voice
-            .center
-            .read(cx)
-            .snapshot()
-            .call
-            .as_ref()
-            .and_then(|call| call.target.channel().cloned());
-        let name = model::name_of(self.store.read(cx), channel.as_deref(), &owner).to_string();
-        let (center, names) = (self.voice.center.clone(), self.names(cx));
-        let serial = self.voice.next();
-        self.voice.viewer = Pane::Opening(serial);
-        let shell = cx.weak_entity();
-        cx.defer(move |cx| {
-            let handle = window;
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = shell.update(cx, |this, cx| {
-                    if !matches!(this.voice.viewer, Pane::Opening(s) if s == serial) {
-                        return;
-                    }
-                    let view = cx.new(|cx| {
-                        StreamViewer::new(center, owner, name, window, cx).with_names(names)
-                    });
-                    view.update(cx, |view, cx| view.set_docked(true, cx));
-                    cx.subscribe(&view, Self::viewer_event).detach();
-                    let before = window.viewport_size();
-                    this.voice.hosted = Some(before.width);
-                    window.resize(size(before.width.max(px(HOSTING_WIDTH)), before.height));
-                    this.voice.viewer = Pane::Window {
-                        window: handle,
-                        host: host.clone(),
-                        view: view.downgrade(),
-                    };
-                    let _ = host.update(cx, |host, cx| host.show(Some(view.into()), cx));
-                });
-            });
-        });
-    }
-
-    /// Sends a stream shown inside the mixer back to where streams are placed.
-    pub(super) fn unhost_stream(&mut self, cx: &mut Context<Self>) {
-        if self.voice.hosted.is_none() {
-            return;
-        }
-        let Some(view) = self.voice.viewer.view() else {
-            self.close_viewer(false, cx);
-            return;
-        };
-        let owner = view.read(cx).owner().clone();
-        let volume = view.read(cx).volume();
-        self.close_viewer(true, cx);
-        self.open_viewer(owner, Some(volume), cx);
     }
 
     // Push to talk.
@@ -1181,7 +1084,6 @@ impl Shell {
             self.close_golive(cx);
             cx.notify();
         }
-        // First, as the stream may be inside the mixer's window.
         if self.voice.viewer.in_window(id) {
             self.close_viewer(false, cx);
         }
@@ -1232,9 +1134,15 @@ impl Shell {
         let mut tabs = Vec::new();
         let mixer = self.voice.mixer.docked(Dock::Tab).is_some();
         let viewer = self.voice.viewer.docked(Dock::Tab).map(|view| {
-            let owner = view.read(cx).owner().clone();
-            let name = (self.names(cx))(&owner).unwrap_or_else(|| "Live".into());
-            format!("{name}’s stream")
+            let owners: Vec<Id> = view.read(cx).owners().cloned().collect();
+            match owners.as_slice() {
+                [owner] => {
+                    let name = (self.names(cx))(owner).unwrap_or_else(|| "Live".into());
+                    format!("{name}’s stream")
+                }
+                [] => "Stream".into(),
+                several => format!("{} streams", several.len()),
+            }
         });
         let buttons = [
             mixer.then(|| (Kind::Mixer, "mixer-tab", SharedString::from("Voice mixer"))),
@@ -1332,7 +1240,7 @@ impl Shell {
         let c = theme(cx).colors;
         let (title, close) = match kind {
             Kind::Mixer => ("Voice mixer", "Close mixer"),
-            Kind::Viewer => ("Stream", "Stop watching"),
+            Kind::Viewer => ("Streams", "Stop watching"),
         };
         div()
             .flex()

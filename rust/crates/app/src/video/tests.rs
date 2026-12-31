@@ -2,15 +2,17 @@
 //! picture and file here is made up: nothing is captured, listed, played or fetched.
 
 use super::*;
-use crate::{calls::CallCenter, messages::parts::MediaKind};
+use crate::{calls::CallCenter, messages::parts::MediaKind, store::Store};
 use aaacord_session::calls::contract::{
-    CallCmd, CallSnapshot, CallState, CallTarget, CallUpdate, Phase, StreamPhase, StreamState,
+    CallCmd, CallSnapshot, CallState, CallTarget, CallUpdate, Participant, Phase, StreamPhase,
+    StreamState,
 };
 use aaacord_state::Settings;
 use aaacord_types::media::{CaptureKind, CaptureSource, Picture};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowVisibility, div, px, size,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, Modifiers,
+    ParentElement as _, Render, Styled as _, Task, TestAppContext, VisualTestContext, Window,
+    WindowVisibility, div, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -114,8 +116,9 @@ fn tag(command: &CallCmd) -> String {
         CallCmd::PauseStream(paused) => format!("pause {paused}"),
         CallCmd::StopStream => "stop".into(),
         CallCmd::Watch { owner } => format!("watch {owner}"),
-        CallCmd::StopWatching => "stop watching".into(),
-        CallCmd::StreamVolume(percent) => format!("volume {percent}"),
+        CallCmd::StopWatching { owner: None } => "stop watching all".into(),
+        CallCmd::StopWatching { owner: Some(owner) } => format!("stop watching {owner}"),
+        CallCmd::StreamVolume { owner, percent } => format!("volume {owner} {percent}"),
         other => format!("unexpected {other:?}"),
     }
 }
@@ -198,7 +201,7 @@ fn snapshot(sharing: Option<StreamState>, watching: Option<StreamState>) -> Call
     CallUpdate::Snapshot(Arc::new(CallSnapshot {
         call: Some(joined()),
         sharing,
-        watching,
+        watching: watching.into_iter().collect(),
         ..CallSnapshot::default()
     }))
 }
@@ -411,13 +414,11 @@ fn six_hundred_pictures_leave_one_image(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_hidden_window_is_not_redrawn_and_uploads_nothing(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
-    let center = rig.center.clone();
-    let (viewer, cx) =
-        cx.add_window_view(|window, cx| StreamViewer::new(center, "7".into(), "Mika", window, cx));
+    let (viewer, ref mut cx) = viewer(&rig, true, cx);
     rig.apply(snapshot(None, Some(stream("7", StreamPhase::Live))), cx);
-    rig.apply(CallUpdate::WatchedPicture(pixels(16, 9, 1)), cx);
+    rig.apply(watched_picture("7", 1), cx);
     draw(cx);
-    let picture = viewer.read_with(cx, |viewer, _| viewer.picture().clone());
+    let picture = viewer.read_with(cx, |viewer, _| viewer.picture("7").unwrap().clone());
     let uploads = picture.read_with(cx, |p, _| p.uploads());
     assert_eq!(uploads, 1);
     cx.simulate_visibility_change(WindowVisibility::Hidden);
@@ -425,7 +426,7 @@ fn a_hidden_window_is_not_redrawn_and_uploads_nothing(cx: &mut TestAppContext) {
     let views = notifications(&viewer, cx);
     let pictures = notifications(&picture, cx);
     for n in 2..12 {
-        rig.apply(CallUpdate::WatchedPicture(pixels(16, 9, n)), cx);
+        rig.apply(watched_picture("7", n), cx);
     }
     assert_eq!((views.get(), pictures.get()), (0, 0));
     assert_eq!(picture.read_with(cx, |p, _| p.uploads()), 1);
@@ -650,87 +651,409 @@ fn without_an_engine_everything_is_disabled_and_nothing_is_sent(cx: &mut TestApp
         picker.refresh(cx);
         picker.confirm(cx);
     });
-    let center = rig.center.clone();
-    let (viewer, cx) =
-        cx.add_window_view(|window, cx| StreamViewer::new(center, "7".into(), "Mika", window, cx));
-    draw(cx);
+    let (viewer, ref mut cx) = viewer(&rig, true, cx);
     viewer.update(cx, |viewer, cx| {
-        viewer.watch(cx);
-        viewer.set_volume(10, cx);
-        assert_eq!(viewer.state(cx), ViewerState::Unavailable);
-        assert_eq!(viewer.volume(), 100, "nothing is faked");
+        viewer.set_volume("7", 10, cx);
+        assert_eq!(viewer.state("7", cx), ViewerState::Unavailable);
+        assert_eq!(viewer.volume_of("7"), Some(100), "nothing is faked");
     });
     assert!(rig.take().is_empty());
 }
 
 // ---- stream viewer ----
 
-fn viewer(rig: &Rig, cx: &mut TestAppContext) -> (Entity<StreamViewer>, VisualTestContext) {
-    let center = rig.center.clone();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| StreamViewer::new(center, "7".into(), "Mika", window, cx));
+fn watched_picture(owner: &str, value: u8) -> CallUpdate {
+    CallUpdate::WatchedPicture {
+        owner: owner.into(),
+        picture: pixels(16, 9, value),
+    }
+}
+
+fn store(cx: &mut TestAppContext) -> Entity<Store> {
+    cx.new(|_| Store::demo(Settings::default(), None))
+}
+
+/// A viewer in a window of its usual size, with the stream of "7" asked for if `asked`.
+fn viewer(
+    rig: &Rig,
+    asked: bool,
+    cx: &mut TestAppContext,
+) -> (Entity<StreamViewer>, VisualTestContext) {
+    let (store, center) = (store(cx), rig.center.clone());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = StreamViewer::new(store, center, Look::default(), window, cx);
+        if asked {
+            view.show("7".into(), window, cx);
+        }
+        view
+    });
     cx.simulate_resize(size(px(784.), px(540.)));
     draw(cx);
     (view, cx.clone())
 }
 
+/// Two people share, one more is in the call, and the listed streams are watched.
+fn crowd(watching: &[&str]) -> CallUpdate {
+    let person = |id: &str, streaming| Participant {
+        id: id.into(),
+        speaking: false,
+        muted: false,
+        deafened: false,
+        streaming,
+        volume: 100,
+    };
+    CallUpdate::Snapshot(Arc::new(CallSnapshot {
+        call: Some(CallState {
+            participants: vec![person("5", false), person("7", true), person("8", true)],
+            ..joined()
+        }),
+        watching: watching
+            .iter()
+            .map(|id| stream(id, StreamPhase::Live))
+            .collect(),
+        ..CallSnapshot::default()
+    }))
+}
+
+fn state(view: &Entity<StreamViewer>, owner: &str, cx: &mut VisualTestContext) -> ViewerState {
+    view.read_with(cx, |v, cx| v.state(owner, cx))
+}
+
+fn owners(view: &Entity<StreamViewer>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |v, _| v.owners().map(ToString::to_string).collect())
+}
+
+/// How wide a tile is drawn, or zero when it is not.
+fn wide(tile: &'static str, cx: &mut VisualTestContext) -> f32 {
+    draw(cx);
+    cx.debug_bounds(tile).map_or(0., |b| b.size.width.as_f32())
+}
+
+fn click(tile: &'static str, cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = cx.debug_bounds(tile).expect("a drawn tile");
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    draw(cx);
+}
+
 #[gpui::test]
 fn the_viewer_sends_exactly_what_the_user_asks(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
-    let (view, ref mut cx) = viewer(&rig, cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
     assert!(rig.take().is_empty(), "opening sends nothing");
-    view.update(cx, |view, cx| view.watch(cx));
-    assert_eq!(rig.take(), ["watch 7"]);
+    assert_eq!(state(&view, "7", cx), ViewerState::Waiting);
     rig.apply(snapshot(None, Some(stream("7", StreamPhase::Live))), cx);
-    assert_eq!(
-        view.read_with(cx, |v, cx| v.state(cx)),
-        ViewerState::Waiting
-    );
-    rig.apply(CallUpdate::WatchedPicture(pixels(16, 9, 3)), cx);
-    assert_eq!(view.read_with(cx, |v, cx| v.state(cx)), ViewerState::Live);
+    assert_eq!(state(&view, "7", cx), ViewerState::Waiting);
+    rig.apply(watched_picture("7", 3), cx);
+    assert_eq!(state(&view, "7", cx), ViewerState::Live);
     rig.apply(snapshot(None, Some(stream("7", StreamPhase::Paused))), cx);
-    assert_eq!(view.read_with(cx, |v, cx| v.state(cx)), ViewerState::Paused);
+    assert_eq!(state(&view, "7", cx), ViewerState::Paused);
     draw(cx);
     cx.simulate_keystrokes("m");
     cx.simulate_keystrokes("m");
-    view.update(cx, |view, cx| view.set_volume(500, cx));
-    assert_eq!(rig.take(), ["volume 0", "volume 100", "volume 200"]);
+    view.update(cx, |view, cx| view.set_volume("7", 500, cx));
+    assert_eq!(rig.take(), ["volume 7 0", "volume 7 100", "volume 7 200"]);
     cx.simulate_keystrokes("escape");
-    assert_eq!(rig.take(), ["stop watching"]);
+    assert_eq!(rig.take(), ["stop watching all"]);
     close(view, cx);
     assert!(rig.take().is_empty(), "not stopped twice");
 }
 
 #[gpui::test]
-fn closing_the_viewer_stops_watching(cx: &mut TestAppContext) {
+fn closing_the_viewer_stops_every_stream(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
-    let (view, ref mut cx) = viewer(&rig, cx);
-    rig.apply(snapshot(None, Some(stream("7", StreamPhase::Live))), cx);
+    let (view, ref mut cx) = viewer(&rig, false, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
     close(view, cx);
-    assert_eq!(rig.take(), ["stop watching"]);
+    assert_eq!(rig.take(), ["stop watching all"]);
 }
 
 #[gpui::test]
-fn an_ended_stream_says_so_and_another_owners_is_left_alone(cx: &mut TestAppContext) {
+fn the_view_closes_with_its_last_stream(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
-    let (view, ref mut cx) = viewer(&rig, cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
     let events = record::<_, ViewerEvent>(&view, cx);
-    rig.apply(snapshot(None, Some(stream("7", StreamPhase::Live))), cx);
-    rig.apply(CallUpdate::WatchedPicture(pixels(16, 9, 3)), cx);
-    rig.apply(snapshot(None, Some(stream("8", StreamPhase::Live))), cx);
-    rig.apply(CallUpdate::WatchedPicture(pixels(16, 9, 4)), cx);
-    assert_eq!(view.read_with(cx, |v, cx| v.state(cx)), ViewerState::Ended);
+    rig.apply(crowd(&["7", "8"]), cx);
+    rig.apply(watched_picture("7", 3), cx);
+    rig.apply(crowd(&["8"]), cx);
+    assert_eq!(owners(&view, cx), ["8"]);
+    assert!(events.borrow().is_empty(), "the other carries on");
+    // The large stream went, so the one that is left takes its place.
+    assert!(wide("stream-8", cx) > 700.);
+    rig.apply(crowd(&[]), cx);
+    assert_eq!(state(&view, "8", cx), ViewerState::Ended);
     assert_eq!(*events.borrow(), [ViewerEvent::Ended]);
-    let picture = view.read_with(cx, |v, _| v.picture().clone());
-    assert_eq!(picture.read_with(cx, |p, _| p.picture_size()), None);
     close(view, cx);
     assert!(rig.take().is_empty());
 }
 
 #[gpui::test]
+fn one_stream_is_large_and_the_others_are_small_until_switched(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    let large = wide("stream-7", cx);
+    let small = wide("stream-8", cx);
+    assert!(large > 700., "{large}");
+    assert!(small > 50. && small < 200., "{small}");
+    assert!(wide("person-5", cx) < 200.);
+
+    // A click changes places.
+    click("stream-8", cx);
+    assert_eq!((wide("stream-8", cx), wide("stream-7", cx)), (large, small));
+    // Another on the large one shows everything the same size, and so does G.
+    click("stream-8", cx);
+    let same = wide("stream-8", cx);
+    assert_eq!(same, wide("stream-7", cx));
+    assert_eq!(same, wide("person-5", cx));
+    assert!(same > small && same < large);
+    cx.simulate_keystrokes("g");
+    assert_eq!(wide("stream-7", cx), large);
+
+    // Two large ones side by side, and back.
+    view.update(cx, |v, cx| v.toggle_beside(Tile::Stream("8".into()), cx));
+    let beside = wide("stream-7", cx);
+    assert_eq!(beside, wide("stream-8", cx));
+    assert!(beside > 300. && beside < large, "{beside}");
+    assert!(wide("person-5", cx) < 200.);
+    view.update(cx, |v, cx| v.toggle_beside(Tile::Stream("7".into()), cx));
+    assert_eq!(wide("stream-8", cx), large);
+
+    // Whoever shares is there as their stream only.
+    assert_eq!(wide("person-8", cx), 0.);
+    // A person can be the large one as well.
+    click("person-5", cx);
+    assert_eq!(wide("person-5", cx), large);
+    // Hiding the people leaves a stream in its place.
+    view.update(cx, |v, cx| v.toggle_people(cx));
+    assert_eq!(wide("person-5", cx), 0.);
+    assert_eq!(wide("stream-7", cx), large);
+    assert!(rig.take().is_empty(), "arranging sends nothing");
+}
+
+#[gpui::test]
+fn a_double_click_takes_the_clicked_stream_to_full_screen(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    draw(cx);
+    let at = cx.debug_bounds("stream-7").expect("drawn").center();
+    let press = |count, cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            click_count: count,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            click_count: count,
+            ..Default::default()
+        });
+        draw(cx);
+    };
+    press(1, cx);
+    press(2, cx);
+    assert!(cx.update(|window, _| window.is_fullscreen()));
+    let focus = view.read_with(cx, |v, _| v.look().focus.clone());
+    assert_eq!(focus, [Tile::Stream("7".into())], "not all of them");
+}
+
+#[gpui::test]
+fn tiles_change_places_from_the_keyboard(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    init(cx);
+    let (store, center) = (store(cx), rig.center.clone());
+    let slot = Rc::new(RefCell::new(None));
+    let made = slot.clone();
+    // Tab belongs to the root view.
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| StreamViewer::new(store, center, Look::default(), window, cx));
+        *made.borrow_mut() = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let view: Entity<StreamViewer> = slot.take().expect("a view");
+    cx.simulate_resize(size(px(784.), px(540.)));
+    rig.apply(crowd(&["7", "8"]), cx);
+    view.update(cx, |v, cx| v.toggle_grid(cx));
+    let large = wide("stream-7", cx);
+    view.update(cx, |v, cx| v.toggle_grid(cx));
+    assert!(wide("stream-8", cx) < large);
+    // Past the bar's three buttons and the first tile. Nothing unseen is in between.
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+    }
+    let press = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        // Clicks come on release, which `simulate_keystrokes` does not send.
+        let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    };
+    press(cx);
+    assert_eq!(wide("stream-8", cx), large);
+    // The tile kept the keyboard, and so did the view.
+    press(cx);
+    assert!(wide("stream-8", cx) < large);
+    cx.simulate_keystrokes("g");
+    view.update(cx, |v, cx| v.toggle_focus(Tile::Stream("8".into()), cx));
+    assert!(wide("stream-7", cx) < 200.);
+}
+
+#[gpui::test]
+fn a_stream_that_is_not_watched_is_offered_and_asked_for_once(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    let events = record::<_, ViewerEvent>(&view, cx);
+    rig.apply(crowd(&["7"]), cx);
+    let tile = {
+        draw(cx);
+        cx.debug_bounds("stream-8").expect("an offered stream")
+    };
+    // Nothing happens by pointing at it.
+    cx.simulate_mouse_move(tile.center(), None, Modifiers::default());
+    assert!(events.borrow().is_empty());
+    // The button is over the name.
+    let button = gpui::point(tile.center().x, tile.top() + px(14.));
+    cx.simulate_click(button, Modifiers::default());
+    assert_eq!(*events.borrow(), [ViewerEvent::Watch("8".into())]);
+    assert!(rig.take().is_empty(), "the host sends it");
+    view.update_in(cx, |v, window, cx| v.show("8".into(), window, cx));
+    assert_eq!(owners(&view, cx), ["7", "8"]);
+    assert!(wide("stream-8", cx) > 700.);
+    // Refused: it goes, and the first one is back.
+    rig.apply(CallUpdate::Failed("This stream is full.".into()), cx);
+    assert_eq!(owners(&view, cx), ["7"]);
+    assert!(wide("stream-7", cx) > 700.);
+    assert!(!events.borrow().contains(&ViewerEvent::Ended));
+}
+
+#[gpui::test]
+fn streams_are_stopped_and_muted_one_by_one(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    let events = record::<_, ViewerEvent>(&view, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    draw(cx);
+    // The bar is about the large one.
+    cx.simulate_keystrokes("m");
+    assert_eq!(rig.take(), ["volume 7 0"]);
+    // Without one, it is about all of them: first silence, then sound.
+    cx.simulate_keystrokes("escape");
+    assert!(rig.take().is_empty(), "one key press never stops several");
+    cx.simulate_keystrokes("m");
+    assert_eq!(rig.take(), ["volume 8 0"]);
+    cx.simulate_keystrokes("m");
+    assert_eq!(rig.take(), ["volume 7 100", "volume 8 100"]);
+    cx.simulate_keystrokes("escape");
+    assert!(rig.take().is_empty());
+
+    view.update(cx, |v, cx| v.stop("7", cx));
+    assert_eq!(rig.take(), ["stop watching 7"]);
+    // A snapshot from before the engine heard does not bring it back.
+    rig.apply(crowd(&["7", "8"]), cx);
+    assert_eq!(owners(&view, cx), ["8"]);
+    rig.apply(crowd(&["8"]), cx);
+    assert!(events.borrow().is_empty());
+    // Asked for again, it is shown again.
+    view.update_in(cx, |v, window, cx| v.show("7".into(), window, cx));
+    rig.apply(crowd(&["8", "7"]), cx);
+    assert_eq!(owners(&view, cx), ["8", "7"]);
+    view.update(cx, |v, cx| {
+        v.stop("7", cx);
+        v.stop("8", cx);
+    });
+    assert_eq!(rig.take(), ["stop watching 7", "stop watching all"]);
+    assert_eq!(*events.borrow(), [ViewerEvent::Close]);
+}
+
+#[gpui::test]
+fn a_moved_view_keeps_its_arrangement_and_volumes(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    view.update(cx, |v, cx| {
+        v.set_volume("8", 40, cx);
+        v.toggle_mute("8", cx);
+        v.toggle_people(cx);
+        v.toggle_focus(Tile::Stream("8".into()), cx);
+    });
+    rig.take();
+    let look = view.read_with(cx, |v, _| v.look().clone());
+    view.update(cx, |v, _| v.detach());
+    close(view, cx);
+    assert!(rig.take().is_empty(), "the streams carry on");
+    let (store, center) = (store(cx), rig.center.clone());
+    let (view, cx) =
+        cx.add_window_view(|window, cx| StreamViewer::new(store, center, look, window, cx));
+    cx.simulate_resize(size(px(784.), px(540.)));
+    assert!(wide("stream-8", cx) > 700.);
+    assert_eq!(wide("person-5", cx), 0.);
+    assert_eq!(view.read_with(cx, |v, _| v.volume_of("8")), Some(0));
+    view.update(cx, |v, cx| v.toggle_mute("8", cx));
+    assert_eq!(rig.take(), ["volume 8 40"]);
+}
+
+#[gpui::test]
+fn full_screen_controls_come_with_the_pointer_and_go_when_it_rests(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    cx.update(|window, _| window.toggle_fullscreen());
+    draw(cx);
+    assert!(cx.update(|window, _| window.is_fullscreen()));
+    let awake = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.awake());
+    assert!(!awake(cx));
+    assert_eq!(wide("stream-8", cx), 0., "only the large stream");
+    let at = |x: f32| gpui::point(px(x), px(200.));
+    cx.simulate_mouse_move(at(100.), None, Modifiers::default());
+    assert!(awake(cx));
+    assert!(wide("stream-8", cx) > 0.);
+    cx.executor().advance_clock(AWAKE / 2);
+    cx.simulate_mouse_move(at(120.), None, Modifiers::default());
+    cx.executor().advance_clock(AWAKE / 2);
+    cx.run_until_parked();
+    assert!(awake(cx), "the pointer moved meanwhile");
+    cx.executor().advance_clock(AWAKE);
+    cx.run_until_parked();
+    assert!(!awake(cx));
+    assert_eq!(wide("stream-8", cx), 0.);
+    cx.simulate_keystrokes("escape");
+    assert!(!cx.update(|window, _| window.is_fullscreen()));
+    assert!(rig.take().is_empty());
+}
+
+#[gpui::test]
+fn a_small_stream_uploads_fewer_pixels(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
+    rig.apply(crowd(&["7", "8"]), cx);
+    for owner in ["7", "8"] {
+        rig.apply(
+            CallUpdate::WatchedPicture {
+                owner: owner.into(),
+                picture: pixels(1280, 720, 5),
+            },
+            cx,
+        );
+    }
+    let height = |owner: &str, cx: &mut VisualTestContext| {
+        draw(cx);
+        let picture = view.read_with(cx, |v, _| v.picture(owner).expect("watched").clone());
+        picture.read_with(cx, |p, _| p.image().expect("drawn").size(0).height.0)
+    };
+    assert_eq!(height("7", cx), 720);
+    assert!(height("8", cx) < 400);
+    // Made large, the same picture is sharp at once.
+    view.update(cx, |v, cx| v.toggle_focus(Tile::Stream("8".into()), cx));
+    assert_eq!(height("8", cx), 720);
+    assert!(height("7", cx) < 400);
+}
+
+#[gpui::test]
 fn placement_choices_are_reported_to_the_host(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
-    let (view, ref mut cx) = viewer(&rig, cx);
+    let (view, ref mut cx) = viewer(&rig, true, cx);
     let events = record::<_, ViewerEvent>(&view, cx);
     view.update(cx, |view, cx| view.toggle_placements(cx));
     draw(cx);

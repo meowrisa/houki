@@ -1,10 +1,10 @@
-//! Go Live: our own share, the preview before it and the one stream we watch.
+//! Go Live: our own share, the preview before it and the streams we watch.
 //!
 //! Each share or watch is a second voice connection run through the same supervision as
 //! the call. It is opened only by a user command, never retried, and ends with its call.
 
 use super::capture::{Feed, Hold, Picker};
-use super::contract::{CallCmd, CallTarget, Phase, StreamPhase, StreamState};
+use super::contract::{CallCmd, CallTarget, MAX_WATCHED, Phase, StreamPhase, StreamState};
 use super::deps::{AnyConnector, AnyDatagrams, StreamRequest};
 use super::engine::{Outbound, Report, State, now};
 use super::supervise;
@@ -151,7 +151,7 @@ pub(super) struct Streams {
     next: u64,
     preview: Option<Feed>,
     share: Option<Share>,
-    watch: Option<Watching>,
+    watches: Vec<Watching>,
     pub picker: Picker,
     /// Channels whose permissions forbid sharing.
     denied: HashSet<Id>,
@@ -168,30 +168,39 @@ impl Streams {
 
     /// Something of ours is running or has a join timer armed.
     pub fn active(&self) -> bool {
-        self.preview.is_some() || self.share.is_some() || self.watch.is_some()
+        self.preview.is_some() || self.share.is_some() || !self.watches.is_empty()
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        let share = self.share.as_ref().and_then(|s| s.link.as_ref());
-        let watch = self.watch.as_ref().map(|w| &w.link);
-        [share, watch]
-            .into_iter()
-            .flatten()
-            .filter_map(|link| link.deadline)
-            .min()
+        self.links().filter_map(|link| link.deadline).min()
     }
 
     pub fn previewing(&self) -> Option<CaptureSource> {
         self.preview.as_ref().map(|feed| feed.source.clone())
     }
 
-    fn link(&mut self, id: u64) -> Option<&mut Link> {
-        let share = self.share.as_mut().and_then(|s| s.link.as_mut());
-        let watch = self.watch.as_mut().map(|w| &mut w.link);
-        [share, watch]
+    /// Our share's connection and every watched one.
+    fn links(&self) -> impl Iterator<Item = &Link> {
+        let share = self.share.as_ref().and_then(|s| s.link.as_ref());
+        share
             .into_iter()
-            .flatten()
-            .find(|link| link.id == id)
+            .chain(self.watches.iter().map(|w| &w.link))
+    }
+
+    fn links_mut(&mut self) -> impl Iterator<Item = &mut Link> {
+        let share = self.share.as_mut().and_then(|s| s.link.as_mut());
+        let watches = self.watches.iter_mut().map(|w| &mut w.link);
+        share.into_iter().chain(watches)
+    }
+
+    fn link(&mut self, id: u64) -> Option<&mut Link> {
+        self.links_mut().find(|link| link.id == id)
+    }
+
+    fn watch(&mut self, owner: &str) -> Option<&mut Watching> {
+        self.watches
+            .iter_mut()
+            .find(|w| &**w.link.join.owner() == owner)
     }
 
     fn sharing(&self, id: u64) -> bool {
@@ -245,8 +254,13 @@ impl State {
             CallCmd::PauseStream(paused) => self.pause_stream(paused),
             CallCmd::StopStream => self.end_share(None),
             CallCmd::Watch { owner } => self.watch_stream(owner),
-            CallCmd::StopWatching => self.end_watch(None),
-            CallCmd::StreamVolume(percent) => self.stream_volume(percent),
+            CallCmd::StopWatching { owner: None } => self.end_watches(),
+            CallCmd::StopWatching { owner: Some(owner) } => {
+                if let Some(id) = self.streams.watch(&owner).map(|w| w.link.id) {
+                    self.end_watch(id, None);
+                }
+            }
+            CallCmd::StreamVolume { owner, percent } => self.stream_volume(&owner, percent),
             _ => {}
         }
     }
@@ -402,22 +416,25 @@ impl State {
         let Some((credentials, _)) = self.joined() else {
             return self.fail("Join this voice channel to watch.");
         };
-        let watching = self.streams.watch.as_ref();
-        if owner == self.self_id || watching.is_some_and(|w| *w.link.join.owner() == owner) {
+        if owner == self.self_id || self.streams.watch(&owner).is_some() {
             return;
         }
         if !self.streaming(&owner) {
             return self.fail(ENDED);
         }
-        let Some(mut link) = self.open_link(&credentials, owner) else {
+        if self.streams.watches.len() >= MAX_WATCHED {
+            return self.fail(&format!(
+                "You can watch {MAX_WATCHED} streams at once. Stop one first."
+            ));
+        }
+        let Some(mut link) = self.open_link(&credentials, owner.clone()) else {
             return self.fail(OPEN_FAILED);
         };
-        self.end_watch(None);
         link.deadline = Some(now() + STREAM_JOIN_TIMEOUT);
         let (id, key) = (link.id, link.join.key().to_owned());
         let pictures = PictureSlot::new();
-        let forward = self.forward(id, pictures.clone());
-        self.streams.watch = Some(Watching {
+        let forward = self.forward(id, owner, pictures.clone());
+        self.streams.watches.push(Watching {
             link,
             pictures,
             forward,
@@ -429,19 +446,20 @@ impl State {
         self.stream_request(id, Purpose::Open, StreamRequest::Watch { key });
     }
 
-    fn forward(&self, stream: u64, screen: PictureSlot) -> JoinHandle<()> {
+    fn forward(&self, stream: u64, owner: Id, slot: PictureSlot) -> JoinHandle<()> {
         let pictures = self.updates.pictures();
-        let epoch = self.updates.retire(Screen::Watched);
+        let screen = Screen::Watched(owner);
+        let epoch = self.updates.renew(screen.clone());
         let report = self.report.clone();
         tokio::spawn(async move {
             let mut size = None;
             loop {
-                screen.changed().await;
-                let Some(picture) = screen.take() else {
+                slot.changed().await;
+                let Some(picture) = slot.take() else {
                     continue;
                 };
                 let next = Some((picture.width, picture.height));
-                pictures.offer(Screen::Watched, epoch, picture);
+                pictures.offer(&screen, epoch, picture);
                 if next != size {
                     size = next;
                     if let Some(size) = size {
@@ -501,9 +519,9 @@ impl State {
         }
     }
 
-    fn stream_volume(&mut self, percent: i32) {
+    fn stream_volume(&mut self, owner: &str, percent: i32) {
         let percent = percent.clamp(0, 200);
-        let Some(watch) = &mut self.streams.watch else {
+        let Some(watch) = self.streams.watch(owner) else {
             return;
         };
         watch.volume = percent;
@@ -524,13 +542,8 @@ impl State {
     fn end_stream(&mut self, stream: u64, why: &str) {
         if self.streams.sharing(stream) {
             self.end_share(Some(why));
-        } else if self
-            .streams
-            .watch
-            .as_ref()
-            .is_some_and(|w| w.link.id == stream)
-        {
-            self.end_watch(Some(why));
+        } else {
+            self.end_watch(stream, Some(why));
         }
     }
 
@@ -549,12 +562,21 @@ impl State {
         }
     }
 
-    pub fn end_watch(&mut self, why: Option<&str>) {
-        let Some(mut watch) = self.streams.watch.take() else {
+    fn end_watches(&mut self) {
+        while let Some(id) = self.streams.watches.first().map(|w| w.link.id) {
+            self.end_watch(id, None);
+        }
+    }
+
+    fn end_watch(&mut self, stream: u64, why: Option<&str>) {
+        let watches = &mut self.streams.watches;
+        let Some(at) = watches.iter().position(|w| w.link.id == stream) else {
             return;
         };
+        let mut watch = watches.remove(at);
         watch.forward.abort();
-        self.updates.retire(Screen::Watched);
+        self.updates
+            .retire(&Screen::Watched(watch.link.join.owner().clone()));
         watch.pictures.clear();
         watch.link.deadline = None;
         let control = watch.link.control.take();
@@ -590,16 +612,11 @@ impl State {
 
     /// The call ended: no stream or preview outlives it, and nothing is sent for them.
     pub fn end_streams(&mut self) {
-        if let Some(share) = &mut self.streams.share
-            && let Some(link) = &mut share.link
-        {
+        for link in self.streams.links_mut() {
             link.join.parent_left();
         }
-        if let Some(watch) = &mut self.streams.watch {
-            watch.link.join.parent_left();
-        }
         self.end_share(None);
-        self.end_watch(None);
+        self.end_watches();
         self.end_preview();
         self.streams.deleting.clear();
     }
@@ -632,28 +649,22 @@ impl State {
     /// They carry voice tokens.
     pub fn stream_dispatch(&mut self, kind: &str, data: &Value) {
         let key = data.get("stream_key").and_then(Value::as_str).unwrap_or("");
-        let share = self.streams.share.as_mut().and_then(|s| s.link.as_mut());
-        let watch = self.streams.watch.as_mut().map(|w| &mut w.link);
-        let link = [share, watch]
-            .into_iter()
-            .flatten()
-            .find(|l| l.join.key() == key);
+        let link = self.streams.links().find(|l| l.join.key() == key);
+        let (id, created) = (link.map(|l| l.id), link.is_some_and(|l| l.created));
         if kind == "STREAM_DELETE"
             && self.streams.deleting.remove(key)
-            && link
-                .as_ref()
-                .is_none_or(|l| !l.created && plain_delete(data))
+            && (id.is_none() || !created && plain_delete(data))
         {
             // The answer to our own close, arriving after the stream was opened again.
             return;
         }
-        let Some(link) = link else {
-            return;
-        };
-        if kind == "STREAM_CREATE" {
-            link.created = true;
+        if kind == "STREAM_CREATE" && id.is_some() {
             self.streams.deleting.remove(key);
         }
+        let Some(link) = id.and_then(|id| self.streams.link(id)) else {
+            return;
+        };
+        link.created |= kind == "STREAM_CREATE";
         let paused = link.join.paused();
         let id = link.id;
         match link.join.receive(kind, data) {
@@ -695,7 +706,9 @@ impl State {
                 sound: share.input.clone(),
             }
         } else {
-            let (Some(watch), Some(media)) = (&self.streams.watch, &self.media) else {
+            let watches = &self.streams.watches;
+            let watch = watches.iter().find(|w| w.link.id == stream);
+            let (Some(watch), Some(media)) = (watch, &self.media) else {
                 return;
             };
             StreamRole::Watch {
@@ -768,9 +781,8 @@ impl State {
                 result,
             } => self.stream_sent(stream, purpose, result),
             Event::Size { stream, size } => {
-                if let Some(watch) = &mut self.streams.watch
-                    && watch.link.id == stream
-                {
+                let mut watches = self.streams.watches.iter_mut();
+                if let Some(watch) = watches.find(|w| w.link.id == stream) {
                     watch.size = Some(size);
                 }
             }
@@ -825,9 +837,10 @@ impl State {
             }
             link.status = status;
             self.follow_sound();
-        } else if let Some(watch) = &mut self.streams.watch
-            && watch.link.id == stream
-        {
+        } else if let Some(watch) = {
+            let mut watches = self.streams.watches.iter_mut();
+            watches.find(|w| w.link.id == stream)
+        } {
             watch.seen |= status.showing;
             watch.link.status = status;
         }
@@ -923,11 +936,9 @@ impl State {
     }
 
     pub fn streams_timer(&mut self, time: Instant) {
-        let share = self.streams.share.as_ref().and_then(|s| s.link.as_ref());
-        let watch = self.streams.watch.as_ref().map(|w| &w.link);
-        let late: Vec<u64> = [share, watch]
-            .into_iter()
-            .flatten()
+        let late: Vec<u64> = self
+            .streams
+            .links()
             .filter(|l| l.deadline.is_some_and(|at| time >= at))
             .map(|l| l.id)
             .collect();
@@ -938,20 +949,21 @@ impl State {
 
     /// Follows the call: who still shares, and the server's mute and deafen.
     pub fn sync_streams(&mut self) {
-        if let Some(watch) = &self.streams.watch
-            && !self.streaming(watch.link.join.owner())
-        {
-            self.end_watch(Some(ENDED));
+        let watches = self.streams.watches.iter();
+        let ended: Vec<u64> = watches
+            .filter(|w| !self.streaming(w.link.join.owner()))
+            .map(|w| w.link.id)
+            .collect();
+        for stream in ended {
+            self.end_watch(stream, Some(ENDED));
         }
         let Some(gate) = self.calls.gate() else {
             return;
         };
         let next = (gate.server_muted, gate.server_deafened);
-        let share = self.streams.share.as_ref().and_then(|s| s.link.as_ref());
-        let watch = self.streams.watch.as_ref().map(|w| &w.link);
-        let stale: Vec<u64> = [share, watch]
-            .into_iter()
-            .flatten()
+        let stale: Vec<u64> = self
+            .streams
+            .links()
             .filter(|l| l.control.is_some() && l.restrictions != next)
             .map(|l| l.id)
             .collect();
@@ -971,10 +983,10 @@ impl State {
 
     /// Notices stream sound arriving in the call's mixer. Sampled with the meters.
     pub fn hear_stream(&mut self) {
-        let (Some(watch), Some(media)) = (&mut self.streams.watch, &self.media) else {
+        let Some(media) = &self.media else {
             return;
         };
-        if !watch.heard {
+        for watch in self.streams.watches.iter_mut().filter(|w| !w.heard) {
             let track = format!("stream:{}", watch.link.join.owner());
             let mixer = media.audio.mixer();
             let mixer = mixer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -983,7 +995,7 @@ impl State {
     }
 
     /// What we share and what we watch.
-    pub fn stream_states(&self) -> (Option<StreamState>, Option<StreamState>) {
+    pub fn stream_states(&self) -> (Option<StreamState>, Vec<StreamState>) {
         let sharing = self.streams.share.as_ref().map(|share| {
             let link = share.link.as_ref();
             let status = link.map(|l| &l.status);
@@ -1007,7 +1019,7 @@ impl State {
             .calls
             .gate()
             .is_some_and(|g| g.deafened || g.server_deafened);
-        let watching = self.streams.watch.as_ref().map(|watch| {
+        let watching = self.streams.watches.iter().map(|watch| {
             let paused = watch.link.join.paused();
             StreamState {
                 owner: watch.link.join.owner().clone(),
@@ -1022,7 +1034,7 @@ impl State {
                 size: watch.size,
             }
         });
-        (sharing, watching)
+        (sharing, watching.collect())
     }
 }
 

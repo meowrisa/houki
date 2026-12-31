@@ -752,7 +752,7 @@ impl Shell {
                     topmost: true,
                 },
                 move |_, cx| cx.new(|_| alerts::ToastView::new(initial)),
-                |this, window, host, view, cx| {
+                |this, window, view, cx| {
                     if let Some(entity) = view.upgrade() {
                         cx.subscribe(&entity, |this, _, event: &alerts::ToastEvent, cx| {
                             this.toast_dismiss = None;
@@ -770,7 +770,7 @@ impl Shell {
                         })
                         .detach();
                     }
-                    this.toast = Pane::Window { window, host, view };
+                    this.toast = Pane::Window { window, view };
                 },
                 cx,
             );
@@ -1637,7 +1637,7 @@ impl Render for Shell {
                     }
                     tiling::TileContent::Viewer => {
                         let view = this.docked_tool_view(&slot.content)?;
-                        ("Stream".into(), None, view.into_any_element())
+                        ("Streams".into(), None, view.into_any_element())
                     }
                 };
             let tile_id = if tertiary {

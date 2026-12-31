@@ -6,10 +6,13 @@ use crate::server::{Server, lock};
 use crate::support::*;
 use aaacord_net::{Error, Rejection};
 use aaacord_session::calls::StreamRequest;
-use aaacord_session::calls::contract::{CallCmd, CallUpdate, Phase, StreamPhase, StreamState};
+use aaacord_session::calls::contract::{
+    CallCmd, CallUpdate, MAX_WATCHED, Phase, StreamPhase, StreamState,
+};
 use aaacord_session::transport::TransportGuard;
 use aaacord_state::settings::ShareOptions;
 use aaacord_types::Access;
+use aaacord_voice::stream::STREAM_JOIN_TIMEOUT;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 
@@ -47,7 +50,27 @@ fn sharing(client: &mut Client) -> Option<StreamState> {
 }
 
 fn watching(client: &mut Client) -> Option<StreamState> {
-    client.snapshot().watching.clone()
+    client.snapshot().watching.first().cloned()
+}
+
+/// Whose streams are watched, oldest first.
+fn watched(client: &mut Client) -> Vec<String> {
+    let snapshot = client.snapshot();
+    let owners = snapshot.watching.iter().map(|w| w.owner.to_string());
+    owners.collect()
+}
+
+fn stop_watching(owner: Option<&str>) -> CallCmd {
+    CallCmd::StopWatching {
+        owner: owner.map(Into::into),
+    }
+}
+
+fn volume(owner: &str, percent: i32) -> CallCmd {
+    CallCmd::StreamVolume {
+        owner: owner.into(),
+        percent,
+    }
 }
 
 fn sharing_phase(client: &mut Client) -> Option<StreamPhase> {
@@ -65,7 +88,7 @@ fn pictures(client: &mut Client, watched: bool) -> Vec<u8> {
         .seen
         .iter()
         .filter_map(|u| match u {
-            CallUpdate::WatchedPicture(p) if watched => Some(p.bgra()[0]),
+            CallUpdate::WatchedPicture { picture: p, .. } if watched => Some(p.bgra()[0]),
             CallUpdate::SharedPicture(p) if !watched => Some(p.bgra()[0]),
             _ => None,
         })
@@ -249,9 +272,9 @@ async fn stream_sound_is_announced_again_after_a_server_mute_is_lifted() {
         }
     }
     assert!(watching(&mut peer).unwrap().sound);
-    peer.send(CallCmd::StreamVolume(0)).await;
+    peer.send(volume(ME, 0)).await;
     assert!(!watching(&mut peer).unwrap().sound);
-    peer.send(CallCmd::StreamVolume(500)).await;
+    peer.send(volume(ME, 500)).await;
     assert!(watching(&mut peer).unwrap().sound);
 
     let moderate = |mute| {
@@ -629,13 +652,70 @@ async fn watching_needs_a_call_and_someone_sharing() {
     assert_eq!(me.signal.streams().len(), 1);
     assert_eq!(&*watching(&mut me).unwrap().owner, PEER);
     me.send(watch(THIRD)).await;
-    assert_eq!(&*watching(&mut me).unwrap().owner, THIRD);
-    assert_eq!(deletes(&me), 1, "the first one is closed");
-    me.send(CallCmd::StopWatching).await;
-    assert_eq!(watching(&mut me), None);
+    assert_eq!(watched(&mut me), [PEER, THIRD]);
+    assert_eq!(deletes(&me), 0, "the first one carries on");
+    me.send(stop_watching(None)).await;
+    assert!(watched(&mut me).is_empty());
     assert_eq!(deletes(&me), 2);
-    me.send(CallCmd::StreamVolume(10)).await;
+    me.send(volume(PEER, 10)).await;
     assert_eq!(me.failures().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn streams_watched_together_end_one_by_one() {
+    let server = server();
+    let mut me = joined(&server).await;
+    // The stream server never answers, so only the bookkeeping is seen.
+    me.signal.mute_streams.store(true, Ordering::SeqCst);
+    let owners: Vec<String> = (0..=MAX_WATCHED).map(|n| (201 + n).to_string()).collect();
+    for owner in &owners {
+        streams_now(&me, owner, true);
+        me.send(watch(owner)).await;
+    }
+    assert_eq!(watched(&mut me), owners[..MAX_WATCHED]);
+    assert_eq!(
+        me.failures(),
+        ["You can watch 4 streams at once. Stop one first."]
+    );
+    assert_eq!(me.signal.streams().len(), MAX_WATCHED);
+
+    // Stopped by us.
+    me.send(stop_watching(Some(&owners[1]))).await;
+    assert_eq!(watched(&mut me), [&*owners[0], &owners[2], &owners[3]]);
+    assert_eq!(deletes(&me), 1);
+    me.send(stop_watching(Some(&owners[1]))).await;
+    assert_eq!(deletes(&me), 1, "not stopped twice");
+    // Refused by the server.
+    me.signal.dispatch(
+        "STREAM_DELETE",
+        json!({ "stream_key": format!("guild:{GUILD}:{ROOM}:{}", owners[2]), "reason": "stream_full" }),
+    );
+    settle().await;
+    assert_eq!(watched(&mut me), [&*owners[0], &owners[3]]);
+    // Ended by its owner.
+    streams_now(&me, &owners[0], false);
+    settle().await;
+    assert_eq!(watched(&mut me), [&*owners[3]]);
+    assert_eq!(
+        me.failures()[1..],
+        ["This stream is full.", "Stream ended."]
+    );
+    // There is room again.
+    me.send(watch(&owners[4])).await;
+    assert_eq!(watched(&mut me), [&*owners[3], &owners[4]]);
+    // One that never connects goes alone.
+    wait(1_000).await;
+    me.send(watch(&owners[1])).await;
+    let limit = u64::try_from(STREAM_JOIN_TIMEOUT.as_millis()).unwrap();
+    wait(limit - 500).await;
+    assert_eq!(watched(&mut me), [&*owners[1]]);
+
+    let before = deletes(&me);
+    me.send(CallCmd::Leave).await;
+    assert!(watched(&mut me).is_empty(), "nothing outlives the call");
+    assert_eq!(deletes(&me), before);
+    wait(60_000).await;
+    assert!(!me.calls.has_active_timer());
 }
 
 #[tokio::test(start_paused = true)]

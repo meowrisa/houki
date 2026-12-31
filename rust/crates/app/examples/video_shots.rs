@@ -22,14 +22,19 @@ mod shots {
         frame::{self, Frame},
         icons,
         messages::parts::MediaKind,
+        store::{Store, StoreEvent},
         theme,
         video::*,
     };
     use aaacord_session::calls::contract::{
-        CallSnapshot, CallState, CallTarget, CallUpdate, Phase, StreamPhase, StreamState,
+        CallSnapshot, CallState, CallTarget, CallUpdate, Participant, Phase, StreamPhase,
+        StreamState,
     };
     use aaacord_state::Settings;
-    use aaacord_types::media::{CaptureKind, CaptureSource, Picture};
+    use aaacord_types::{
+        RoomKind, VoiceMember,
+        media::{CaptureKind, CaptureSource, Picture},
+    };
     use gpui::{
         AnyView, App, AppContext as _, AsyncApp, Bounds, Context, Entity, FocusHandle, IntoElement,
         ParentElement as _, Render, SharedString, Styled as _, Window, WindowHandle, WindowOptions,
@@ -198,23 +203,125 @@ mod shots {
         center.update(cx, |center, cx| center.apply(update, cx));
     }
 
-    fn snapshot(
-        center: &Entity<CallCenter>,
-        sharing: Option<StreamState>,
-        watching: Option<StreamState>,
-        cx: &mut App,
-    ) {
+    fn snapshot(center: &Entity<CallCenter>, sharing: Option<StreamState>, cx: &mut App) {
         apply(
             center,
             CallUpdate::Snapshot(Arc::new(CallSnapshot {
                 call: Some(joined()),
                 sharing,
-                watching,
                 ..CallSnapshot::default()
             })),
             cx,
         );
     }
+
+    /// Who is in the lounge, and whether they share.
+    const LOUNGE: [(&str, &str, bool); 6] = [
+        ("9", "Local demo", false),
+        ("7", "Harper", true),
+        ("8", "Mika", true),
+        ("6", "nico", true),
+        ("5", "Tess", false),
+        ("4", "Rowan", false),
+    ];
+
+    /// A demo store whose lounge has these people in it.
+    fn lounge(cx: &mut App) -> Entity<Store> {
+        let store = cx.new(|_| Store::demo(Settings::default(), None));
+        store.update(cx, |store, cx| {
+            store.edit([StoreEvent::Sidebar], cx, |space, _| {
+                let mut channel = aaacord_types::Channel::new("2", "Lounge", RoomKind::Voice);
+                channel.guild_id = Some("studio".into());
+                space.add_channel("studio", channel);
+                let room = space.room_mut("2").expect("just added");
+                for (id, name, streaming) in LOUNGE {
+                    let member = VoiceMember {
+                        id: id.into(),
+                        name: name.into(),
+                        avatar: None,
+                        guild_id: Some("studio".into()),
+                        guild_avatar: None,
+                        muted: false,
+                        deafened: false,
+                        streaming,
+                    };
+                    room.listeners.insert(id.into(), member);
+                }
+            });
+        });
+        store
+    }
+
+    /// The lounge's call with these streams being watched.
+    fn crowd(center: &Entity<CallCenter>, watching: Vec<StreamState>, cx: &mut App) {
+        let person = |(id, _, streaming): (&str, &str, bool)| Participant {
+            id: id.into(),
+            speaking: id == "5",
+            muted: id == "4",
+            deafened: false,
+            streaming,
+            volume: 100,
+        };
+        let snapshot = CallSnapshot {
+            call: Some(CallState {
+                participants: LOUNGE.map(person).into(),
+                ..joined()
+            }),
+            watching,
+            ..CallSnapshot::default()
+        };
+        apply(center, CallUpdate::Snapshot(Arc::new(snapshot)), cx);
+    }
+
+    type Arrange = fn(&mut StreamViewer, &mut Context<StreamViewer>);
+
+    /// Name, window size, phase, whose streams, and what is done to the view.
+    type Scene = (
+        &'static str,
+        (f32, f32),
+        StreamPhase,
+        &'static [&'static str],
+        Arrange,
+    );
+
+    /// The stream view alone, small, with several streams, and with all of them alike.
+    const WATCHING: [Scene; 5] = [
+        (
+            "watch",
+            (420., 345.),
+            StreamPhase::Starting,
+            &["7"],
+            |_, _| {},
+        ),
+        (
+            "watch-live",
+            VIEWER_SIZE,
+            StreamPhase::Live,
+            &["7"],
+            |view, cx| view.toggle_people(cx),
+        ),
+        (
+            "watch-several",
+            VIEWER_SIZE,
+            StreamPhase::Live,
+            &["7", "8"],
+            |_, _| {},
+        ),
+        (
+            "watch-beside",
+            (1100., 540.),
+            StreamPhase::Live,
+            &["7", "8", "6"],
+            |view, cx| view.toggle_beside(Tile::Stream("8".into()), cx),
+        ),
+        (
+            "watch-grid",
+            VIEWER_SIZE,
+            StreamPhase::Live,
+            &["7", "8", "6"],
+            |view, cx| view.toggle_grid(cx),
+        ),
+    ];
 
     #[derive(Default)]
     struct StillEngine {
@@ -436,7 +543,7 @@ mod shots {
                 cx,
                 |window, cx| {
                     let center = center(cx);
-                    snapshot(&center, None, None, cx);
+                    snapshot(&center, None, cx);
                     let settings = Settings {
                         go_live_height: 1440,
                         go_live_fps: 60,
@@ -469,7 +576,7 @@ mod shots {
                 cx,
                 |window, cx| {
                     let center = center(cx);
-                    snapshot(&center, None, None, cx);
+                    snapshot(&center, None, cx);
                     let view =
                         cx.new(|cx| GoLiveView::new(center, &Settings::default(), window, cx));
                     (view, nothing())
@@ -485,7 +592,7 @@ mod shots {
                 cx,
                 |window, cx| {
                     let center = center(cx);
-                    snapshot(&center, None, None, cx);
+                    snapshot(&center, None, cx);
                     let c = center.clone();
                     let view = cx.new(|cx| GoLiveView::new(c, &Settings::default(), window, cx));
                     let source = sources()[3].clone();
@@ -493,7 +600,7 @@ mod shots {
                         view.chosen(source, window, cx);
                         view.go_live(cx);
                     });
-                    snapshot(&center, Some(stream("9", StreamPhase::Live, 3)), None, cx);
+                    snapshot(&center, Some(stream("9", StreamPhase::Live, 3)), cx);
                     let then: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
                         apply(&center, CallUpdate::SharedPicture(bars(1280, 720)), cx);
                     });
@@ -502,50 +609,41 @@ mod shots {
             )
             .await?;
 
-            shot(
-                name("watch"),
-                "Watch stream",
-                (420., 345.),
-                &out,
-                cx,
-                |window, cx| {
-                    let center = center(cx);
-                    let c = center.clone();
-                    let view = cx.new(|cx| StreamViewer::new(c, "7".into(), "Harper", window, cx));
-                    view.update(cx, |view, cx| view.set_volume(75, cx));
-                    snapshot(
-                        &center,
-                        None,
-                        Some(stream("7", StreamPhase::Starting, 0)),
-                        cx,
-                    );
-                    (view, nothing())
-                },
-            )
-            .await?;
-
-            shot(
-                name("watch-live"),
-                "Watch stream",
-                VIEWER_SIZE,
-                &out,
-                cx,
-                |window, cx| {
-                    let center = center(cx);
-                    let c = center.clone();
-                    let view = cx.new(|cx| StreamViewer::new(c, "7".into(), "Harper", window, cx));
-                    snapshot(&center, None, Some(stream("7", StreamPhase::Live, 2)), cx);
-                    let then: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
-                        apply(
-                            &center,
-                            CallUpdate::WatchedPicture(scene(1280, 720, 0.3)),
-                            cx,
-                        );
-                    });
-                    (view, then)
-                },
-            )
-            .await?;
+            for (view, size, phase, watching, arrange) in WATCHING {
+                shot(
+                    name(view),
+                    "Streams  ·  Lounge",
+                    size,
+                    &out,
+                    cx,
+                    move |window, cx| {
+                        let center = center(cx);
+                        let (store, c) = (lounge(cx), center.clone());
+                        let view =
+                            cx.new(|cx| StreamViewer::new(store, c, Look::default(), window, cx));
+                        let states = watching.iter().map(|id| stream(id, phase, 2)).collect();
+                        crowd(&center, states, cx);
+                        view.update(cx, |view, cx| {
+                            view.show(watching[0].into(), window, cx);
+                            view.set_volume(watching[0], 75, cx);
+                            arrange(view, cx);
+                        });
+                        let then: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
+                            for (n, owner) in watching.iter().enumerate() {
+                                let update = CallUpdate::WatchedPicture {
+                                    owner: (*owner).into(),
+                                    picture: scene(1280, 720, 0.3 + n as f32 * 0.35),
+                                };
+                                if phase == StreamPhase::Live {
+                                    apply(&center, update, cx);
+                                }
+                            }
+                        });
+                        (view, then)
+                    },
+                )
+                .await?;
+            }
 
             let (video, photo_for_board) = (video.clone(), photo.clone());
             shot(

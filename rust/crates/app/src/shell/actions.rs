@@ -620,7 +620,7 @@ impl Shell {
                     view
                 })
             },
-            |this, window, host, view, cx| {
+            |this, window, view, cx| {
                 if let Some(entity) = view.upgrade() {
                     cx.subscribe(&entity, |this, _, event: &AddonsEvent, cx| match event {
                         AddonsEvent::OpenMessageLog => this.open_message_log(cx),
@@ -630,7 +630,7 @@ impl Shell {
                     })
                     .detach();
                 }
-                this.addons = Pane::Window { window, host, view };
+                this.addons = Pane::Window { window, view };
             },
             cx,
         );
@@ -673,7 +673,7 @@ impl Shell {
                     view
                 })
             },
-            |this, window, host, view, cx| {
+            |this, window, view, cx| {
                 if let Some(entity) = view.upgrade() {
                     cx.subscribe(
                         &entity,
@@ -713,7 +713,7 @@ impl Shell {
                     )
                     .detach();
                 }
-                this.preferences = Pane::Window { window, host, view };
+                this.preferences = Pane::Window { window, view };
             },
             cx,
         );
@@ -762,7 +762,7 @@ impl Shell {
                 topmost: false,
             },
             move |window, cx| cx.new(|cx| PinnedWindow::new(store, initial, window, cx)),
-            |this, window, host, view, cx| {
+            |this, window, view, cx| {
                 if let Some(entity) = view.upgrade() {
                     cx.subscribe(&entity, |this, _, event: &PinnedEvent, cx| match event {
                         PinnedEvent::Jump { room, message } => {
@@ -806,7 +806,7 @@ impl Shell {
                     })
                     .detach();
                 }
-                this.pinned = Pane::Window { window, host, view };
+                this.pinned = Pane::Window { window, view };
                 this.sync_pinned_indicator(cx);
             },
             cx,
@@ -853,8 +853,8 @@ impl Shell {
                 topmost: false,
             },
             move |window, cx| cx.new(|cx| MessageLogWindow::new(store, window, cx)),
-            |this, window, host, view, _| {
-                this.message_log = Pane::Window { window, host, view };
+            |this, window, view, _| {
+                this.message_log = Pane::Window { window, view };
             },
             cx,
         );

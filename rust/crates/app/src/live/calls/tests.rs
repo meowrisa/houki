@@ -762,6 +762,10 @@ fn a_slow_ui_finds_one_wake_with_the_newest_levels(cx: &mut TestAppContext) {
 fn the_feed_keeps_the_newest_picture_and_levels_and_every_other_update_in_order() {
     let feed = CallFeed::default();
     let picture = |shade: u8| Picture::new(1, 1, vec![shade; 4]).expect("one pixel");
+    let watched = |owner: &str, shade| CallUpdate::WatchedPicture {
+        owner: owner.into(),
+        picture: picture(shade),
+    };
     let levels = |microphone| {
         CallUpdate::Levels(Levels {
             microphone,
@@ -770,12 +774,13 @@ fn the_feed_keeps_the_newest_picture_and_levels_and_every_other_update_in_order(
     };
     let wakes = [
         feed.push(CallUpdate::Notice("first".into())),
-        feed.push(CallUpdate::WatchedPicture(picture(1))),
+        feed.push(watched("a", 1)),
+        feed.push(watched("b", 4)),
         feed.push(levels(1)),
         feed.push(CallUpdate::SharedPicture(picture(2))),
         feed.push(CallUpdate::Snapshot(Arc::default())),
         feed.push(levels(2)),
-        feed.push(CallUpdate::WatchedPicture(picture(3))),
+        feed.push(watched("a", 3)),
         feed.push(CallUpdate::Failed("second".into())),
         feed.push(CallUpdate::Memo {
             data: Arc::from([0u8]),
@@ -792,7 +797,9 @@ fn the_feed_keeps_the_newest_picture_and_levels_and_every_other_update_in_order(
         .map(|update| match update {
             CallUpdate::Notice(text) => format!("notice {text}"),
             CallUpdate::Failed(text) => format!("failed {text}"),
-            CallUpdate::WatchedPicture(p) => format!("watched {}", p.bgra()[0]),
+            CallUpdate::WatchedPicture { owner, picture } => {
+                format!("watched {owner} {}", picture.bgra()[0])
+            }
             CallUpdate::SharedPicture(p) => format!("shared {}", p.bgra()[0]),
             CallUpdate::Levels(l) => format!("levels {}", l.microphone),
             CallUpdate::Snapshot(_) => "snapshot".into(),
@@ -804,10 +811,11 @@ fn the_feed_keeps_the_newest_picture_and_levels_and_every_other_update_in_order(
         kept,
         [
             "notice first",
+            "watched b 4",
             "shared 2",
             "snapshot",
             "levels 2",
-            "watched 3",
+            "watched a 3",
             "failed second",
             "memo",
         ]
