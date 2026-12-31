@@ -24,7 +24,7 @@ use crate::{
         CreateThreadDialog, ForumEvent, ForumView, SearchArea, SearchEvent, SearchView,
         SearchViewModel, ThreadBar, ThreadDrawer, ThreadEvent,
     },
-    ui::{ButtonKind, Dialog, DialogButton, DialogEvent},
+    ui::{ButtonKind, Dialog, DialogButton, DialogEvent, open_url_dialog},
     video::{
         LibraryEntry, LibraryEvent, LibraryOptions, LibrarySection, Lightbox, LightboxEvent,
         LightboxOptions, Location, MediaItem, MediaLibrary,
@@ -58,6 +58,7 @@ pub(super) enum ModalOverlay {
     ThreadDrawer(Entity<ThreadDrawer>, Subscription),
     CreateThread(Entity<CreateThreadDialog>, Subscription),
     FirstSend(Entity<Dialog>, Subscription),
+    OpenUrl(Entity<Dialog>, Subscription),
     Lightbox(Entity<Lightbox>, Subscription),
     MediaLibrary(Entity<MediaLibrary>, Subscription),
 }
@@ -74,19 +75,19 @@ impl ModalOverlay {
             Self::Search(v, _) => v.clone().into_any_element(),
             Self::ThreadDrawer(v, _) => v.clone().into_any_element(),
             Self::CreateThread(v, _) => v.clone().into_any_element(),
-            Self::FirstSend(v, _) => v.clone().into_any_element(),
+            Self::FirstSend(v, _) | Self::OpenUrl(v, _) => v.clone().into_any_element(),
             Self::Lightbox(v, _) => v.clone().into_any_element(),
             Self::MediaLibrary(v, _) => v.clone().into_any_element(),
         }
     }
 
     pub(super) fn is_backdrop(&self) -> bool {
-        !matches!(self, Self::FirstSend(..))
+        !matches!(self, Self::FirstSend(..) | Self::OpenUrl(..))
     }
 
     pub(super) fn can_dismiss_backdrop(&self, cx: &gpui::App) -> bool {
         match self {
-            Self::FirstSend(..) => false,
+            Self::FirstSend(..) | Self::OpenUrl(..) => false,
             Self::SignIn(v, _) => v.read(cx).model().mode != SignInMode::Startup,
             _ => true,
         }
@@ -124,7 +125,7 @@ impl ModalOverlay {
             Self::Search(..) => (620., 480.),
             Self::ThreadDrawer(..) => (380., 500.),
             Self::CreateThread(..) => (420., 360.),
-            Self::FirstSend(..) => (440., 180.),
+            Self::FirstSend(..) | Self::OpenUrl(..) => (440., 180.),
             Self::Lightbox(..) => (860., 600.),
             Self::MediaLibrary(..) => (760., 520.),
         }
@@ -148,15 +149,43 @@ pub(super) fn accounts_model(store: &Store) -> AccountsModel {
     live_models::accounts_model(is_demo, &store.live().accounts, current, pending, notice)
 }
 
+fn display_name_for(store: &Store, user_id: &str) -> aaacord_types::Text {
+    let live = store.live();
+    if let Some(user) = live.users.get(user_id)
+        && !user.name.is_empty()
+    {
+        return user.name.clone();
+    }
+    if let Some(rel) = live.relationships.iter().find(|r| &*r.user.id == user_id)
+        && !rel.user.name.is_empty()
+    {
+        return rel.user.name.clone();
+    }
+    for group in store.workspace().groups() {
+        if let Some(member) = group.member(user_id)
+            && !member.name.is_empty()
+        {
+            return member.name.clone();
+        }
+    }
+    user_id.into()
+}
+
 pub(super) fn self_profile_model(store: &Store) -> crate::social::SelfProfileModel {
     let id = store.workspace().id();
     let live = store.live();
+    let listening_with = live
+        .listening
+        .as_deref()
+        .map(|uid| display_name_for(store, uid));
     live_models::self_profile_model(
         store.workspace(),
         store.settings(),
         live.self_user.as_ref(),
         live.profiles.get(id),
         live.presences.get(id),
+        &live.own_activities,
+        listening_with,
         &live.custom_emoji,
         &live.custom_text,
     )
@@ -187,10 +216,13 @@ pub(super) fn profile_model(
         });
     live_models::profile_model(
         store.workspace(),
+        store.settings(),
         user_id,
         live.profiles.get(user_id),
         known,
         live.presences.get(user_id),
+        &live.own_activities,
+        live.listening.clone(),
         guild,
     )
 }
@@ -335,6 +367,11 @@ impl Shell {
 
     pub fn first_send_dialog_open(&self) -> bool {
         matches!(self.modal, Some(ModalOverlay::FirstSend(..)))
+    }
+
+    #[cfg(test)]
+    pub fn open_url_dialog_open(&self) -> bool {
+        matches!(self.modal, Some(ModalOverlay::OpenUrl(..)))
     }
 
     #[cfg(test)]
@@ -691,6 +728,24 @@ impl Shell {
         // Only the clock differs: leave a half-written status alone.
         model.now_ms = view.read(cx).model().now_ms;
         if *view.read(cx).model() != model && !view.read(cx).custom_editor_open() {
+            view.update(cx, |view, cx| view.set_model(model, window, cx));
+        }
+    }
+
+    pub(super) fn sync_profile_popout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, _)) = &self.profile_popout else {
+            return;
+        };
+        let user_id = view.read(cx).model().user.id.clone();
+        let guild_id = self
+            .store
+            .read(cx)
+            .workspace()
+            .current()
+            .and_then(|r| r.channel.guild_id.clone());
+        let mut model = profile_model(self.store.read(cx), &user_id, guild_id.as_deref());
+        model.now_ms = view.read(cx).model().now_ms;
+        if *view.read(cx).model() != model {
             view.update(cx, |view, cx| view.set_model(model, window, cx));
         }
     }
@@ -1711,6 +1766,17 @@ impl Shell {
                             s.live_set_custom_status(String::new(), String::new(), cx)
                         });
                     }
+                    SelfProfileEvent::StopListening => {
+                        if this.store.read(cx).workspace().is_demo()
+                            || this.store.read(cx).is_offline()
+                        {
+                            this.tell("Listening along requires a live Discord account.", cx);
+                        } else {
+                            let _ = this
+                                .store
+                                .update(cx, |s, cx| s.live_send_cmd(BridgeCmd::StopListening, cx));
+                        }
+                    }
                     SelfProfileEvent::SwitchAccounts => {
                         this.self_profile = None;
                         this.open_accounts(window, cx);
@@ -1769,6 +1835,83 @@ impl Shell {
                         let _ = this.store.update(cx, |s, cx| s.live_send_cmd(cmd, cx));
                     }
                 }
+                ProfileEvent::AskToJoin { user_id, app_id } => {
+                    if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
+                    {
+                        this.tell("Activity actions require a live Discord account.", cx);
+                    } else {
+                        let existing = crate::members::direct_message(
+                            this.store.read(cx).workspace(),
+                            user_id,
+                        );
+                        if existing.is_none() {
+                            let _ = this.store.update(cx, |s, cx| {
+                                s.live_send_cmd(
+                                    BridgeCmd::CreateDm {
+                                        user_id: user_id.clone(),
+                                    },
+                                    cx,
+                                )
+                            });
+                        }
+                        let _ = this.store.update(cx, |s, cx| {
+                            s.live_send_cmd(
+                                BridgeCmd::AskToJoin {
+                                    user_id: user_id.clone(),
+                                    app_id: app_id.clone(),
+                                },
+                                cx,
+                            )
+                        });
+                        this.tell("Sent join request.", cx);
+                    }
+                }
+                ProfileEvent::ListenAlong { user_id } => {
+                    if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
+                    {
+                        this.tell("Activity actions require a live Discord account.", cx);
+                    } else {
+                        let _ = this.store.update(cx, |s, cx| {
+                            s.live_send_cmd(
+                                BridgeCmd::ListenAlong {
+                                    user_id: user_id.clone(),
+                                },
+                                cx,
+                            )
+                        });
+                    }
+                }
+                ProfileEvent::StopListening => {
+                    if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
+                    {
+                        this.tell("Activity actions require a live Discord account.", cx);
+                    } else {
+                        let _ = this
+                            .store
+                            .update(cx, |s, cx| s.live_send_cmd(BridgeCmd::StopListening, cx));
+                    }
+                }
+                ProfileEvent::OpenActivityButton {
+                    user_id,
+                    app_id,
+                    index,
+                } => {
+                    if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
+                    {
+                        this.tell("Activity actions require a live Discord account.", cx);
+                    } else {
+                        let _ = this.store.update(cx, |s, cx| {
+                            s.live_send_cmd(
+                                BridgeCmd::OpenActivityButton {
+                                    user_id: user_id.clone(),
+                                    app_id: app_id.clone(),
+                                    index: *index,
+                                },
+                                cx,
+                            )
+                        });
+                    }
+                }
                 ProfileEvent::CopyUserId(id) => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()));
                     this.tell("Copied user ID.", cx);
@@ -1818,6 +1961,31 @@ impl Shell {
             cx.notify();
         });
         self.modal = Some(ModalOverlay::FirstSend(dlg, sub));
+        cx.notify();
+    }
+
+    pub(super) fn confirm_open_url(
+        &mut self,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((dlg, target)) = open_url_dialog(address, window, cx) else {
+            return;
+        };
+        let sub = cx.subscribe_in(
+            &dlg,
+            window,
+            move |this, _, event: &DialogEvent, window, cx| {
+                this.modal = None;
+                if event.0.as_deref() == Some("open") {
+                    cx.open_url(&target);
+                }
+                this.focus_room(window, cx);
+                cx.notify();
+            },
+        );
+        self.modal = Some(ModalOverlay::OpenUrl(dlg, sub));
         cx.notify();
     }
 

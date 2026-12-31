@@ -61,6 +61,14 @@ pub fn tag_badge(guild: &str, badge: &str) -> Option<Source> {
     })
 }
 
+/// The icon of an application on Discord's CDN.
+pub fn app_icon(app_id: &str, icon: &str) -> Option<Source> {
+    (id(app_id) && named(icon)).then(|| {
+        let address = format!("https://cdn.discordapp.com/app-icons/{app_id}/{icon}.png");
+        Source::Icon(address.into())
+    })
+}
+
 /// Faces up to this wide share one small picture, so a list opens with those the sidebar and
 /// the member list already have.
 const SMALL_EDGE: f32 = 36.;

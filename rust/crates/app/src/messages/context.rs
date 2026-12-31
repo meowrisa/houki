@@ -2,15 +2,21 @@
 //! times are written.
 
 use super::locale::DateLocale;
+use crate::store::LiveState;
 use aaacord_content::times::TimestampStyle;
 use aaacord_state::{Group, Room, Settings, Workspace};
-use aaacord_types::{Post, Role, Text};
+use aaacord_types::{Id, Post, Role, Text};
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
+use gpui::SharedString;
+use std::collections::HashMap;
 
 pub struct Context<'a> {
     pub workspace: &'a Workspace,
     pub settings: &'a Settings,
     pub room: &'a Room,
+    pub live: &'a LiveState,
+    /// Temporary button labels for invite cards that were just clicked.
+    pub pending_invites: &'a HashMap<Id, SharedString>,
     pub now: DateTime<Utc>,
     pub locale: &'a DateLocale,
     /// Device pixels per logical pixel, for pictures decoded at their drawn size.

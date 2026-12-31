@@ -28,7 +28,23 @@ const WIDTH: f32 = 320.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileEvent {
-    SendMessage { user_id: Id, text: SharedString },
+    SendMessage {
+        user_id: Id,
+        text: SharedString,
+    },
+    AskToJoin {
+        user_id: Id,
+        app_id: Id,
+    },
+    ListenAlong {
+        user_id: Id,
+    },
+    StopListening,
+    OpenActivityButton {
+        user_id: Id,
+        app_id: Id,
+        index: usize,
+    },
     CopyUserId(Id),
     Close,
 }
@@ -332,6 +348,7 @@ impl Render for ProfileView {
                 .child(emoji_line(&self.model.user.bio, px(13.), c.ink, cx));
         }
 
+        let show_actions = !self.model.user.bot && self.model.can_message;
         for (idx, activity) in self
             .model
             .activities
@@ -339,10 +356,120 @@ impl Render for ProfileView {
             .take(model::MAX_ACTIVITIES)
             .enumerate()
         {
+            let mut actions: Vec<AnyElement> = Vec::new();
+            if show_actions {
+                if activity.joinable() {
+                    let already_in = self
+                        .model
+                        .own_party_ids
+                        .iter()
+                        .any(|party| party == &activity.party_id);
+                    let full = activity
+                        .party_size
+                        .is_some_and(|(cur, max)| max > 0 && cur >= max);
+                    let btn_id = SharedString::from(format!("profile-activity-{idx}-join"));
+                    let button = if already_in {
+                        Button::new(btn_id, "Joined")
+                            .compact()
+                            .min_width(px(56.))
+                            .disabled(true)
+                    } else if full {
+                        Button::new(btn_id, "Full")
+                            .compact()
+                            .min_width(px(56.))
+                            .disabled(true)
+                    } else {
+                        let uid = self.model.user.id.clone();
+                        let app_id: Id = activity.application_id.clone();
+                        Button::new(btn_id, "Ask to join")
+                            .primary()
+                            .compact()
+                            .min_width(px(56.))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ProfileEvent::AskToJoin {
+                                    user_id: uid.clone(),
+                                    app_id: app_id.clone(),
+                                });
+                            }))
+                    };
+                    let sel = format!("profile-activity-{idx}-join");
+                    actions.push(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .child(button)
+                            .into_any_element(),
+                    );
+                }
+                if activity.can_listen_along() {
+                    let listening_here =
+                        self.model.listening_to.as_ref() == Some(&self.model.user.id);
+                    let btn_id = SharedString::from(format!("profile-activity-{idx}-listen"));
+                    let button = if listening_here {
+                        Button::new(btn_id, "Stop")
+                            .compact()
+                            .min_width(px(56.))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ProfileEvent::StopListening);
+                            }))
+                    } else {
+                        let uid = self.model.user.id.clone();
+                        Button::new(btn_id, "Listen along")
+                            .primary()
+                            .compact()
+                            .min_width(px(56.))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ProfileEvent::ListenAlong {
+                                    user_id: uid.clone(),
+                                });
+                            }))
+                    };
+                    let sel = format!("profile-activity-{idx}-listen");
+                    actions.push(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .child(button)
+                            .into_any_element(),
+                    );
+                }
+                for (btn_idx, label) in activity.buttons.iter().take(2).enumerate() {
+                    if label.trim().is_empty() {
+                        continue;
+                    }
+                    let btn_id =
+                        SharedString::from(format!("profile-activity-{idx}-btn-{btn_idx}"));
+                    let sel = format!("profile-activity-{idx}-btn-{btn_idx}");
+                    let text: SharedString = label.to_string().into();
+                    let uid = self.model.user.id.clone();
+                    let app_id: Id = activity.application_id.clone();
+                    let disabled = app_id.is_empty();
+                    actions.push(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .child(
+                                Button::new(btn_id, text.clone())
+                                    .compact()
+                                    .min_width(px(56.))
+                                    .shrinks()
+                                    .tooltip(text)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ProfileEvent::OpenActivityButton {
+                                            user_id: uid.clone(),
+                                            app_id: app_id.clone(),
+                                            index: btn_idx,
+                                        });
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
             body = body.child(activity_card(
                 &format!("profile-activity-{idx}"),
                 activity,
                 self.model.now_ms,
+                self.model.allow_images,
+                actions,
                 cx,
             ));
         }

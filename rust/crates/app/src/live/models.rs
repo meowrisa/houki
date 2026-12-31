@@ -686,12 +686,15 @@ pub fn notifications_model(
 }
 
 /// Builds the bottom-left [`SelfProfileModel`] from the current workspace and settings.
+#[allow(clippy::too_many_arguments)]
 pub fn self_profile_model(
     workspace: &Workspace,
     settings: &Settings,
     user: Option<&User>,
     profile: Option<&LoadedProfile>,
     presence: Option<&Presence>,
+    own_activities: &[aaacord_types::activity::OwnActivity],
+    listening_with: Option<Text>,
     custom_emoji: &str,
     custom_text: &str,
 ) -> SelfProfileModel {
@@ -703,6 +706,14 @@ pub fn self_profile_model(
             ("", &*presence.custom)
         }
         _ => (custom_emoji, custom_text),
+    };
+    let activities = if !own_activities.is_empty() {
+        own_activities
+            .iter()
+            .map(crate::social::model::activity_from_own)
+            .collect()
+    } else {
+        presence.map(|p| p.activities.clone()).unwrap_or_default()
     };
     SelfProfileModel {
         badges: profile.map(|p| p.badges.clone()).unwrap_or_default(),
@@ -734,19 +745,25 @@ pub fn self_profile_model(
         custom_emoji: custom_emoji.into(),
         custom_text: custom_text.into(),
         platforms: presence.map(|p| p.platforms.clone()).unwrap_or_default(),
-        activities: presence.map(|p| p.activities.clone()).unwrap_or_default(),
+        activities,
+        listening_with,
+        allow_images: settings.images && !settings.low_data,
         use_demo_banner: demo,
         now_ms: chrono::Utc::now().timestamp_millis(),
     }
 }
 
 /// Builds a [`ProfileModel`] for another user from cached workspace/guild data.
+#[allow(clippy::too_many_arguments)]
 pub fn profile_model(
     workspace: &Workspace,
+    settings: &Settings,
     user_id: &str,
     profile: Option<&LoadedProfile>,
     known: Option<User>,
     presence: Option<&Presence>,
+    own_activities: &[aaacord_types::activity::OwnActivity],
+    listening_to: Option<Id>,
     guild_id: Option<&str>,
 ) -> ProfileModel {
     let mut user = profile
@@ -834,6 +851,13 @@ pub fn profile_model(
         mutual_friends_count: profile.map_or(0, |p| p.mutual_friends_count),
         roles,
         activities,
+        own_party_ids: own_activities
+            .iter()
+            .filter(|a| !a.party_id.is_empty())
+            .map(|a| a.party_id.clone())
+            .collect(),
+        listening_to,
+        allow_images: settings.images && !settings.low_data,
         can_message: user_id != &**workspace.id(),
         use_demo_banner: workspace.is_demo(),
         now_ms: chrono::Utc::now().timestamp_millis(),
