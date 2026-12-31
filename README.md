@@ -16,7 +16,7 @@
 
 ## Overview
 
-Houki is a lightweight, native client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) with no embedded web view. Windows is the main platform. Linux builds have [some features missing](#linux-support). It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
+Houki is a lightweight, native client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) with no embedded web view. Windows is the main platform. [Linux](#linux-support) has the same features, given the right desktop services. It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
 
 ## Build (Windows)
 
@@ -102,18 +102,22 @@ nix develop .#windows    # cargo build --release -p aaacord, for Windows
 
 ### Linux support
 
-Chat, servers, DMs, attachments, themes, add-ons and voice calls are available. These are missing on Linux:
+Linux has the same features as Windows. Some of them rely on parts of the desktop:
 
-- Go Live, both sharing and watching
-- Playing video and audio attachments, including voice memos
-- Push to talk (use voice activity or open microphone)
-- Choosing audio devices (the system defaults are used)
-- Saved sign-in (sign in again each time Houki starts)
-- Tray icon and automatic away
+| Feature | Needs |
+| --- | --- |
+| Saved sign-in | A Secret Service keyring: GNOME Keyring, KWallet or KeePassXC. Without one, sign in again each time |
+| Video playback, Go Live | GStreamer 1.x with the base, good, bad, ugly and libav plugins. The Nix package includes them |
+| Go Live on Wayland | `xdg-desktop-portal` with a backend for your desktop, PipeWire and its GStreamer plugin |
+| Choosing audio devices, stream sound | PipeWire (`pipewire-pulse`) or PulseAudio. Otherwise ALSA's default device is used |
+| Push to talk in the background | X11, or a Wayland desktop with the GlobalShortcuts portal. While Houki is focused it always works |
+| Tray icon | A StatusNotifier tray. GNOME needs the AppIndicator extension |
+
+Wayland does not let an app keep its windows on top or hide them in the tray, so those options are not shown there, and closing to the tray minimizes instead.
 
 Settings are kept in `~/.config/houki`.
 
-The AppImage takes Vulkan, ALSA, fontconfig, xkbcommon and the X11 or Wayland libraries from the system, which desktop installs already have. Ubuntu 22.04's software Vulkan driver shows an empty window; Ubuntu 24.04's works.
+The AppImage takes Vulkan, ALSA, fontconfig, xkbcommon and the X11 or Wayland libraries from the system, which desktop installs already have, and GStreamer the first time something plays. Ubuntu 22.04's software Vulkan driver shows an empty window; Ubuntu 24.04's works.
 
 ## Usage
 
