@@ -95,10 +95,34 @@ async fn identify_is_the_browser_identity() {
     let sockets = FakeSockets::default();
     let session = session_with(&FakeHttp::always("{}"), &sockets);
     session.set_initial_status(UserStatus::Idle);
-    let mut run = connect(session, sockets, 8);
+    let act = json!({"name": "Celeste", "type": 0});
+    session.set_initial_activities(vec![act.clone()]);
+    let mut run = connect(session.clone(), sockets, 8);
     assert_eq!(
         run.peer.expect(2).await["presence"],
-        json!({"since": null, "activities": [], "status": "idle", "afk": true})
+        json!({"since": null, "activities": [act], "status": "idle", "afk": true})
+    );
+    assert_eq!(
+        session.identified_presence(),
+        Some((
+            UserStatus::Idle,
+            vec![json!({"name": "Celeste", "type": 0})]
+        ))
+    );
+
+    // Invisible always sends an empty activity list on Identify.
+    let sockets = FakeSockets::default();
+    let session = session_with(&FakeHttp::always("{}"), &sockets);
+    session.set_initial_status(UserStatus::Invisible);
+    session.set_initial_activities(vec![json!({"name": "Hidden", "type": 0})]);
+    let mut run = connect(session.clone(), sockets, 8);
+    assert_eq!(
+        run.peer.expect(2).await["presence"],
+        json!({"since": null, "activities": [], "status": "invisible", "afk": false})
+    );
+    assert_eq!(
+        session.identified_presence(),
+        Some((UserStatus::Invisible, vec![]))
     );
 }
 
@@ -319,7 +343,7 @@ async fn commands_work_from_ready_until_the_drop() {
     let s = run.session.clone();
     assert!(!s.live());
     assert_eq!(
-        s.set_presence(UserStatus::Idle).await,
+        s.set_presence(UserStatus::Idle, &[]).await,
         Err(Error::NotConnected)
     );
     run.peer.feed(ready(1));
@@ -342,12 +366,27 @@ async fn commands_work_from_ready_until_the_drop() {
         run.peer.expect(4).await,
         json!({"guild_id": null, "channel_id": null, "self_mute": true, "self_deaf": true})
     );
-    s.set_presence(UserStatus::DoNotDisturb).await.unwrap();
+    s.set_presence(UserStatus::DoNotDisturb, &[]).await.unwrap();
     assert_eq!(
         run.peer.expect(3).await,
         json!({"since": null, "activities": [], "status": "dnd", "afk": false})
     );
-    s.set_presence(UserStatus::Idle).await.unwrap();
+    let game = json!({"name": "Hades", "type": 0});
+    s.set_presence(UserStatus::Online, std::slice::from_ref(&game))
+        .await
+        .unwrap();
+    assert_eq!(
+        run.peer.expect(3).await,
+        json!({"since": null, "activities": [game], "status": "online", "afk": false})
+    );
+    s.set_presence(UserStatus::Invisible, std::slice::from_ref(&game))
+        .await
+        .unwrap();
+    assert_eq!(
+        run.peer.expect(3).await,
+        json!({"since": null, "activities": [], "status": "invisible", "afk": false})
+    );
+    s.set_presence(UserStatus::Idle, &[]).await.unwrap();
     let idle = run.peer.expect(3).await;
     assert!(idle["since"].as_i64().unwrap() > 0 && idle["afk"] == true);
     s.stream_create(Some("1"), "2").await.unwrap();

@@ -2,6 +2,7 @@
 
 use crate::scan::Scanner;
 use aaacord_types::Post;
+use aaacord_types::activity::{ActivityInvite, InviteKind};
 
 /// Shown in place of any text that has a spoiler.
 pub const SPOILER_PREVIEW: &str = "Contains a spoiler";
@@ -90,10 +91,24 @@ pub fn safe_preview(text: &str) -> String {
     out
 }
 
-/// The preview of a whole message: its text, or its attachment names.
+/// Short summary of an activity invitation for previews and notifications.
+pub fn invite_preview(invite: &ActivityInvite) -> String {
+    match invite.kind {
+        InviteKind::Join if invite.name.is_empty() => "Invited you to play".to_owned(),
+        InviteKind::Join => format!("Invited you to play {}", invite.name),
+        InviteKind::Listen => "Invited you to listen along".to_owned(),
+        InviteKind::Request if invite.name.is_empty() => "Asked to join".to_owned(),
+        InviteKind::Request => format!("Asked to join {}", invite.name),
+    }
+}
+
+/// The preview of a whole message: its text, invitation summary, or attachment names.
 pub fn post_preview(post: &Post) -> String {
     if !post.text.is_empty() {
         return safe_preview(&post.text);
+    }
+    if let Some(invite) = &post.invite {
+        return invite_preview(invite);
     }
     let names: Vec<&str> = post.attachments.iter().map(|a| &*a.name).collect();
     names.join(", ")

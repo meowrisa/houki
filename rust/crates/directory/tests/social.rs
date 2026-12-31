@@ -365,3 +365,69 @@ fn voice_index_keeps_order_and_scopes_by_guild() {
     assert!(voice.remove(Some("2"), "a") && !voice.remove(Some("2"), "a"));
     assert!(voice.apply(None, &state("z", Value::Null)).is_none());
 }
+
+#[test]
+fn parse_activities_reads_rich_presence_fields_and_tolerates_wrong_types() {
+    let payload = json!({"activities": [
+        {
+            "type": 0,
+            "name": "Rocket League",
+            "application_id": "379286085710381999",
+            "session_id": "sess_abc-123",
+            "sync_id": "track42",
+            "flags": 3,
+            "timestamps": {"start": "1695164482423", "end": "1695164582423"},
+            "party": {"id": "party-1", "size": [2, 4]},
+            "buttons": ["Join Discord", 123, "", "Watch", "Third"]
+        },
+        {
+            "type": 2,
+            "name": "BadTypes",
+            "session_id": 999,
+            "flags": "48",
+            "timestamps": {"start": "not-a-num", "end": 5000},
+            "party": {"id": false, "size": [0, 4]},
+            "buttons": "not-an-array"
+        },
+        {
+            "type": 0,
+            "name": "ZeroMax",
+            "party": {"id": "p2", "size": [2, 0]}
+        },
+        {
+            "type": 0,
+            "name": "ShortSize",
+            "party": {"id": "p3", "size": [2]}
+        },
+        {
+            "type": 0,
+            "name": "DroppedFifth"
+        }
+    ]});
+    let list = parse_activities(&payload);
+    assert_eq!(list.len(), 4);
+
+    let first = &list[0];
+    assert_eq!(&*first.session_id, "sess_abc-123");
+    assert_eq!(&*first.party_id, "party-1");
+    assert_eq!(first.party_size, Some((2, 4)));
+    assert_eq!(&*first.sync_id, "track42");
+    assert_eq!(first.flags, 3);
+    assert_eq!(first.start, Some(1_695_164_482_423));
+    assert_eq!(first.end, Some(1_695_164_582_423));
+    let labels: Vec<&str> = first.buttons.iter().map(|b| &**b).collect();
+    assert_eq!(labels, ["Join Discord", "Watch"]);
+    assert!(first.joinable());
+
+    let second = &list[1];
+    assert!(second.session_id.is_empty());
+    assert_eq!(second.flags, 48);
+    assert_eq!(second.start, None);
+    assert_eq!(second.end, Some(5000));
+    assert!(second.party_id.is_empty());
+    assert_eq!(second.party_size, None);
+    assert!(second.buttons.is_empty());
+
+    assert_eq!(list[2].party_size, None);
+    assert_eq!(list[3].party_size, None);
+}

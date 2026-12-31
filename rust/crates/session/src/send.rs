@@ -9,11 +9,12 @@
 //! - Uploads, replies, edits, deletes, reactions, silent flag, and `allowed_mentions`.
 
 use aaacord_content::parse::parse_post;
-use aaacord_net::api::{Draft, Upload as NetUpload, VoiceMemo, new_nonce};
+use aaacord_net::api::{ActivityInviteDraft, Draft, Upload as NetUpload, VoiceMemo, new_nonce};
 use aaacord_net::error::{Error, Rejection};
 use aaacord_net::rest::Session;
 use aaacord_state::pacing::{Retry, SendPacer, first_send_prompt, send_signature};
 use aaacord_state::workspace::{QueuedSend, Room, Upload, UploadSource};
+use aaacord_types::activity::InviteKind;
 use aaacord_types::{Id, Post, Reaction};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -419,6 +420,154 @@ impl SendPipeline {
                     restored,
                 }
             }
+        }
+    }
+
+    /// Waits out any required pacing delay, then sends an activity invite or join request
+    /// through `session`, reusing the same first-send confirmation and pacing rules.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_activity(
+        &mut self,
+        session: &Session,
+        room: &mut Room,
+        account_name: &str,
+        kind: InviteKind,
+        app_id: Option<Id>,
+        party_id: String,
+        now_fn: impl Fn() -> DateTime<Utc>,
+        cancel: Option<&mut watch::Receiver<bool>>,
+    ) -> SendOutcome {
+        if session.ended() {
+            return match session.rejection() {
+                Some(rejection) => SendOutcome::SessionRejected {
+                    rejection,
+                    message: rejection.reason(),
+                    restored: false,
+                },
+                None => SendOutcome::Invalid {
+                    message: "Session closed.",
+                    restored: false,
+                },
+            };
+        }
+
+        let room_id = room.channel.id.clone();
+        let room_label = room.label();
+        let signature = format!(
+            "activity\u{1f}{kind:?}\u{1f}{}\u{1f}{party_id}",
+            app_id.as_deref().unwrap_or("")
+        );
+        let nonce = match self.pacer.retry(&room_id, now_fn(), &signature) {
+            Retry::Wait(reason) => return SendOutcome::WaitBeforeRetry { reason },
+            Retry::Reuse(existing) => existing.to_string(),
+            Retry::Fresh => new_nonce(),
+        };
+        if self.pacer.needs_first_confirmation() {
+            return SendOutcome::NeedsFirstConfirmation {
+                prompt: first_send_prompt(account_name, &room_label),
+            };
+        }
+
+        let delay = self.pacer.delay(&room_id, now_fn(), "");
+        if !delay.is_zero() {
+            let canceled = match cancel {
+                Some(rx) => tokio::select! {
+                    biased;
+                    _ = rx.changed() => true,
+                    () = tokio::time::sleep(delay) => false,
+                },
+                None => {
+                    tokio::time::sleep(delay).await;
+                    false
+                }
+            };
+            if canceled || session.ended() {
+                return if let Some(rejection) = session.rejection() {
+                    SendOutcome::SessionRejected {
+                        rejection,
+                        message: rejection.reason(),
+                        restored: false,
+                    }
+                } else {
+                    SendOutcome::Canceled { restored: false }
+                };
+            }
+        }
+
+        let draft = ActivityInviteDraft {
+            kind,
+            app_id,
+            party_id,
+            nonce: nonce.clone(),
+        };
+        match session.send_activity(&room_id, &draft).await {
+            Ok(value) => {
+                let delivered_at = now_fn();
+                self.pacer.record(&room_id, delivered_at, "");
+                match parse_post(&value) {
+                    Ok(post) => {
+                        if room.at_latest {
+                            room.add(post.clone());
+                        }
+                        SendOutcome::Sent(Box::new(post))
+                    }
+                    Err(_) => {
+                        let nonce_id: Id = nonce.into();
+                        self.pacer.record_unconfirmed(
+                            &room_id,
+                            delivered_at,
+                            signature,
+                            nonce_id.clone(),
+                        );
+                        SendOutcome::Uncertain {
+                            reason: "Unexpected response from Discord.".to_owned(),
+                            nonce: nonce_id,
+                            restored: false,
+                        }
+                    }
+                }
+            }
+            Err(Error::SessionRejected(rejection)) => {
+                session.close();
+                SendOutcome::SessionRejected {
+                    rejection,
+                    message: rejection.reason(),
+                    restored: false,
+                }
+            }
+            Err(Error::Rejected { status, code }) => SendOutcome::Declined {
+                status,
+                code,
+                message: Error::Rejected { status, code }.to_string(),
+                restored: false,
+            },
+            Err(Error::RateLimited { retry_after, local }) => SendOutcome::RateLimited {
+                retry_after,
+                local,
+                restored: false,
+            },
+            Err(Error::Invalid(message)) => SendOutcome::Invalid {
+                message,
+                restored: false,
+            },
+            Err(err @ Error::Uncertain(_)) => {
+                let nonce_id: Id = nonce.into();
+                self.pacer
+                    .record_unconfirmed(&room_id, now_fn(), signature, nonce_id.clone());
+                SendOutcome::Uncertain {
+                    reason: err.to_string(),
+                    nonce: nonce_id,
+                    restored: false,
+                }
+            }
+            Err(Error::NotConnected) => SendOutcome::Invalid {
+                message: "Live updates are not connected.",
+                restored: false,
+            },
+            Err(Error::Ended) => SendOutcome::Invalid {
+                message: "Session closed.",
+                restored: false,
+            },
         }
     }
 

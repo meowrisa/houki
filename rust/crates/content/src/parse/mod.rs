@@ -15,7 +15,8 @@ pub use reactions::*;
 pub use stickers::*;
 pub use system::*;
 
-use crate::plain::safe_preview;
+use crate::plain::{invite_preview, safe_preview};
+use aaacord_types::activity::{ActivityInvite, InviteKind};
 use aaacord_types::json::Json;
 use aaacord_types::{Attachment, Post, Text};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -79,6 +80,36 @@ pub fn parse_attachment(data: &Value) -> Attachment {
     }
 }
 
+pub fn parse_invite(msg: &Value) -> Option<ActivityInvite> {
+    let activity = msg.field("activity");
+    if !activity.is_object() {
+        return None;
+    }
+    let kind = match number(activity, "type") {
+        Some(1) => InviteKind::Join,
+        Some(3) => InviteKind::Listen,
+        Some(5) => InviteKind::Request,
+        _ => return None,
+    };
+    let application = msg.field("application");
+    let app_id = application.id("id").or_else(|| msg.id("application_id"));
+    let name = match activity.str_("name_override") {
+        "" => application.str_("name"),
+        value => value,
+    };
+    let icon = match activity.str_("icon_override") {
+        "" => application.str_("icon"),
+        value => value,
+    };
+    Some(ActivityInvite {
+        kind,
+        party_id: activity.text("party_id"),
+        app_id,
+        name: name.into(),
+        icon: icon.into(),
+    })
+}
+
 /// A complete message, as sent in history and `MESSAGE_CREATE`.
 pub fn parse_post(msg: &Value) -> Result<Post, ParseError> {
     let author_data = msg.field("author");
@@ -101,6 +132,7 @@ pub fn parse_post(msg: &Value) -> Result<Post, ParseError> {
             .iter()
             .all(|key| msg.list(key).is_empty())
         && number(msg, "flags").unwrap_or(0) as u64 & Post::FLAG_COMPONENTS_V2 == 0
+        && parse_invite(msg).is_none()
     {
         body = match kind {
             24 => "AutoModeration action.",
@@ -122,7 +154,14 @@ pub fn parse_post(msg: &Value) -> Result<Post, ParseError> {
     let reply_to = msg.field("message_reference").id("message_id");
     post.quote = if reference.is_object() {
         let author = reference.field("author").display_name();
-        let preview = safe_preview(reference.str_("content"));
+        let raw = reference.str_("content");
+        let preview = if !raw.is_empty() {
+            safe_preview(raw)
+        } else if let Some(invite) = parse_invite(reference) {
+            invite_preview(&invite)
+        } else {
+            String::new()
+        };
         Some(format!("{author}   {preview}").into())
     } else {
         reply_to
@@ -232,11 +271,15 @@ pub fn merge_post(post: &mut Post, msg: &Value) {
     if application.is_some() || has("application_id") {
         post.application_id = application;
     }
+    if has("activity") {
+        post.invite = parse_invite(msg);
+    }
     let has_body = post.components_v2()
         || !post.components.is_empty()
         || !post.embeds.is_empty()
         || !post.attachments.is_empty()
-        || !post.stickers.is_empty();
+        || !post.stickers.is_empty()
+        || post.invite.is_some();
     if post.synthetic && &*post.text == NO_CONTENT && has_body {
         post.text = "".into();
         post.synthetic = false;

@@ -109,10 +109,19 @@ impl Session {
     }
 
     /// Op 3. Callers keep the 15 s presence cooldown.
-    pub async fn set_presence(&self, status: UserStatus) -> Result<(), Error> {
+    pub async fn set_presence(
+        &self,
+        status: UserStatus,
+        activities: &[Value],
+    ) -> Result<(), Error> {
         let idle = status == UserStatus::Idle;
         let since = idle.then(|| chrono::Utc::now().timestamp_millis());
-        self.command(json!({"op": 3, "d": {"since": since, "activities": [], "status": status.wire(), "afk": idle}})).await
+        let activities = if status == UserStatus::Invisible {
+            &[]
+        } else {
+            activities
+        };
+        self.command(json!({"op": 3, "d": {"since": since, "activities": activities, "status": status.wire(), "afk": idle}})).await
     }
 
     /// Op 4. `channel: None` leaves voice. `guild: None` is a private call. Muted is implied

@@ -14,6 +14,7 @@ use aaacord_net::rest::Session;
 use aaacord_state::workspace::Room;
 use aaacord_state::{Layout, Settings, Workspace};
 use aaacord_types::{Id, UserStatus, compare_ids, is_snowflake};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -32,10 +33,27 @@ const READ_ATTEMPTS: u8 = 3;
 /// Minimum delay before a deferred presence update is retried.
 const MIN_PRESENCE_RETRY: Duration = Duration::from_millis(400);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PresenceState {
+    status: UserStatus,
+    activities: Vec<Value>,
+}
+
+impl PresenceState {
+    fn new(status: UserStatus, activities: Vec<Value>) -> Self {
+        let activities = if status == UserStatus::Invisible {
+            Vec::new()
+        } else {
+            activities
+        };
+        Self { status, activities }
+    }
+}
+
 /// Decision returned by [`PresenceGuard::request`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresenceAction {
-    /// Already sent this status; nothing to do.
+    /// Already sent this status and activities; nothing to do.
     Unchanged,
     /// Allowed to send immediately.
     Send(UserStatus),
@@ -43,11 +61,11 @@ pub enum PresenceAction {
     Defer { status: UserStatus, after: Duration },
 }
 
-/// Enforces the 15 s cooldown on outbound presence changes.
+/// Enforces the 15 s cooldown on outbound presence changes (status and activities together).
 #[derive(Debug, Default)]
 pub struct PresenceGuard {
-    desired: Option<UserStatus>,
-    sent: Option<UserStatus>,
+    desired: Option<PresenceState>,
+    sent: Option<PresenceState>,
     next_allowed: Option<Instant>,
 }
 
@@ -57,26 +75,46 @@ impl PresenceGuard {
     }
 
     pub fn desired(&self) -> Option<UserStatus> {
-        self.desired
+        self.desired.as_ref().map(|s| s.status)
     }
 
     pub fn sent(&self) -> Option<UserStatus> {
-        self.sent
+        self.sent.as_ref().map(|s| s.status)
     }
 
-    /// Records the status carried in Identify (`READY`) so we do not immediately re-send it.
-    pub fn mark_identified(&mut self, status: UserStatus) {
-        self.desired = Some(status);
-        self.sent = Some(status);
+    pub fn desired_activities(&self) -> &[Value] {
+        self.desired
+            .as_ref()
+            .map_or(&[], |s| s.activities.as_slice())
+    }
+
+    pub fn sent_activities(&self) -> &[Value] {
+        self.sent.as_ref().map_or(&[], |s| s.activities.as_slice())
+    }
+
+    /// Records the status and activities carried in Identify (`READY`) so we do not
+    /// immediately re-send them, while anything different will be sent.
+    pub fn mark_identified(&mut self, status: UserStatus, activities: Vec<Value>) {
+        let state = PresenceState::new(status, activities);
+        self.sent = Some(state.clone());
+        if self.desired.is_none() {
+            self.desired = Some(state);
+        }
     }
 
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub fn request(&mut self, status: UserStatus, now: Instant) -> PresenceAction {
-        self.desired = Some(status);
-        if self.sent == Some(status) {
+    pub fn request(
+        &mut self,
+        status: UserStatus,
+        activities: &[Value],
+        now: Instant,
+    ) -> PresenceAction {
+        let target = PresenceState::new(status, activities.to_vec());
+        self.desired = Some(target.clone());
+        if self.sent.as_ref() == Some(&target) {
             return PresenceAction::Unchanged;
         }
         if let Some(next) = self.next_allowed
@@ -95,21 +133,24 @@ impl PresenceGuard {
         &mut self,
         session: &Session,
         status: UserStatus,
+        activities: &[Value],
         now: Instant,
     ) -> Result<PresenceAction, Error> {
+        let target = PresenceState::new(status, activities.to_vec());
+        session.set_initial_status(status);
+        session.set_initial_activities(target.activities.clone());
         if !session.live() {
-            self.desired = Some(status);
+            self.desired = Some(target);
             return Err(Error::NotConnected);
         }
-        session.set_initial_status(status);
-        match self.request(status, now) {
+        match self.request(status, &target.activities, now) {
             action @ (PresenceAction::Unchanged | PresenceAction::Defer { .. }) => Ok(action),
             PresenceAction::Send(status) => {
                 // Reserve the cooldown window before awaiting so overlapping callers respect it.
                 self.next_allowed = Some(now + PRESENCE_COOLDOWN);
-                match session.set_presence(status).await {
+                match session.set_presence(status, &target.activities).await {
                     Ok(()) => {
-                        self.sent = Some(status);
+                        self.sent = Some(target);
                         Ok(PresenceAction::Send(status))
                     }
                     Err(Error::SessionRejected(rejection)) => {
