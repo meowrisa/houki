@@ -44,6 +44,30 @@ struct MapInfo {
     reserved: [*mut c_void; 4],
 }
 
+/// `GstVideoMeta` up to the strides.
+#[repr(C)]
+struct VideoMeta {
+    meta_flags: c_int,
+    info: *const c_void,
+    buffer: *mut c_void,
+    frame_flags: c_int,
+    format: c_int,
+    id: c_int,
+    width: c_uint,
+    height: c_uint,
+    planes: c_uint,
+    offset: [usize; 4],
+    stride: [c_int; 4],
+}
+
+/// `GstVideoCropMeta`.
+#[repr(C)]
+struct CropMeta {
+    meta_flags: c_int,
+    info: *const c_void,
+    area: [c_uint; 4],
+}
+
 /// `GstAppSinkCallbacks`; later versions name some of the reserved slots.
 #[repr(C)]
 struct SinkCallbacks {
@@ -108,6 +132,7 @@ api! {
         gst_buffer_fill: fn(*mut Buffer, usize, *const c_void, usize) -> usize;
         gst_buffer_map: fn(*mut Buffer, *mut MapInfo, c_int) -> c_int;
         gst_buffer_unmap: fn(*mut Buffer, *mut MapInfo);
+        gst_buffer_get_meta: fn(*mut Buffer, usize) -> *const CropMeta;
         gst_sample_get_buffer: fn(*mut c_void) -> *mut Buffer;
         gst_sample_get_caps: fn(*mut c_void) -> *mut c_void;
         gst_caps_get_structure: fn(*mut c_void, c_uint) -> *mut c_void;
@@ -124,6 +149,8 @@ api! {
     }
     "libgstvideo-1.0.so.0" {
         gst_video_event_new_upstream_force_key_unit: fn(u64, c_int, c_uint) -> *mut c_void;
+        gst_buffer_get_video_meta: fn(*mut Buffer) -> *const VideoMeta;
+        gst_video_crop_meta_api_get_type: fn() -> usize;
     }
 }
 
@@ -429,6 +456,32 @@ impl Sample {
 
     pub fn length(&self) -> Option<Duration> {
         self.time(|buffer| buffer.duration)
+    }
+
+    /// Where the first plane starts and how far apart its rows are, when the buffer says.
+    pub fn rows(&self) -> Option<(usize, usize)> {
+        let buffer = self.buffer();
+        if buffer.is_null() {
+            return None;
+        }
+        // SAFETY: null or metadata owned by the live buffer.
+        let meta = unsafe { (self.api.gst_buffer_get_video_meta)(buffer).as_ref() }?;
+        Some((meta.offset[0], usize::try_from(meta.stride[0]).ok()?))
+    }
+
+    /// The part of the picture that is meant to be shown, as x, y, width and height.
+    pub fn crop(&self) -> Option<[u32; 4]> {
+        let buffer = self.buffer();
+        if buffer.is_null() {
+            return None;
+        }
+        // SAFETY: as above; the type is the one asked for.
+        unsafe {
+            let kind = (self.api.gst_video_crop_meta_api_get_type)();
+            (self.api.gst_buffer_get_meta)(buffer, kind)
+                .as_ref()
+                .map(|meta| meta.area)
+        }
     }
 
     /// Hands the bytes to `take`. `None` when they cannot be read.

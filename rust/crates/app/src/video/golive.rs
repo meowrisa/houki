@@ -68,6 +68,10 @@ pub struct GoLiveView {
     still_failed: bool,
     /// A local preview was asked for and the engine has not taken it over by going live.
     previewing: bool,
+    /// The engine has reported the preview of a chooser source as running.
+    previewed: bool,
+    /// Why the system's chooser gave nothing, until it is shown.
+    refusal: Option<SharedString>,
     /// The moving preview has delivered a picture of the chosen source.
     has_preview: bool,
     picking: Option<Picking>,
@@ -181,6 +185,8 @@ impl GoLiveView {
             still: None,
             still_failed: false,
             previewing: false,
+            previewed: false,
+            refusal: None,
             has_preview: false,
             picking: None,
             starting: false,
@@ -336,19 +342,25 @@ impl GoLiveView {
         }
         self.still_failed = false;
         self.message = None;
-        let command = CallCmd::Thumbnail {
+        self.previewed = false;
+        self.refusal = None;
+        // The system's chooser has no still to give: the preview is the first picture.
+        let still = (!source.is_chooser()).then(|| CallCmd::Thumbnail {
             source: source.clone(),
             max: STILL,
-        };
+        });
         self.source = Some(source);
-        self.center.update(cx, |center, _| center.send(command));
+        if let Some(command) = still {
+            self.center.update(cx, |center, _| center.send(command));
+        }
         self.start_preview(cx);
         window.focus(&self.start, cx);
     }
 
     /// The Go Live click: the only thing that starts sharing.
     pub fn go_live(&mut self, cx: &mut Context<Self>) {
-        if self.is_live() || self.picking.is_some() || self.blocked(cx).is_some() {
+        if self.is_live() || self.picking.is_some() || self.blocked(cx).is_some() || self.unchosen()
+        {
             return;
         }
         let Some(source) = self.source.clone() else {
@@ -364,6 +376,30 @@ impl GoLiveView {
             self.message = None;
             self.has_picture = false;
             cx.notify();
+        }
+    }
+
+    /// The system's chooser has not yet given a picture, so there is nothing to go live with.
+    fn unchosen(&self) -> bool {
+        !self.has_preview && self.source.as_ref().is_some_and(CaptureSource::is_chooser)
+    }
+
+    /// Forgets a chooser source whose preview ended: it was refused, or stopped from the
+    /// desktop. Choosing again asks again.
+    fn follow_choice(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.as_ref().filter(|s| s.is_chooser()) else {
+            return;
+        };
+        if self.is_live() {
+            return;
+        }
+        if self.snapshot(cx).previewing.as_ref().map(key) == Some(key(source)) {
+            self.previewed = true;
+        } else if std::mem::take(&mut self.previewed) {
+            self.source = None;
+            self.previewing = false;
+            self.message = self.refusal.take();
+            self.drop_preview(cx);
         }
     }
 
@@ -405,7 +441,10 @@ impl GoLiveView {
 
     fn heard(&mut self, event: &CallCenterEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            CallCenterEvent::Changed => self.sync(cx),
+            CallCenterEvent::Changed => {
+                self.follow_choice(cx);
+                self.sync(cx);
+            }
             CallCenterEvent::SharedPicture => {
                 let center = self.center.read(cx);
                 // Outside a share, only the chosen source's own preview is shown.
@@ -449,6 +488,9 @@ impl GoLiveView {
                 self.starting = false;
                 self.message = Some(text.to_string().into());
                 cx.notify();
+            }
+            CallCenterEvent::Failed(text) if self.previewed && !self.is_live() => {
+                self.refusal = Some(text.to_string().into());
             }
             _ => {}
         }
@@ -540,6 +582,9 @@ impl GoLiveView {
     /// "Window “Notepad”": what is being, or would be, shared.
     pub fn subject(&self) -> SharedString {
         match &self.source {
+            Some(source) if source.is_chooser() => {
+                format!("the chosen {}", source.detail.to_lowercase()).into()
+            }
             Some(source) => format!("{} “{}”", common::kind_word(source), source.title).into(),
             // Only the engine knows what another window started.
             None => "a source chosen earlier".into(),
@@ -548,6 +593,8 @@ impl GoLiveView {
 
     fn caption(&self) -> SharedString {
         match &self.source {
+            // Its title asks to choose, which by now has happened.
+            Some(source) if source.is_chooser() => source.detail.to_string().into(),
             Some(source) => source.title.to_string().into(),
             None if self.is_live() => "Your stream".into(),
             None => "Choose a source".into(),
@@ -568,6 +615,7 @@ impl GoLiveView {
         } else {
             self.source
                 .as_ref()
+                .filter(|_| !self.unchosen())
                 .map(|_| (format!("Not shared yet · {}", self.subject()).into(), false))
         }
     }
@@ -589,6 +637,8 @@ impl GoLiveView {
             Some(reason.into())
         } else if self.source.is_none() {
             Some("Choose a window or screen.".into())
+        } else if self.unchosen() {
+            Some("Waiting for your choice…".into())
         } else if self.still.is_none() && !moving {
             Some(if self.still_failed {
                 "No preview for this source.".into()
@@ -690,7 +740,7 @@ impl GoLiveView {
                 );
         }
         let available = self.available(cx);
-        let ready = self.source.is_some() && self.blocked(cx).is_none();
+        let ready = self.source.is_some() && self.blocked(cx).is_none() && !self.unchosen();
         let weak = cx.weak_entity();
         let sound = Checkbox::new("go-live-sound", "All other apps’ audio", self.sound)
             .disabled(!available)

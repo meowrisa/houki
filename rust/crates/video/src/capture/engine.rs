@@ -12,7 +12,7 @@ use aaacord_types::media::{
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,17 @@ pub(crate) struct Engine<P> {
     pub(crate) platform: Arc<P>,
 }
 
+/// Whether the capture still waits on the user, and who wants to know when it stops.
+#[derive(Default)]
+struct Ready {
+    waiting: bool,
+    then: Option<Box<dyn FnOnce() + Send>>,
+}
+
+fn lock(ready: &Mutex<Ready>) -> MutexGuard<'_, Ready> {
+    ready.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Control {
     stop: Arc<AtomicBool>,
     wake: Arc<Signal>,
@@ -35,9 +46,18 @@ struct Running {
     control: Control,
     done: mpsc::Receiver<()>,
     thread: Option<JoinHandle<()>>,
+    ready: Arc<Mutex<Ready>>,
 }
 
-impl Capture for Running {}
+impl Capture for Running {
+    fn when_ready(&mut self, then: Box<dyn FnOnce() + Send>) -> bool {
+        let mut ready = lock(&self.ready);
+        if ready.waiting {
+            ready.then = Some(then);
+        }
+        ready.waiting
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -67,6 +87,7 @@ fn spawn<S>(
     open: impl FnOnce(Arc<Signal>) -> Result<S, MediaError> + Send + 'static,
     run: impl FnOnce(&mut S, &Signal, &AtomicBool) -> Result<(), MediaError> + Send + 'static,
     ended: CaptureEnded,
+    ready_state: Arc<Mutex<Ready>>,
 ) -> Result<Box<dyn Capture>, MediaError> {
     let wake = Arc::new(Signal::new().ok_or_else(|| fail(STOPPED))?);
     let stop = Arc::new(AtomicBool::new(false));
@@ -111,6 +132,7 @@ fn spawn<S>(
         control: Control { stop, wake },
         done,
         thread: Some(thread),
+        ready: ready_state,
     };
     match ready.recv_timeout(START_LIMIT) {
         Ok(Ok(())) => Ok(Box::new(running)),
@@ -179,10 +201,17 @@ impl<P: Platform> ScreenCapture for Engine<P> {
         rules::verify(&*self.platform, source, false)?;
         let (platform, source) = (self.platform.clone(), source.clone());
         let (opener, chosen) = (platform.clone(), source.clone());
+        let ready = Arc::new(Mutex::new(Ready::default()));
+        let (opened, running) = (ready.clone(), ready.clone());
         spawn(
-            move |wake| opener.video(&chosen, options, wake),
+            move |wake| {
+                let stream = opener.video(&chosen, options, wake)?;
+                lock(&opened).waiting = stream.pending();
+                Ok(stream)
+            },
             move |stream, wake, stop| {
                 let mut pacer = Pacer::new(options.fps);
+                let mut waiting = stream.pending();
                 while !stop.load(Ordering::Acquire) {
                     if stream.closed() {
                         return Err(rules::closed(source.kind));
@@ -202,6 +231,17 @@ impl<P: Platform> ScreenCapture for Engine<P> {
                     // never leaves.
                     rules::verify(&*platform, &source, true)?;
                     let got = got?;
+                    if waiting && !stream.pending() {
+                        waiting = false;
+                        let then = {
+                            let mut ready = lock(&running);
+                            ready.waiting = false;
+                            ready.then.take()
+                        };
+                        if let Some(then) = then {
+                            then();
+                        }
+                    }
                     if failed {
                         return Err(fail(rules::BAD_SIZE));
                     }
@@ -218,6 +258,7 @@ impl<P: Platform> ScreenCapture for Engine<P> {
                 Ok(())
             },
             ended,
+            ready,
         )
     }
 
@@ -244,6 +285,7 @@ impl<P: Platform> ScreenCapture for Engine<P> {
                 Ok(())
             },
             ended,
+            Arc::default(),
         )
     }
 }
