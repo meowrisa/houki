@@ -17,13 +17,11 @@ mod com;
 mod gst;
 mod h264;
 #[cfg(test)]
-#[cfg(windows)]
 mod measure;
 mod pixels;
 mod player;
 mod signal;
 #[cfg(test)]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod testing;
 
 #[cfg(target_os = "linux")]

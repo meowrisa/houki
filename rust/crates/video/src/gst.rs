@@ -7,15 +7,19 @@
 use crate::fail;
 use aaacord_types::media::MediaError;
 use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
+use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 pub(crate) const MISSING: &str = "Install GStreamer to play and share video.";
 const BROKEN: &str = "Video unavailable.";
 
 type Object = *mut c_void;
+/// A signal handler with its real signature erased, as GObject takes it.
+type Handler = unsafe extern "C" fn();
+type Notify = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 /// `GstBuffer` up to its timestamps, which are plain fields without accessors.
 #[repr(C)]
@@ -44,6 +48,38 @@ struct MapInfo {
     reserved: [*mut c_void; 4],
 }
 
+/// `GstVideoMeta` up to its row layout.
+#[repr(C)]
+struct VideoMeta {
+    meta_flags: c_int,
+    meta_info: *const c_void,
+    buffer: *mut Buffer,
+    flags: c_int,
+    format: c_int,
+    id: c_int,
+    width: c_uint,
+    height: c_uint,
+    planes: c_uint,
+    offset: [usize; 4],
+    stride: [c_int; 4],
+}
+
+/// `GValue`.
+#[repr(C)]
+struct Value {
+    kind: usize,
+    data: [u64; 2],
+}
+
+/// `GstAppSrcCallbacks`.
+#[repr(C)]
+struct SourceCallbacks {
+    need_data: Option<unsafe extern "C" fn(Object, c_uint, *mut c_void)>,
+    enough_data: Option<unsafe extern "C" fn(Object, *mut c_void)>,
+    seek_data: Option<unsafe extern "C" fn(Object, u64, *mut c_void) -> c_int>,
+    reserved: [*mut c_void; 4],
+}
+
 /// `GstAppSinkCallbacks`; later versions name some of the reserved slots.
 #[repr(C)]
 struct SinkCallbacks {
@@ -55,6 +91,7 @@ struct SinkCallbacks {
 
 macro_rules! api {
     ($($library:literal { $($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)* })*) => {
+        #[allow(dead_code)]
         struct Api {
             $($($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*)*
             /// Never unloaded: GLib types cannot be.
@@ -88,6 +125,13 @@ macro_rules! api {
 api! {
     "libgobject-2.0.so.0" {
         g_error_free: fn(*mut c_void);
+        g_value_array_new: fn(c_uint) -> *mut c_void;
+        g_value_array_append: fn(*mut c_void, *const Value) -> *mut c_void;
+        g_value_init: fn(*mut Value, usize) -> *mut Value;
+        g_value_set_object: fn(*mut Value, Object);
+        g_value_unset: fn(*mut Value);
+        g_signal_connect_data:
+            fn(Object, *const c_char, Handler, *mut c_void, Option<Notify>, c_int) -> c_ulong;
     }
     "libgstreamer-1.0.so.0" {
         gst_init_check: fn(*mut c_int, *mut *mut *mut c_char, *mut *mut c_void) -> c_int;
@@ -113,10 +157,26 @@ api! {
         gst_caps_get_structure: fn(*mut c_void, c_uint) -> *mut c_void;
         gst_structure_get_int: fn(*mut c_void, *const c_char, *mut c_int) -> c_int;
         gst_structure_get_string: fn(*mut c_void, *const c_char) -> *const c_char;
+        gst_structure_get_fraction:
+            fn(*mut c_void, *const c_char, *mut c_int, *mut c_int) -> c_int;
+        gst_structure_get_name: fn(*mut c_void) -> *const c_char;
+        gst_caps_get_size: fn(*mut c_void) -> c_uint;
+        gst_element_factory_get_type: fn() -> usize;
+        gst_element_factory_can_sink_any_caps: fn(Object, *mut c_void) -> c_int;
+        gst_plugin_feature_get_rank: fn(Object) -> c_uint;
+        gst_sample_get_segment: fn(*mut c_void) -> *mut c_void;
+        gst_segment_to_stream_time: fn(*const c_void, c_int, u64) -> u64;
+        gst_bus_timed_pop_filtered: fn(Object, u64, c_int) -> *mut c_void;
     }
     "libgstapp-1.0.so.0" {
         gst_app_src_push_buffer: fn(Object, *mut Buffer) -> c_int;
         gst_app_src_end_of_stream: fn(Object) -> c_int;
+        gst_app_src_set_callbacks: fn(
+            Object,
+            *mut SourceCallbacks,
+            *mut c_void,
+            Option<unsafe extern "C" fn(*mut c_void)>
+        );
         gst_app_sink_try_pull_sample: fn(Object, u64) -> *mut c_void;
         gst_app_sink_is_eos: fn(Object) -> c_int;
         gst_app_sink_set_callbacks:
@@ -124,9 +184,12 @@ api! {
     }
     "libgstvideo-1.0.so.0" {
         gst_video_event_new_upstream_force_key_unit: fn(u64, c_int, c_uint) -> *mut c_void;
+        gst_buffer_get_video_meta: fn(*mut Buffer) -> *const VideoMeta;
     }
 }
 
+/// The lowest rank `decodebin` uses on its own.
+const MARGINAL: c_uint = 64;
 const FORMAT_TIME: c_int = 3;
 const NO_TIME: u64 = u64::MAX;
 const MESSAGE_ERROR: c_int = 2;
@@ -148,22 +211,43 @@ fn text(value: &str) -> Result<CString, MediaError> {
     CString::new(value).map_err(|_| fail(BROKEN))
 }
 
+/// Loads GStreamer, or says that it is missing.
+pub(crate) fn available() -> Result<(), MediaError> {
+    api().map(|_| ())
+}
+
+/// Whether an element of this name is installed and ranked for `decodebin` to use.
+pub(crate) fn autoplugs(name: &str) -> bool {
+    factory(name, |api, found| {
+        // SAFETY: a live factory, which is a plugin feature.
+        unsafe { (api.gst_plugin_feature_get_rank)(found) >= MARGINAL }
+    })
+}
+
 /// Whether an element of this name is installed. Loads GStreamer.
 pub(crate) fn has_element(name: &str) -> bool {
+    factory(name, |_, _| true)
+}
+
+/// `accept` of the factory of this name, false when there is none.
+fn factory(name: &str, accept: impl FnOnce(&Api, Object) -> bool) -> bool {
     let (Ok(api), Ok(name)) = (api(), text(name)) else {
         return false;
     };
     // SAFETY: returns a reference that is released here.
     unsafe {
-        let factory = (api.gst_element_factory_find)(name.as_ptr());
-        if !factory.is_null() {
-            (api.gst_object_unref)(factory);
+        let found = (api.gst_element_factory_find)(name.as_ptr());
+        if found.is_null() {
+            return false;
         }
-        !factory.is_null()
+        let accepted = accept(api, found);
+        (api.gst_object_unref)(found);
+        accepted
     }
 }
 
 /// `GstState`, for [`Pipeline::set_state`].
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Null = 1,
@@ -229,6 +313,7 @@ impl Pipeline {
 
     /// Waits for the last requested state. False on failure or timeout; live pipelines
     /// report success without data.
+    #[allow(dead_code)]
     pub fn settle(&self, limit: Duration) -> bool {
         let limit = u64::try_from(limit.as_nanos()).unwrap_or(NO_TIME - 1);
         // SAFETY: a live pipeline; the states are not wanted.
@@ -240,12 +325,42 @@ impl Pipeline {
 
     /// Flushes and moves to `to`, exactly rather than to the nearest keyframe.
     pub fn seek(&self, to: Duration) -> bool {
-        const FLUSH: c_int = 1;
         const ACCURATE: c_int = 2;
+        self.flush_to(to, ACCURATE)
+    }
+
+    /// Flushes and moves to the keyframe at or before `to`.
+    pub fn seek_keyframe(&self, to: Duration) -> bool {
+        const KEY_UNIT: c_int = 4;
+        const SNAP_BEFORE: c_int = 32;
+        self.flush_to(to, KEY_UNIT | SNAP_BEFORE)
+    }
+
+    fn flush_to(&self, to: Duration, how: c_int) -> bool {
+        const FLUSH: c_int = 1;
         let to = i64::try_from(to.as_nanos()).unwrap_or(i64::MAX);
         // SAFETY: a live pipeline.
+        unsafe { (self.api.gst_element_seek_simple)(self.raw, FORMAT_TIME, FLUSH | how, to) != 0 }
+    }
+
+    /// Waits for every sink to reach the end. False on an error or after `limit`.
+    #[allow(dead_code)]
+    pub fn wait_end(&self, limit: Duration) -> bool {
+        /// The size of `GstMiniObject`, which starts messages, before their type.
+        const MINI_OBJECT: usize = 64;
+        const MESSAGE_END: c_int = 1;
+        let limit = u64::try_from(limit.as_nanos()).unwrap_or(NO_TIME - 1);
+        // SAFETY: the message, if any, holds its type after the mini object and is released
+        // here.
         unsafe {
-            (self.api.gst_element_seek_simple)(self.raw, FORMAT_TIME, FLUSH | ACCURATE, to) != 0
+            let message =
+                (self.api.gst_bus_timed_pop_filtered)(self.bus, limit, MESSAGE_END | MESSAGE_ERROR);
+            if message.is_null() {
+                return false;
+            }
+            let kind = *message.cast::<u8>().add(MINI_OBJECT).cast::<c_int>();
+            (self.api.gst_mini_object_unref)(message);
+            kind == MESSAGE_END
         }
     }
 
@@ -317,25 +432,217 @@ impl Element {
 
     /// `appsrc`: queues a copy of `data`. False once the pipeline is stopping or failed.
     pub fn push(&self, data: &[u8], at: Option<Duration>, length: Option<Duration>) -> bool {
-        let nanos = |time: Option<Duration>| {
-            time.map_or(NO_TIME, |t| u64::try_from(t.as_nanos()).unwrap_or(NO_TIME))
-        };
-        // SAFETY: a new buffer of `data`'s size, writable while it has one reference, given
-        // to the source.
-        unsafe {
-            let buffer =
-                (self.api.gst_buffer_new_allocate)(ptr::null_mut(), data.len(), ptr::null_mut());
-            if buffer.is_null() {
-                return false;
+        push(self.api, self.raw.as_ptr(), data, at, length)
+    }
+
+    /// `appsrc`: calls `wanted` on the streaming thread each time the queue has run dry,
+    /// which is also when everything pushed before has been dealt with downstream.
+    pub fn on_need(&self, wanted: impl Fn() + Send + Sync + 'static) {
+        type Wanted = Box<dyn Fn() + Send + Sync>;
+        unsafe extern "C" fn need(_: Object, _: c_uint, data: *mut c_void) {
+            // SAFETY: `data` is the box below, alive until the source releases it.
+            let wanted = unsafe { &*data.cast::<Wanted>() };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wanted));
+        }
+        let data: Box<Wanted> = Box::new(Box::new(wanted));
+        self.source_callbacks(need, None, data);
+    }
+
+    /// `appsrc` with `stream-type=random-access`: serves `read(offset, length)` as the
+    /// parser downstream asks. An empty answer is the end.
+    pub fn serve(&self, read: impl FnMut(u64, usize) -> Vec<u8> + Send + 'static) {
+        type Read = Box<dyn FnMut(u64, usize) -> Vec<u8> + Send>;
+        struct Served {
+            api: &'static Api,
+            state: Mutex<(u64, Read)>,
+        }
+        unsafe extern "C" fn need(source: Object, length: c_uint, data: *mut c_void) {
+            // SAFETY: `data` is the box below, alive until the source releases it.
+            let served = unsafe { &*data.cast::<Served>() };
+            let mut state = served.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let (at, read) = &mut *state;
+            let chunk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read(*at, length as usize)
+            }))
+            .unwrap_or_default();
+            if chunk.is_empty() || !push(served.api, source, &chunk, None, None) {
+                // SAFETY: the source that is calling.
+                unsafe { (served.api.gst_app_src_end_of_stream)(source) };
+            } else {
+                *at += chunk.len() as u64;
             }
-            (self.api.gst_buffer_fill)(buffer, 0, data.as_ptr().cast(), data.len());
-            (*buffer).pts = nanos(at);
-            (*buffer).duration = nanos(length);
-            (self.api.gst_app_src_push_buffer)(self.raw.as_ptr(), buffer) == 0
+        }
+        unsafe extern "C" fn seek(_: Object, offset: u64, data: *mut c_void) -> c_int {
+            // SAFETY: as above.
+            let served = unsafe { &*data.cast::<Served>() };
+            served
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .0 = offset;
+            1
+        }
+        let data = Box::new(Served {
+            api: self.api,
+            state: Mutex::new((0, Box::new(read))),
+        });
+        self.source_callbacks(need, Some(seek), data);
+    }
+
+    fn source_callbacks<T>(
+        &self,
+        need: unsafe extern "C" fn(Object, c_uint, *mut c_void),
+        seek: Option<unsafe extern "C" fn(Object, u64, *mut c_void) -> c_int>,
+        data: Box<T>,
+    ) {
+        unsafe extern "C" fn release<T>(data: *mut c_void) {
+            // SAFETY: made by Box::into_raw below, released once by the source.
+            drop(unsafe { Box::from_raw(data.cast::<T>()) });
+        }
+        let mut callbacks = SourceCallbacks {
+            need_data: Some(need),
+            enough_data: None,
+            seek_data: seek,
+            reserved: [ptr::null_mut(); 4],
+        };
+        // SAFETY: the source copies the table and owns `data` until it calls `release`.
+        unsafe {
+            (self.api.gst_app_src_set_callbacks)(
+                self.raw.as_ptr(),
+                &mut callbacks,
+                Box::into_raw(data).cast(),
+                Some(release::<T>),
+            );
+        }
+    }
+
+    /// `decodebin`: lets it use only the factories in `names`, tried in that order, and none
+    /// for a format that `accept` refuses. Given this way, the others play no part in
+    /// negotiating either.
+    pub fn autoplug_only(
+        &self,
+        names: &'static [&'static str],
+        accept: impl Fn(&Format<'_>) -> bool + Send + Sync + 'static,
+    ) {
+        type Accept = Box<dyn Fn(&Format<'_>) -> bool + Send + Sync>;
+        struct Chooser {
+            api: &'static Api,
+            names: &'static [&'static str],
+            accept: Accept,
+        }
+        unsafe extern "C" fn factories(
+            _: Object,
+            _: Object,
+            caps: *mut c_void,
+            data: *mut c_void,
+        ) -> *mut c_void {
+            // SAFETY: `data` is the box below, alive as long as the handler is connected;
+            // the caps are live for the call. The array and what it holds are GObject's.
+            unsafe {
+                let chooser = &*data.cast::<Chooser>();
+                let api = chooser.api;
+                let list = (api.g_value_array_new)(0);
+                let accepted = Format::of(api, caps).is_some_and(|format| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (chooser.accept)(&format)
+                    }))
+                    .unwrap_or(false)
+                });
+                if !accepted {
+                    return list;
+                }
+                for name in chooser.names {
+                    let Ok(name) = CString::new(*name) else {
+                        continue;
+                    };
+                    let factory = (api.gst_element_factory_find)(name.as_ptr());
+                    if factory.is_null() {
+                        continue;
+                    }
+                    if (api.gst_plugin_feature_get_rank)(factory) >= MARGINAL
+                        && (api.gst_element_factory_can_sink_any_caps)(factory, caps) != 0
+                    {
+                        let mut value = Value {
+                            kind: 0,
+                            data: [0; 2],
+                        };
+                        (api.g_value_init)(&mut value, (api.gst_element_factory_get_type)());
+                        (api.g_value_set_object)(&mut value, factory);
+                        (api.g_value_array_append)(list, &value);
+                        (api.g_value_unset)(&mut value);
+                    }
+                    (api.gst_object_unref)(factory);
+                }
+                list
+            }
+        }
+        let data = Box::new(Chooser {
+            api: self.api,
+            names,
+            accept: Box::new(accept),
+        });
+        // SAFETY: GObject calls it with the signature of `autoplug-factories`.
+        let handler = unsafe {
+            std::mem::transmute::<
+                unsafe extern "C" fn(Object, Object, *mut c_void, *mut c_void) -> *mut c_void,
+                Handler,
+            >(factories)
+        };
+        self.connect(c"autoplug-factories", handler, data);
+    }
+
+    /// `decodebin`: reports the media type of a stream that nothing could decode.
+    pub fn on_unknown_type(&self, report: impl Fn(&str) + Send + Sync + 'static) {
+        type Report = Box<dyn Fn(&str) + Send + Sync>;
+        struct Reporter {
+            api: &'static Api,
+            report: Report,
+        }
+        unsafe extern "C" fn unknown(_: Object, _: Object, caps: *mut c_void, data: *mut c_void) {
+            // SAFETY: as for `autoplug-select`.
+            unsafe {
+                let reporter = &*data.cast::<Reporter>();
+                if let Some(format) = Format::of(reporter.api, caps) {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (reporter.report)(format.name())
+                    }));
+                }
+            }
+        }
+        let data = Box::new(Reporter {
+            api: self.api,
+            report: Box::new(report),
+        });
+        // SAFETY: GObject calls it with the signature of `unknown-type`.
+        let handler = unsafe {
+            std::mem::transmute::<
+                unsafe extern "C" fn(Object, Object, *mut c_void, *mut c_void),
+                Handler,
+            >(unknown)
+        };
+        self.connect(c"unknown-type", handler, data);
+    }
+
+    fn connect<T>(&self, signal: &CStr, handler: Handler, data: Box<T>) {
+        unsafe extern "C" fn release<T>(data: *mut c_void, _closure: *mut c_void) {
+            // SAFETY: made by Box::into_raw below, released once with the closure.
+            drop(unsafe { Box::from_raw(data.cast::<T>()) });
+        }
+        // SAFETY: a live object, which owns `data` until it calls `release`.
+        unsafe {
+            (self.api.g_signal_connect_data)(
+                self.raw.as_ptr(),
+                signal.as_ptr(),
+                handler,
+                Box::into_raw(data).cast(),
+                Some(release::<T>),
+                0,
+            );
         }
     }
 
     /// `appsrc`: no more data will come.
+    #[allow(dead_code)]
     pub fn finish(&self) {
         // SAFETY: a live appsrc.
         unsafe { (self.api.gst_app_src_end_of_stream)(self.raw.as_ptr()) };
@@ -358,6 +665,7 @@ impl Element {
 
     /// `appsink`: calls `wake` on a streaming thread for each new sample and at the end.
     /// It must be quick and must not touch the pipeline.
+    #[allow(dead_code)]
     pub fn on_sample(&self, wake: impl Fn() + Send + Sync + 'static) {
         type Wake = Box<dyn Fn() + Send + Sync>;
         fn call(data: *mut c_void) {
@@ -392,6 +700,30 @@ impl Element {
                 Some(release),
             );
         }
+    }
+}
+
+fn push(
+    api: &Api,
+    source: Object,
+    data: &[u8],
+    at: Option<Duration>,
+    length: Option<Duration>,
+) -> bool {
+    let nanos = |time: Option<Duration>| {
+        time.map_or(NO_TIME, |t| u64::try_from(t.as_nanos()).unwrap_or(NO_TIME))
+    };
+    // SAFETY: a new buffer of `data`'s size, writable while it has one reference, given
+    // to the source.
+    unsafe {
+        let buffer = (api.gst_buffer_new_allocate)(ptr::null_mut(), data.len(), ptr::null_mut());
+        if buffer.is_null() {
+            return false;
+        }
+        (api.gst_buffer_fill)(buffer, 0, data.as_ptr().cast(), data.len());
+        (*buffer).pts = nanos(at);
+        (*buffer).duration = nanos(length);
+        (api.gst_app_src_push_buffer)(source, buffer) == 0
     }
 }
 
@@ -469,36 +801,64 @@ impl Sample {
         Some(take(bytes))
     }
 
-    fn structure(&self) -> Option<NonNull<c_void>> {
-        // SAFETY: borrowed from the live sample; fixed caps have one structure.
-        unsafe {
-            let caps = (self.api.gst_sample_get_caps)(self.raw.as_ptr());
-            if caps.is_null() {
+    /// The position in the file, unlike [`Self::at`], which counts from wherever the parser
+    /// started. `None` for a buffer outside what was asked for.
+    pub fn stream_time(&self) -> Option<Duration> {
+        let at = u64::try_from(self.at()?.as_nanos()).ok()?;
+        // SAFETY: null or the segment borrowed from the live sample.
+        let time = unsafe {
+            let segment = (self.api.gst_sample_get_segment)(self.raw.as_ptr());
+            if segment.is_null() {
                 return None;
             }
-            NonNull::new((self.api.gst_caps_get_structure)(caps, 0))
+            (self.api.gst_segment_to_stream_time)(segment, FORMAT_TIME, at)
+        };
+        (time != NO_TIME).then(|| Duration::from_nanos(time))
+    }
+
+    /// Where each of the first two planes starts and how far apart its rows are, when the
+    /// buffer says; otherwise they are laid out as the format's default.
+    pub fn planes(&self) -> Option<[(usize, usize); 2]> {
+        let buffer = self.buffer();
+        if buffer.is_null() {
+            return None;
         }
+        // SAFETY: null or metadata of the live buffer.
+        let meta = unsafe { (self.api.gst_buffer_get_video_meta)(buffer).as_ref() }?;
+        let plane = |i: usize| Some((meta.offset[i], usize::try_from(meta.stride[i]).ok()?));
+        if meta.planes < 2 {
+            return None;
+        }
+        Some([plane(0)?, plane(1)?])
+    }
+
+    /// How the rows of an NV12 buffer of this size lie: bytes between them, and rows from
+    /// the luma plane to the chroma. `None` for a layout a picture cannot be read from.
+    pub fn nv12_layout(&self, width: u32, height: u32) -> Option<(usize, usize)> {
+        // GStreamer's own layout, unless the buffer says otherwise.
+        let [(start, stride), (chroma, other)] = self.planes().unwrap_or_else(|| {
+            let stride = (width as usize).next_multiple_of(4);
+            let rows = (height as usize).next_multiple_of(2);
+            [(0, stride), (stride * rows, stride)]
+        });
+        (start == 0 && stride > 0 && other == stride && chroma % stride == 0)
+            .then(|| (stride, chroma / stride))
+    }
+
+    pub fn format(&self) -> Option<Format<'_>> {
+        // SAFETY: borrowed from the live sample.
+        unsafe { Format::of(self.api, (self.api.gst_sample_get_caps)(self.raw.as_ptr())) }
     }
 
     /// A whole-number field of the format, such as `width`.
     pub fn int(&self, field: &str) -> Option<i32> {
-        let (structure, field) = (self.structure()?, CString::new(field).ok()?);
-        let mut value = 0;
-        // SAFETY: `value` is valid for the call.
-        let found = unsafe {
-            (self.api.gst_structure_get_int)(structure.as_ptr(), field.as_ptr(), &mut value)
-        };
-        (found != 0).then_some(value)
+        self.format()?.int(field)
     }
 
     /// A text field of the format, such as `colorimetry`.
+    #[allow(dead_code)]
     pub fn string(&self, field: &str) -> Option<String> {
-        let (structure, field) = (self.structure()?, CString::new(field).ok()?);
-        // SAFETY: null or text owned by the caps, copied here.
-        unsafe {
-            let value = (self.api.gst_structure_get_string)(structure.as_ptr(), field.as_ptr());
-            (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned())
-        }
+        self.format()?.string(field)
     }
 }
 
@@ -506,6 +866,78 @@ impl Drop for Sample {
     fn drop(&mut self) {
         // SAFETY: the reference this value owns.
         unsafe { (self.api.gst_mini_object_unref)(self.raw.as_ptr()) };
+    }
+}
+
+/// The first description in a set of caps, borrowed from them.
+pub(crate) struct Format<'a> {
+    api: &'static Api,
+    structure: NonNull<c_void>,
+    caps: PhantomData<&'a c_void>,
+}
+
+impl Format<'_> {
+    /// # Safety
+    /// `caps` is null or stays alive as long as the result.
+    unsafe fn of(api: &'static Api, caps: *mut c_void) -> Option<Self> {
+        // SAFETY: live caps, as promised; empty and ANY ones have no structure.
+        unsafe {
+            if caps.is_null() || (api.gst_caps_get_size)(caps) == 0 {
+                return None;
+            }
+            Some(Self {
+                api,
+                structure: NonNull::new((api.gst_caps_get_structure)(caps, 0))?,
+                caps: PhantomData,
+            })
+        }
+    }
+
+    /// The media type, such as `video/x-h264`.
+    pub fn name(&self) -> &str {
+        // SAFETY: text owned by the caps, which outlive `self`.
+        unsafe {
+            let name = (self.api.gst_structure_get_name)(self.structure.as_ptr());
+            if name.is_null() {
+                return "";
+            }
+            CStr::from_ptr(name).to_str().unwrap_or("")
+        }
+    }
+
+    pub fn int(&self, field: &str) -> Option<i32> {
+        let field = CString::new(field).ok()?;
+        let mut value = 0;
+        // SAFETY: `value` is valid for the call.
+        let found = unsafe {
+            (self.api.gst_structure_get_int)(self.structure.as_ptr(), field.as_ptr(), &mut value)
+        };
+        (found != 0).then_some(value)
+    }
+
+    pub fn fraction(&self, field: &str) -> Option<(i32, i32)> {
+        let field = CString::new(field).ok()?;
+        let (mut over, mut under) = (0, 0);
+        // SAFETY: both are valid for the call.
+        let found = unsafe {
+            (self.api.gst_structure_get_fraction)(
+                self.structure.as_ptr(),
+                field.as_ptr(),
+                &mut over,
+                &mut under,
+            )
+        };
+        (found != 0).then_some((over, under))
+    }
+
+    pub fn string(&self, field: &str) -> Option<String> {
+        let field = CString::new(field).ok()?;
+        // SAFETY: null or text owned by the caps, copied here.
+        unsafe {
+            let value =
+                (self.api.gst_structure_get_string)(self.structure.as_ptr(), field.as_ptr());
+            (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned())
+        }
     }
 }
 

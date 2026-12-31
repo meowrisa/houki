@@ -133,6 +133,7 @@ impl Pool {
     }
 }
 
+#[cfg(any(windows, test))]
 /// The picture turned clockwise by 90, 180 or 270 degrees; anything else leaves it.
 pub(crate) fn turned(picture: Picture, degrees: u32) -> Option<Picture> {
     if !matches!(degrees, 90 | 180 | 270) {
