@@ -483,3 +483,270 @@ fn attachments_stickers_and_components_become_rows(cx: &mut TestAppContext) {
     assert!(controls[0].link.is_none());
     assert!(controls[1].link.is_some());
 }
+
+#[gpui::test]
+fn invite_cards_cover_all_button_states_and_refresh_selectively(cx: &mut TestAppContext) {
+    use crate::messages::parts::{InviteAction, InviteButton};
+    use aaacord_directory::presence::{Activity, Presence, Status};
+    use aaacord_types::activity::{ActivityInvite, InviteKind, OwnActivity, flag, kind};
+
+    let make_invite = |id: &str,
+                       user_id: &str,
+                       kind: InviteKind,
+                       party_id: &str,
+                       app: Option<&str>,
+                       name: &str| {
+        let mut p = Post::new(id, user_id, user_id, "", at(0));
+        p.synthetic = true;
+        p.invite = Some(ActivityInvite {
+            kind,
+            party_id: party_id.into(),
+            app_id: app.map(Into::into),
+            name: name.into(),
+            icon: "".into(),
+        });
+        p
+    };
+
+    let join_post = make_invite(
+        "201",
+        "mika",
+        InviteKind::Join,
+        "party-1",
+        Some("1001"),
+        "Pixel Workshop",
+    );
+    let listen_post = make_invite("202", "nico", InviteKind::Listen, "spotify:nico", None, "");
+    let req_post = make_invite(
+        "203",
+        "tess",
+        InviteKind::Request,
+        "party-own",
+        Some("2002"),
+        "",
+    );
+    let own_join = make_invite(
+        "204",
+        aaacord_types::DEMO_ID,
+        InviteKind::Join,
+        "party-own",
+        Some("2002"),
+        "My Game",
+    );
+    let own_req = make_invite(
+        "205",
+        aaacord_types::DEMO_ID,
+        InviteKind::Request,
+        "party-1",
+        Some("1001"),
+        "Pixel Workshop",
+    );
+
+    let mut fixture = open(
+        vec![join_post, listen_post, req_post, own_join, own_req],
+        cx,
+    );
+
+    // Seed presences and own activities.
+    fixture.store.update(fixture.cx, |store, cx| {
+        store.live_mut().presences.insert(
+            "mika".into(),
+            Presence {
+                status: Status::Online,
+                activities: vec![Activity {
+                    kind: kind::PLAYING,
+                    name: "Pixel Workshop".into(),
+                    application_id: "1001".into(),
+                    party_id: "party-1".into(),
+                    party_size: Some((2, 4)),
+                    flags: flag::JOIN,
+                    ..Activity::default()
+                }],
+                ..Presence::default()
+            },
+        );
+        store.live_mut().presences.insert(
+            "nico".into(),
+            Presence {
+                status: Status::Online,
+                activities: vec![Activity {
+                    kind: kind::LISTENING,
+                    name: "Spotify".into(),
+                    party_id: "spotify:nico".into(),
+                    sync_id: "track-1".into(),
+                    flags: flag::SYNC,
+                    ..Activity::default()
+                }],
+                ..Presence::default()
+            },
+        );
+        store.live_mut().own_activities = vec![OwnActivity {
+            app_id: Some("2002".into()),
+            name: "Co-op Arena".into(),
+            party_id: "party-own".into(),
+            party_size: Some((1, 4)),
+            join_secret: "secret".into(),
+            ..OwnActivity::default()
+        }];
+        cx.emit(StoreEvent::Social);
+    });
+    draw(fixture.cx);
+
+    let invite_part = |fixture: &mut Fixture, id: &str| match &fixture.row(id).parts[0] {
+        Part::Invite(card) => card.clone(),
+        other => panic!("expected invite card, got {other:?}"),
+    };
+
+    // Empty message text stays empty (no blank body line).
+    assert!(fixture.row("201").body.is_empty());
+
+    // Join active with party size.
+    let c = invite_part(&mut fixture, "201");
+    assert_eq!(c.subtitle, "Game invite");
+    assert_eq!(&*c.title, "Pixel Workshop");
+    assert_eq!(c.party.as_deref(), Some("2 of 4"));
+    assert_eq!(
+        c.button,
+        InviteButton::Active {
+            label: "Join".into(),
+            action: InviteAction::Join {
+                user_id: "mika".into(),
+                app_id: "1001".into(),
+            },
+        }
+    );
+
+    // Listen active with Spotify fallback title.
+    let c = invite_part(&mut fixture, "202");
+    assert_eq!(c.subtitle, "Listen along");
+    assert_eq!(&*c.title, "Spotify");
+    assert_eq!(
+        c.button,
+        InviteButton::Active {
+            label: "Listen along".into(),
+            action: InviteAction::ListenAlong {
+                user_id: "nico".into(),
+            },
+        }
+    );
+
+    // Request active when own_activities has a matching joinable activity.
+    let c = invite_part(&mut fixture, "203");
+    assert_eq!(c.subtitle, "Wants to join");
+    assert_eq!(&*c.title, "Co-op Arena");
+    assert_eq!(
+        c.button,
+        InviteButton::Active {
+            label: "Invite".into(),
+            action: InviteAction::Invite {
+                app_id: "2002".into(),
+            },
+        }
+    );
+
+    // Own messages have muted status labels.
+    assert_eq!(
+        invite_part(&mut fixture, "204").button,
+        InviteButton::Muted("Invite sent".into())
+    );
+    assert_eq!(
+        invite_part(&mut fixture, "205").button,
+        InviteButton::Muted("Request sent".into())
+    );
+
+    // Full party, listening Stop, and Ended request.
+    fixture.store.update(fixture.cx, |store, cx| {
+        store
+            .live_mut()
+            .presences
+            .get_mut("mika")
+            .unwrap()
+            .activities[0]
+            .party_size = Some((4, 4));
+        store.live_mut().listening = Some("nico".into());
+        store.live_mut().own_activities.clear();
+        cx.emit(StoreEvent::Social);
+    });
+    draw(fixture.cx);
+    assert_eq!(
+        invite_part(&mut fixture, "201").button,
+        InviteButton::Disabled("Full".into())
+    );
+    assert_eq!(
+        invite_part(&mut fixture, "202").button,
+        InviteButton::Active {
+            label: "Stop".into(),
+            action: InviteAction::StopListening,
+        }
+    );
+    assert_eq!(
+        invite_part(&mut fixture, "203").button,
+        InviteButton::Muted("Ended".into())
+    );
+
+    // Already joined when own_activities shares party_id; Ended when presence clears.
+    fixture.store.update(fixture.cx, |store, cx| {
+        store.live_mut().own_activities = vec![OwnActivity {
+            party_id: "party-1".into(),
+            ..OwnActivity::default()
+        }];
+        store.live_mut().listening = None;
+        store.live_mut().presences.remove("nico");
+        cx.emit(StoreEvent::Social);
+    });
+    draw(fixture.cx);
+    assert_eq!(
+        invite_part(&mut fixture, "201").button,
+        InviteButton::Disabled("Joined".into())
+    );
+    assert_eq!(
+        invite_part(&mut fixture, "202").button,
+        InviteButton::Muted("Ended".into())
+    );
+
+    // Clicking in demo mode emits a harmless notice.
+    let notices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = notices.clone();
+    fixture.cx.update(|_, cx| {
+        cx.subscribe(&fixture.view, move |_, event: &ConversationEvent, _| {
+            if let ConversationEvent::Notice(text) = event {
+                log.borrow_mut().push(text.to_string());
+            }
+        })
+        .detach();
+    });
+    fixture.view.update(fixture.cx, |view, cx| {
+        view.handle_invite_action(
+            "201".into(),
+            InviteAction::Join {
+                user_id: "mika".into(),
+                app_id: "1001".into(),
+            },
+            cx,
+        );
+    });
+    fixture.cx.run_until_parked();
+    assert_eq!(
+        notices.borrow().as_slice(),
+        ["Activity invites require a live Discord account."]
+    );
+}
+
+#[gpui::test]
+fn social_updates_do_not_rebuild_rooms_without_invites(cx: &mut TestAppContext) {
+    let fixture = open(vec![post("100", "plain message")], cx);
+    let before = fixture
+        .cx
+        .read(|cx| fixture.view.read(cx).invite_rebuilds());
+    fixture.store.update(fixture.cx, |_, cx| {
+        cx.emit(StoreEvent::Social);
+    });
+    fixture.cx.run_until_parked();
+    let after = fixture
+        .cx
+        .read(|cx| fixture.view.read(cx).invite_rebuilds());
+    assert_eq!(
+        before, after,
+        "rooms without invite messages must not rebuild on Social events"
+    );
+}

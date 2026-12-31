@@ -2,6 +2,7 @@
 //!
 //! Keep types plain and free of UI or network dependencies.
 
+pub mod activity;
 pub mod json;
 pub mod media;
 
@@ -89,6 +90,8 @@ pub struct Post {
     pub reactions: Vec<Reaction>,
     /// Earlier versions, oldest first.
     pub history: Vec<Text>,
+    /// An invitation to a game or to listen along.
+    pub invite: Option<activity::ActivityInvite>,
     /// The demo's bundled pixel-art picture.
     pub landscape: bool,
 }
@@ -136,6 +139,7 @@ impl Post {
             stickers: vec![],
             reactions: vec![],
             history: vec![],
+            invite: None,
             landscape: false,
         }
     }

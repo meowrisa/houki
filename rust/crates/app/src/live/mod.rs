@@ -11,10 +11,14 @@
 //! - Never logs tokens, message text, key material, or user IDs.
 
 mod calls;
+mod local;
 pub mod models;
 pub mod sink;
 
 pub use calls::{CallDepsFactory, CallFeed, CallLink};
+use local::Local;
+pub use local::LocalOptions;
+pub(crate) use local::launch_address;
 pub use sink::LiveSink;
 
 use crate::social::FriendEntry;
@@ -39,7 +43,8 @@ use aaacord_state::{
     workspace::{Group, QueuedSend},
 };
 use aaacord_types::{
-    Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember, compare_ids,
+    Channel, Id, Post, Reaction, Relationship, User, UserStatus, VoiceMember,
+    activity::OwnActivity, compare_ids,
 };
 use chrono::Utc;
 use std::path::{Path, PathBuf};
@@ -162,6 +167,35 @@ pub enum BridgeCmd {
     ReportTyping {
         room_id: Id,
         focused: bool,
+    },
+    /// Invites the people in a room to what this account is doing.
+    InviteToActivity {
+        room_id: Id,
+        /// `None` for the song that is playing.
+        app_id: Option<Id>,
+    },
+    /// Asks someone to let this account into their game.
+    AskToJoin {
+        user_id: Id,
+        app_id: Id,
+    },
+    /// Accepts an invitation.
+    JoinActivity {
+        user_id: Id,
+        app_id: Id,
+        room_id: Id,
+        message_id: Id,
+    },
+    /// Plays what someone else hears, until told to stop.
+    ListenAlong {
+        user_id: Id,
+    },
+    StopListening,
+    /// Looks up the address behind a button on someone's activity and opens it.
+    OpenActivityButton {
+        user_id: Id,
+        app_id: Id,
+        index: usize,
     },
     RosterShow {
         guild_id: Id,
@@ -311,6 +345,24 @@ pub enum BridgeCmd {
         nick: Option<String>,
     },
     Shutdown,
+}
+
+/// A message about an activity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActivitySend {
+    /// See [`BridgeCmd::InviteToActivity`].
+    Invite { room_id: Id, app_id: Option<Id> },
+    /// See [`BridgeCmd::AskToJoin`].
+    Ask { user_id: Id, app_id: Id },
+}
+
+impl From<ActivitySend> for BridgeCmd {
+    fn from(send: ActivitySend) -> Self {
+        match send {
+            ActivitySend::Invite { room_id, app_id } => Self::InviteToActivity { room_id, app_id },
+            ActivitySend::Ask { user_id, app_id } => Self::AskToJoin { user_id, app_id },
+        }
+    }
 }
 
 /// Snapshot of reducer state relevant to UI views (pushed only on changes).
@@ -485,6 +537,19 @@ pub enum BridgeEvent {
         status: UserStatus,
         deferred: bool,
     },
+    /// What this account shares now.
+    OwnActivities(Vec<OwnActivity>),
+    /// Whose music is being followed.
+    Listening(Option<Id>),
+    /// An address the user asked for.
+    OpenUrl(String),
+    /// An invite or request held back until the first send of the session is allowed.
+    ConfirmActivity {
+        prompt: String,
+        send: ActivitySend,
+    },
+    /// A game to start, for an invitation that was accepted.
+    LaunchGame(Id),
     DmCreated(Id),
     /// The account that is ready has a call engine. Repeats after a new `READY`.
     CallsReady {
@@ -575,6 +640,20 @@ impl LiveBridge {
         self_id: Id,
         call_deps: Option<CallDepsFactory>,
     ) -> Self {
+        let options = local::default_options(&guard);
+        Self::with_local(guard, accounts_path, settings, self_id, call_deps, options)
+    }
+
+    /// [`Self::with_call_deps`] with the use of this computer for rich presence supplied:
+    /// `None` leaves games and Spotify alone.
+    pub fn with_local(
+        guard: Arc<TransportGuard>,
+        accounts_path: Option<PathBuf>,
+        settings: Settings,
+        self_id: Id,
+        call_deps: Option<CallDepsFactory>,
+        local: Option<LocalOptions>,
+    ) -> Self {
         if guard.is_offline() {
             return Self {
                 guard,
@@ -628,6 +707,7 @@ impl LiveBridge {
                     event_tx,
                     actor_timer,
                     calls::ActorCalls::new(call_deps, actor_engine, call_events),
+                    local,
                 ));
             })
             .ok();
@@ -887,6 +967,7 @@ async fn run_actor(
     event_tx: mpsc::UnboundedSender<BridgeEvent>,
     has_active_timer: Arc<AtomicBool>,
     mut calls: calls::ActorCalls,
+    local: Option<LocalOptions>,
 ) {
     let _reset_timer = ResetTimer(has_active_timer.clone());
     let mut controller = SessionController::new(guard.clone(), identity.clone());
@@ -907,6 +988,7 @@ async fn run_actor(
     let mut workspace = Workspace::new(self_id, "");
     let mut layout = Layout::default();
     let mut presence_retry_due: Option<(Instant, UserStatus)> = None;
+    let (mut local, mut local_rx) = Local::new(local, event_tx.clone());
     let (read_tx, mut read_rx) = mpsc::unbounded_channel();
 
     loop {
@@ -950,6 +1032,10 @@ async fn run_actor(
                     let _ = controller.disconnect().await;
                     break;
                 }
+                let status = matches!(
+                    cmd,
+                    BridgeCmd::SetPresence(_) | BridgeCmd::SetEffectivePresence(_)
+                );
                 let preferences = matches!(
                     cmd,
                     BridgeCmd::SyncSettings(_)
@@ -957,25 +1043,40 @@ async fn run_actor(
                         | BridgeCmd::SetPresence(_)
                         | BridgeCmd::SetEffectivePresence(_)
                 );
-                handle_command(
-                    cmd,
-                    &guard,
-                    &identity,
-                    &mut calls,
-                    &mut controller,
-                    &email_auth,
-                    &mut active_qr,
-                    &qr_gen,
-                    &mut active_token,
-                    &mut accounts,
-                    &mut workspace,
-                    &mut layout,
-                    &mut settings,
-                    &mut presence_retry_due,
-                    &event_tx,
-                ).await;
+                let (cmd, send) = local
+                    .command(cmd, &mut controller, &mut workspace, &settings)
+                    .await;
+                if send {
+                    share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
+                }
+                if let Some(cmd) = cmd {
+                    handle_command(
+                        cmd,
+                        &mut local,
+                        &guard,
+                        &identity,
+                        &mut calls,
+                        &mut controller,
+                        &email_auth,
+                        &mut active_qr,
+                        &qr_gen,
+                        &mut active_token,
+                        &mut accounts,
+                        &mut workspace,
+                        &mut layout,
+                        &mut settings,
+                        &mut presence_retry_due,
+                        &event_tx,
+                    ).await;
+                }
                 if preferences {
                     calls.settings(&controller, &settings, &layout);
+                    if local.sync(&controller, &settings).await {
+                        share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
+                    }
+                    if status {
+                        local.tell(shown_status(&controller, &settings));
+                    }
                 }
             }
             maybe_updates = async {
@@ -1037,6 +1138,9 @@ async fn run_actor(
                             }
                         }
                         }
+                        let send = local
+                            .updates(&updates, &mut controller, &mut workspace, &settings)
+                            .await;
                         let batch = calls::Batch::of(&updates);
                         forward_updates(
                             &controller,
@@ -1047,6 +1151,9 @@ async fn run_actor(
                         );
                         // After the update, so `Ready` reaches the UI ahead of the engine.
                         calls.follow(batch, &controller, &workspace, &settings, &layout);
+                        if send {
+                            share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
+                        }
                     }
                     None => {
                         let state = controller.state();
@@ -1063,6 +1170,14 @@ async fn run_actor(
                         }
                         emit_state(&event_tx, state);
                     }
+                }
+            }
+            Some(event) = local_rx.recv() => {
+                if local
+                    .event(event, &mut controller, &mut workspace, &settings)
+                    .await
+                {
+                    share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
                 }
             }
             Some((batch, result)) = read_rx.recv() => {
@@ -1107,10 +1222,14 @@ async fn run_actor(
                 if let Some((due, status)) = presence_retry_due
                     && now >= due
                 {
+                    // Only what is shared changed, not the status.
+                    let quiet = controller.presence.sent() == Some(status);
                     presence_retry_due = None;
                     apply_presence(
                         &mut controller,
                         status,
+                        local.payloads(),
+                        quiet,
                         &mut presence_retry_due,
                         &event_tx,
                     )
@@ -1122,6 +1241,7 @@ async fn run_actor(
         // Any of the above may have ended or rejected the session.
         if controller.session().is_none() {
             active_token = None;
+            local.sync(&controller, &settings).await;
         }
         calls.reconcile(&mut controller).await;
     }
@@ -1194,9 +1314,38 @@ fn adopt_account(
     }
 }
 
+/// The status others see, which being away may have changed.
+fn shown_status(controller: &SessionController, settings: &Settings) -> UserStatus {
+    controller.presence.desired().unwrap_or(settings.presence)
+}
+
+/// Sends what this account does now, with the status it has.
+async fn share(
+    controller: &mut SessionController,
+    local: &mut Local,
+    settings: &Settings,
+    presence_retry_due: &mut Option<(Instant, UserStatus)>,
+    event_tx: &mpsc::UnboundedSender<BridgeEvent>,
+) {
+    let status = shown_status(controller, settings);
+    local.tell(status);
+    apply_presence(
+        controller,
+        status,
+        local.payloads(),
+        true,
+        presence_retry_due,
+        event_tx,
+    )
+    .await;
+}
+
+/// `quiet` says nothing about a status the user did not just choose.
 async fn apply_presence(
     controller: &mut SessionController,
     status: UserStatus,
+    activities: &[serde_json::Value],
+    quiet: bool,
     presence_retry_due: &mut Option<(Instant, UserStatus)>,
     event_tx: &mpsc::UnboundedSender<BridgeEvent>,
 ) {
@@ -1206,22 +1355,26 @@ async fn apply_presence(
     };
     match controller
         .presence
-        .apply(&session, status, Instant::now())
+        .apply(&session, status, activities, Instant::now())
         .await
     {
         Ok(PresenceAction::Send(s)) => {
             *presence_retry_due = None;
-            let _ = event_tx.send(BridgeEvent::PresenceStatus {
-                status: s,
-                deferred: false,
-            });
+            if !quiet {
+                let _ = event_tx.send(BridgeEvent::PresenceStatus {
+                    status: s,
+                    deferred: false,
+                });
+            }
         }
         Ok(PresenceAction::Defer { status: s, after }) => {
             *presence_retry_due = Some((Instant::now() + after, s));
-            let _ = event_tx.send(BridgeEvent::PresenceStatus {
-                status: s,
-                deferred: true,
-            });
+            if !quiet {
+                let _ = event_tx.send(BridgeEvent::PresenceStatus {
+                    status: s,
+                    deferred: true,
+                });
+            }
         }
         Ok(PresenceAction::Unchanged) => {
             *presence_retry_due = None;
@@ -1234,6 +1387,8 @@ async fn apply_presence(
                 reason: rejection.reason(),
             });
         }
+        // Sent again once there is a connection.
+        Err(_) if quiet => *presence_retry_due = None,
         Err(err) => {
             *presence_retry_due = None;
             let _ = event_tx.send(BridgeEvent::Notice {
@@ -1455,6 +1610,7 @@ fn forward_updates(
 #[allow(clippy::too_many_arguments)]
 async fn handle_command(
     cmd: BridgeCmd,
+    local: &mut Local,
     guard: &Arc<TransportGuard>,
     identity: &Arc<Identity>,
     calls: &mut calls::ActorCalls,
@@ -1859,11 +2015,34 @@ async fn handle_command(
         }
         BridgeCmd::SetPresence(status) => {
             settings.presence = status;
-            apply_presence(controller, status, presence_retry_due, event_tx).await;
+            apply_presence(
+                controller,
+                status,
+                local.payloads(),
+                false,
+                presence_retry_due,
+                event_tx,
+            )
+            .await;
         }
         BridgeCmd::SetEffectivePresence(status) => {
-            apply_presence(controller, status, presence_retry_due, event_tx).await;
+            apply_presence(
+                controller,
+                status,
+                local.payloads(),
+                false,
+                presence_retry_due,
+                event_tx,
+            )
+            .await;
         }
+        // Taken by [`Local::command`].
+        BridgeCmd::InviteToActivity { .. }
+        | BridgeCmd::AskToJoin { .. }
+        | BridgeCmd::JoinActivity { .. }
+        | BridgeCmd::ListenAlong { .. }
+        | BridgeCmd::StopListening
+        | BridgeCmd::OpenActivityButton { .. } => {}
         BridgeCmd::ReportTyping { room_id, focused } => {
             let Some(session) = controller.session().cloned() else {
                 return;

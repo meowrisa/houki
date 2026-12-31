@@ -3314,3 +3314,107 @@ fn a_second_stream_joins_the_first(cx: &mut TestAppContext) {
     );
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
+
+#[gpui::test]
+fn privacy_activity_settings_default_off_and_survive_apply(cx: &mut TestAppContext) {
+    let (shell, store, cx) = open(Settings::default(), cx);
+    store.read_with(cx, |s, _| {
+        let st = s.settings();
+        assert!(!st.share_rich_presence.0);
+        assert!(!st.share_detected_games.0);
+        assert!(!st.share_spotify.0);
+    });
+
+    run(&shell, Cmd::Run(Action::Preferences), cx);
+    cx.run_until_parked();
+    let prefs = shell
+        .read_with(cx, |s, _| s.preferences.view())
+        .expect("preferences window");
+    prefs.update(cx, |p, cx| {
+        p.edit(cx, |d| {
+            d.share_rich_presence.0 = true;
+            d.share_detected_games.0 = true;
+            d.share_spotify.0 = true;
+        });
+    });
+    assert!(prefs.update(cx, |p, cx| p.apply(cx)));
+    store.read_with(cx, |s, _| {
+        let st = s.settings();
+        assert!(st.share_rich_presence.0);
+        assert!(st.share_detected_games.0);
+        assert!(st.share_spotify.0);
+    });
+
+    prefs.update(cx, |p, cx| p.restore_defaults(cx));
+    prefs.read_with(cx, |p, _| {
+        let d = p.draft();
+        assert!(!d.share_rich_presence.0);
+        assert!(!d.share_detected_games.0);
+        assert!(!d.share_spotify.0);
+    });
+}
+
+#[gpui::test]
+fn bridge_open_url_asks_confirmation_and_rejects_non_http(cx: &mut TestAppContext) {
+    let (shell, store, cx) = open(Settings::default(), cx);
+    assert!(!shell.read_with(cx, |s, _| s.open_url_dialog_open()));
+
+    store.update(cx, |s, cx| {
+        s.apply_bridge_event_for_test(
+            crate::live::BridgeEvent::OpenUrl("javascript:alert(1)".into()),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, _| s.open_url_dialog_open()));
+
+    store.update(cx, |s, cx| {
+        s.apply_bridge_event_for_test(
+            crate::live::BridgeEvent::OpenUrl("https://example.invalid/game".into()),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.open_url_dialog_open()));
+}
+
+#[gpui::test]
+fn live_activity_invite_respects_first_send_confirmation(cx: &mut TestAppContext) {
+    let http = Arc::new(FakeHttp::new(|_| (200, "{}".into())));
+    let (sockets, ws) = FakeSockets::pair();
+    let (shell, store, _guard, cx) = open_live(http, sockets, cx);
+    store.update(cx, |s, cx| {
+        s.live_connect(
+            Secret::new("fake-token"),
+            "Mika",
+            Some(TEST_SELF_ID.into()),
+            cx,
+        )
+        .expect("injected connect");
+    });
+    ws.send_json(synthetic_hello());
+    ws.send_json(synthetic_ready());
+    ws.send_json(synthetic_ready_supplemental());
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| {
+            s.controller_state() == aaacord_session::ControllerState::Live
+        })
+    });
+
+    assert!(!shell.read_with(cx, |s, _| s.first_send_dialog_open()));
+    let sent = store.update(cx, |s, cx| {
+        s.live_invite_to_activity("1001".into(), Some("9001".into()), cx)
+    });
+    cx.run_until_parked();
+    assert!(!sent, "first send must pause for confirmation");
+    assert!(shell.read_with(cx, |s, _| s.first_send_dialog_open()));
+
+    store.update(cx, |s, cx| s.live_confirm_first_send(cx));
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, _| s.first_send_dialog_open()));
+
+    let sent_after = store.update(cx, |s, cx| {
+        s.live_invite_to_activity("1001".into(), Some("9001".into()), cx)
+    });
+    assert!(sent_after, "confirmed session sends immediately");
+}

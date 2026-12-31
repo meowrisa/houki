@@ -12,7 +12,10 @@ use crate::{
     face,
     icons::glyph,
     media::Source,
-    messages::parts::{Bar, Control, ControlKind, FileChip, MediaBox, MediaKind, Part},
+    messages::parts::{
+        Bar, Control, ControlKind, FileChip, InviteAction, InviteButton, InviteCard, MediaBox,
+        MediaKind, Part,
+    },
     rich_text::{Link, RichContent, SpanStyle, Tone},
     theme::theme,
     ui::Presence,
@@ -22,7 +25,10 @@ use aaacord_content::{
     parse::is_system_message,
     plain::{SPOILER_PREVIEW, size_label},
 };
-use aaacord_types::{Attachment, Component, DEMO_ID, Embed, Media, Post, Sticker};
+use aaacord_types::{
+    Attachment, Component, DEMO_ID, Embed, Media, Post, Sticker,
+    activity::{ActivityInvite, InviteKind},
+};
 use gpui::{App, SharedString, px};
 use std::{cell::Cell, sync::Arc};
 
@@ -741,7 +747,164 @@ impl Converter<'_> {
         if settings.images && settings.embeds {
             parts.extend(self.gifs());
         }
+        if let Some(invite) = &post.invite {
+            parts.push(Part::Invite(self.invite(invite)));
+        }
         parts
+    }
+
+    fn invite(&self, invite: &ActivityInvite) -> InviteCard {
+        let post = self.post;
+        let live = self.context.live;
+        let own = post.user_id == *self.context.workspace.id();
+        let presence = live.presences.get(&post.user_id);
+        let pending = self.context.pending_invites.get(&post.id);
+        let icon = (self.context.settings.images && !self.context.settings.low_data)
+            .then(|| {
+                invite
+                    .app_id
+                    .as_deref()
+                    .and_then(|id| face::app_icon(id, &invite.icon))
+            })
+            .flatten();
+        let format_party = |size: Option<(u32, u32)>| {
+            size.filter(|&(_, max)| max > 0)
+                .map(|(cur, max)| SharedString::from(format!("{cur} of {max}")))
+        };
+
+        match invite.kind {
+            InviteKind::Join => {
+                let matched = presence.and_then(|p| {
+                    p.activities.iter().find(|a| {
+                        invite.app_id.as_deref() == Some(&*a.application_id)
+                            && !invite.party_id.is_empty()
+                            && a.party_id == invite.party_id
+                    })
+                });
+                let title: SharedString = if !invite.name.is_empty() {
+                    invite.name.to_string().into()
+                } else if let Some(name) = matched.map(|a| &*a.name).filter(|n| !n.is_empty()) {
+                    name.to_owned().into()
+                } else {
+                    "Unknown game".into()
+                };
+                let party = format_party(matched.and_then(|a| a.party_size));
+                let already_in = !invite.party_id.is_empty()
+                    && live
+                        .own_activities
+                        .iter()
+                        .any(|a| !a.party_id.is_empty() && a.party_id == invite.party_id);
+                let button = if own {
+                    InviteButton::Muted("Invite sent".into())
+                } else if already_in {
+                    InviteButton::Disabled("Joined".into())
+                } else if let Some(label) = pending {
+                    InviteButton::Disabled(label.clone())
+                } else if let Some(activity) = matched {
+                    if activity
+                        .party_size
+                        .is_some_and(|(cur, max)| max > 0 && cur >= max)
+                    {
+                        InviteButton::Disabled("Full".into())
+                    } else if let Some(app_id) = invite.app_id.clone() {
+                        InviteButton::Active {
+                            label: "Join".into(),
+                            action: InviteAction::Join {
+                                user_id: post.user_id.clone(),
+                                app_id,
+                            },
+                        }
+                    } else {
+                        InviteButton::Muted("Ended".into())
+                    }
+                } else {
+                    InviteButton::Muted("Ended".into())
+                };
+                InviteCard {
+                    icon,
+                    listen: false,
+                    subtitle: "Game invite",
+                    title,
+                    party,
+                    button,
+                }
+            }
+            InviteKind::Listen => {
+                let matched =
+                    presence.and_then(|p| p.activities.iter().find(|a| a.can_listen_along()));
+                let title: SharedString = if !invite.name.is_empty() {
+                    invite.name.to_string().into()
+                } else {
+                    "Spotify".into()
+                };
+                let party = format_party(matched.and_then(|a| a.party_size));
+                let listening_here = live.listening.as_ref() == Some(&post.user_id);
+                let button = if own {
+                    InviteButton::Muted("Invite sent".into())
+                } else if let Some(label) = pending {
+                    InviteButton::Disabled(label.clone())
+                } else if listening_here {
+                    InviteButton::Active {
+                        label: "Stop".into(),
+                        action: InviteAction::StopListening,
+                    }
+                } else if matched.is_some() {
+                    InviteButton::Active {
+                        label: "Listen along".into(),
+                        action: InviteAction::ListenAlong {
+                            user_id: post.user_id.clone(),
+                        },
+                    }
+                } else {
+                    InviteButton::Muted("Ended".into())
+                };
+                InviteCard {
+                    icon,
+                    listen: true,
+                    subtitle: "Listen along",
+                    title,
+                    party,
+                    button,
+                }
+            }
+            InviteKind::Request => {
+                let matched_own = invite.app_id.as_ref().and_then(|app_id| {
+                    live.own_activities
+                        .iter()
+                        .find(|a| a.joinable() && a.app_id.as_ref() == Some(app_id))
+                });
+                let title: SharedString = if !invite.name.is_empty() {
+                    invite.name.to_string().into()
+                } else if let Some(name) = matched_own.map(|a| &*a.name).filter(|n| !n.is_empty()) {
+                    name.to_owned().into()
+                } else {
+                    "Unknown game".into()
+                };
+                let party = format_party(matched_own.and_then(|a| a.party_size));
+                let button = if own {
+                    InviteButton::Muted("Request sent".into())
+                } else if let Some(label) = pending {
+                    InviteButton::Disabled(label.clone())
+                } else if let Some(app_id) = invite.app_id.clone()
+                    && matched_own.is_some()
+                {
+                    InviteButton::Active {
+                        label: "Invite".into(),
+                        action: InviteAction::Invite { app_id },
+                    }
+                } else {
+                    InviteButton::Muted("Ended".into())
+                };
+                InviteCard {
+                    icon,
+                    listen: false,
+                    subtitle: "Wants to join",
+                    title,
+                    party,
+                    button,
+                }
+            }
+        }
     }
 
     fn reply(&self) -> Option<Reply> {

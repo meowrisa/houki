@@ -26,7 +26,10 @@ use crate::{
         GifPicker, GifPickerEvent, GifPickerModel, PickerTab, StickerPicker, StickerPickerEvent,
         StickerPickerModel,
     },
-    ui::{Button, Checkbox},
+    ui::{
+        Button, Checkbox, MenuEntry, MenuEvent, MenuItem, MenuView, context_menu_layer,
+        open_context_menu,
+    },
 };
 use aaacord_state::{Room, workspace::Upload};
 use aaacord_types::Id;
@@ -70,6 +73,50 @@ struct Seen {
     disabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InviteOption {
+    app_id: Option<Id>,
+    label: SharedString,
+}
+
+fn invite_options(own: &[aaacord_types::activity::OwnActivity]) -> Vec<InviteOption> {
+    let mut out = Vec::new();
+    let mut has_spotify = false;
+    for activity in own {
+        if activity.joinable()
+            && let Some(app_id) = activity.app_id.clone()
+        {
+            if out
+                .iter()
+                .any(|opt: &InviteOption| opt.app_id.as_ref() == Some(&app_id))
+            {
+                continue;
+            }
+            let label: SharedString = if activity.name.is_empty() {
+                "Game".into()
+            } else {
+                activity.name.to_string().into()
+            };
+            out.push(InviteOption {
+                app_id: Some(app_id),
+                label,
+            });
+        } else if activity.is_spotify() && !has_spotify {
+            has_spotify = true;
+            let label: SharedString = if activity.name.is_empty() {
+                "Spotify".into()
+            } else {
+                activity.name.to_string().into()
+            };
+            out.push(InviteOption {
+                app_id: None,
+                label,
+            });
+        }
+    }
+    out
+}
+
 enum ActivePicker {
     Emoji(Entity<EmojiPicker>),
     Gifs(Entity<GifPicker>),
@@ -106,6 +153,9 @@ pub struct Composer {
     calls: Option<Entity<CallCenter>>,
     memo: Option<(Entity<MemoPanel>, Subscription)>,
     memo_button: Rc<Cell<Bounds<Pixels>>>,
+    invite_menu: Option<(Entity<MenuView>, Subscription)>,
+    invite_button: Rc<Cell<Bounds<Pixels>>>,
+    seen_invites: Vec<InviteOption>,
     _call_sub: Option<Subscription>,
     commands: commands::Commands,
     options: Option<Options>,
@@ -164,6 +214,7 @@ impl Composer {
         let changed = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
             this.store_changed(event, window, cx);
         });
+        let seen_invites = invite_options(&store.read(cx).live().own_activities);
         let mut composer = Self {
             store,
             room,
@@ -176,6 +227,9 @@ impl Composer {
             calls: None,
             memo: None,
             memo_button: Rc::default(),
+            invite_menu: None,
+            invite_button: Rc::default(),
+            seen_invites,
             _call_sub: None,
             commands: commands::Commands::default(),
             options: None,
@@ -410,6 +464,16 @@ impl Composer {
                 };
                 self.refresh_state(window, cx);
                 cx.notify();
+            }
+            StoreEvent::Social => {
+                let next = invite_options(&self.store.read(cx).live().own_activities);
+                if next != self.seen_invites {
+                    self.seen_invites = next;
+                    if self.seen_invites.len() <= 1 {
+                        self.invite_menu = None;
+                    }
+                    cx.notify();
+                }
             }
             _ => {}
         }
@@ -786,7 +850,90 @@ impl Composer {
             cx.notify();
             return true;
         }
+        if self.invite_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         self.cancel_banner(window, cx)
+    }
+
+    /// Invites the current room to the only active activity, or opens a menu when several apply.
+    pub fn toggle_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.invite_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if !self.state(cx).is_some_and(|r| r.channel.access.send) {
+            return;
+        }
+        let options = invite_options(&self.store.read(cx).live().own_activities);
+        self.seen_invites = options.clone();
+        match options.len() {
+            0 => {}
+            1 => self.send_invite(options[0].app_id.clone(), cx),
+            _ => {
+                let entries: Vec<MenuEntry> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, opt)| {
+                        MenuItem::new(
+                            format!("invite:{index}"),
+                            format!("Invite to {}", opt.label),
+                        )
+                        .into()
+                    })
+                    .collect();
+                let anchor = self.invite_button.get();
+                let pos = point(anchor.left(), anchor.top() - px(4.));
+                let menu = open_context_menu(entries, pos, window, cx);
+                let sub = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+                    this.invite_menu = None;
+                    if let MenuEvent::Activate(id) = event
+                        && let Some(index) = id
+                            .strip_prefix("invite:")
+                            .and_then(|s| s.parse::<usize>().ok())
+                        && let Some(opt) = options.get(index)
+                    {
+                        this.send_invite(opt.app_id.clone(), cx);
+                    }
+                    cx.notify();
+                });
+                self.picker = None;
+                self.memo = None;
+                self.invite_menu = Some((menu, sub));
+                cx.notify();
+            }
+        }
+    }
+
+    fn send_invite(&mut self, app_id: Option<Id>, cx: &mut Context<Self>) {
+        if !self.state(cx).is_some_and(|r| r.channel.access.send) {
+            return;
+        }
+        let is_demo_or_offline = {
+            let store = self.store.read(cx);
+            store.workspace().is_demo() || store.is_offline()
+        };
+        if is_demo_or_offline {
+            self.tell("Activity invites require a live Discord account.", cx);
+            return;
+        }
+        let room_id = self.room.clone();
+        self.store.update(cx, |store, cx| {
+            store.live_invite_to_activity(room_id, app_id, cx)
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invite_button_visible(&self, cx: &App) -> bool {
+        self.state(cx).is_some_and(|r| {
+            !self.seen_invites.is_empty() && r.channel.access.send && r.edit.is_none()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invite_menu_open(&self) -> bool {
+        self.invite_menu.is_some()
     }
 
     // Attachments.
@@ -1595,6 +1742,42 @@ impl Composer {
                     .into_any_element(),
                 ))
             })
+            .when(
+                !self.seen_invites.is_empty() && room.channel.access.send && room.edit.is_none(),
+                |this| {
+                    let invite_button = self.invite_button.clone();
+                    let label: SharedString = if self.seen_invites.len() == 1 {
+                        format!("Invite to {}", self.seen_invites[0].label).into()
+                    } else {
+                        "Invite to activity".into()
+                    };
+                    let open = self.invite_menu.is_some();
+                    this.child(cell(
+                        div()
+                            .relative()
+                            .child(
+                                Button::glyph("invite-activity", glyph::MEMBERS, label)
+                                    .glyph_size(px(15.))
+                                    .toggled(open)
+                                    .disabled(!editable)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_invite(window, cx);
+                                    })),
+                            )
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| invite_button.set(bounds),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
+                            .into_any_element(),
+                    ))
+                },
+            )
             .child(text)
             .child(cell(
                 div()
@@ -1769,6 +1952,9 @@ impl Render for Composer {
             .children(suggestions)
             .children(picker)
             .children(memo)
+            .when_some(self.invite_menu.as_ref(), |this, (menu, _)| {
+                this.child(context_menu_layer(menu, cx))
+            })
             .children(options)
             .children(command_popup)
             .children(command_modal)

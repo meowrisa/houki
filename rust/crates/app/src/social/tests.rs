@@ -453,3 +453,159 @@ fn profile_view_quick_message_events(cx: &mut TestAppContext) {
         }]
     );
 }
+
+#[test]
+fn activity_state_line_and_own_activity_conversion() {
+    use aaacord_types::activity::{OwnActivity, kind};
+
+    let mut game = Activity {
+        state: "In a match".into(),
+        party_size: Some((2, 4)),
+        ..Activity::default()
+    };
+    assert_eq!(model::activity_state_line(&game), "In a match (2 of 4)");
+    game.state = "".into();
+    assert_eq!(model::activity_state_line(&game), "2 of 4");
+    game.party_size = None;
+    assert_eq!(model::activity_state_line(&game), "");
+
+    let spotify = OwnActivity {
+        kind: kind::LISTENING,
+        details: "Rain on the Roof".into(),
+        state: "Lo-Fi Radio".into(),
+        sync_id: "track-1".into(),
+        ..OwnActivity::default()
+    };
+    let converted = model::activity_from_own(&spotify);
+    assert_eq!(&*converted.name, "Spotify");
+    assert_eq!(&*converted.details, "Rain on the Roof");
+    assert_eq!(&*converted.state, "Lo-Fi Radio");
+}
+
+#[gpui::test]
+fn profile_and_self_profile_activity_buttons_emit_events(cx: &mut TestAppContext) {
+    use aaacord_types::activity::{flag, kind};
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::init(cx);
+        theme::install(cx, Palette::Relay, false);
+    });
+
+    // Other-user profile with joinable game + Spotify + custom buttons.
+    let mut profile_model = demo::profile();
+    profile_model.activities.push(Activity {
+        kind: kind::LISTENING,
+        name: "Spotify".into(),
+        details: "Rain on the Roof".into(),
+        party_id: "spotify:mika".into(),
+        sync_id: "track-1".into(),
+        flags: flag::SYNC,
+        ..Activity::default()
+    });
+    let events: Rc<RefCell<Vec<ProfileEvent>>> = Rc::default();
+    let seen = events.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let view = ProfileView::new(profile_model, window, cx);
+        let entity = cx.entity();
+        cx.subscribe(&entity, move |_, _, event: &ProfileEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        })
+        .detach();
+        view
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Real clicks on "Ask to join", first custom button, and "Listen along".
+    let join_pos = cx
+        .debug_bounds("profile-activity-0-join")
+        .expect("Ask to join button")
+        .center();
+    cx.simulate_click(join_pos, gpui::Modifiers::default());
+    let custom_pos = cx
+        .debug_bounds("profile-activity-0-btn-0")
+        .expect("custom activity button")
+        .center();
+    cx.simulate_click(custom_pos, gpui::Modifiers::default());
+    let listen_pos = cx
+        .debug_bounds("profile-activity-1-listen")
+        .expect("Listen along button")
+        .center();
+    cx.simulate_click(listen_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            ProfileEvent::AskToJoin {
+                user_id: "mika".into(),
+                app_id: "100000000000000001".into(),
+            },
+            ProfileEvent::OpenActivityButton {
+                user_id: "mika".into(),
+                app_id: "100000000000000001".into(),
+                index: 0,
+            },
+            ProfileEvent::ListenAlong {
+                user_id: "mika".into(),
+            },
+        ]
+    );
+    events.borrow_mut().clear();
+
+    // Full party disables Ask to join; listening_to switches button to Stop.
+    view.update_in(cx, |this, window, cx| {
+        let mut full = this.model().clone();
+        full.activities[0].party_size = Some((4, 4));
+        full.listening_to = Some("mika".into());
+        this.set_model(full, window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let full_pos = cx
+        .debug_bounds("profile-activity-0-join")
+        .expect("Full button")
+        .center();
+    cx.simulate_click(full_pos, gpui::Modifiers::default());
+    let stop_pos = cx
+        .debug_bounds("profile-activity-1-listen")
+        .expect("Stop button")
+        .center();
+    cx.simulate_click(stop_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), vec![ProfileEvent::StopListening]);
+    events.borrow_mut().clear();
+
+    // Bots show no action buttons.
+    view.update_in(cx, |this, window, cx| {
+        let mut bot = this.model().clone();
+        bot.user.bot = true;
+        this.set_model(bot, window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("profile-activity-0-join").is_none());
+
+    // Self profile with listening_with renders cleanly and emits StopListening on click.
+    let mut self_model = demo::self_profile();
+    self_model.listening_with = Some("nico".into());
+    let self_events: Rc<RefCell<Vec<SelfProfileEvent>>> = Rc::default();
+    let self_seen = self_events.clone();
+    let (_self_view, cx2) = cx.cx.add_window_view(|window, cx| {
+        let view = SelfProfileView::new(self_model, window, cx);
+        let entity = cx.entity();
+        cx.subscribe(&entity, move |_, _, event: &SelfProfileEvent, _| {
+            self_seen.borrow_mut().push(event.clone());
+        })
+        .detach();
+        view
+    });
+    cx2.run_until_parked();
+    cx2.update(|window, cx| window.draw(cx).clear(cx));
+    let self_stop = cx2
+        .debug_bounds("self-stop-listening")
+        .expect("self Stop button")
+        .center();
+    cx2.simulate_click(self_stop, gpui::Modifiers::default());
+    cx2.run_until_parked();
+    assert_eq!(*self_events.borrow(), vec![SelfProfileEvent::StopListening]);
+}

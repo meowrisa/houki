@@ -1632,6 +1632,41 @@ impl Render for Preferences {
                         )),
                     &c,
                 );
+                let activity = group(
+                    "Activity",
+                    div()
+                        .child(
+                            self.check(
+                                "priv-share-rich-presence",
+                                "Share activity from games and apps",
+                                draft.share_rich_presence.0,
+                                |s, on| s.share_rich_presence.0 = on,
+                                cx,
+                            )
+                            .tooltip("Allow local games and apps to share rich presence."),
+                        )
+                        .child(
+                            self.check(
+                                "priv-share-detected-games",
+                                "Detect running games",
+                                draft.share_detected_games.0,
+                                |s, on| s.share_detected_games.0 = on,
+                                cx,
+                            )
+                            .tooltip("Show running games in your Discord status."),
+                        )
+                        .child(
+                            self.check(
+                                "priv-share-spotify",
+                                "Share Spotify",
+                                draft.share_spotify.0,
+                                |s, on| s.share_spotify.0 = on,
+                                cx,
+                            )
+                            .tooltip("Show your Spotify track and allow listen along."),
+                        ),
+                    &c,
+                );
                 let local = group(
                     "On this PC",
                     div()
@@ -1655,6 +1690,7 @@ impl Render for Preferences {
                 form::page("privacy")
                     .child(addons)
                     .child(discord)
+                    .child(activity)
                     .child(local)
                     .into_any_element()
             }

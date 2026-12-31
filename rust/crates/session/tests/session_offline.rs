@@ -1151,7 +1151,7 @@ async fn presence_cooldown_and_voice_typing_block() {
     // First presence change sends immediately.
     let first = controller
         .presence
-        .apply(&session, UserStatus::Idle, mono)
+        .apply(&session, UserStatus::Idle, &[], mono)
         .await
         .expect("presence idle");
     assert_eq!(first, PresenceAction::Send(UserStatus::Idle));
@@ -1162,6 +1162,7 @@ async fn presence_cooldown_and_voice_typing_block() {
         .apply(
             &session,
             UserStatus::DoNotDisturb,
+            &[],
             mono + Duration::from_secs(5),
         )
         .await
@@ -1174,7 +1175,12 @@ async fn presence_cooldown_and_voice_typing_block() {
     // After 15 s cooldown it sends.
     let third = controller
         .presence
-        .apply(&session, UserStatus::DoNotDisturb, mono + PRESENCE_COOLDOWN)
+        .apply(
+            &session,
+            UserStatus::DoNotDisturb,
+            &[],
+            mono + PRESENCE_COOLDOWN,
+        )
         .await
         .expect("presence dnd sent");
     assert_eq!(third, PresenceAction::Send(UserStatus::DoNotDisturb));

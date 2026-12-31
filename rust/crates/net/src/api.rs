@@ -4,15 +4,18 @@
 //! `aaacord-content` and `aaacord-directory`. Message lists arrive newest first. Ids are
 //! validated here, and a refused argument sends nothing.
 
+mod activity;
 mod favorites;
 mod guilds;
 mod interactions;
 mod media;
 mod messages;
 mod social;
+mod spotify;
 mod threads;
 mod uploads;
 
+pub use activity::{ActivityInviteDraft, ResolvedActivity, RpcApplication, activity_payload};
 pub use favorites::{CustomStatus, FavoriteGif, decode_custom_status, decode_favorite_gifs};
 pub use guilds::{Directory, InviteInfo, parse_invite_code};
 pub use interactions::{
@@ -21,6 +24,7 @@ pub use interactions::{
 pub use messages::{
     Draft, HISTORY_PAGE_SIZE, MAX_READS, Mention, PinsPage, SearchHit, allowed_mentions, new_nonce,
 };
+pub use spotify::{SPOTIFY_API_BASE, SpotifyApi, SpotifyError, SpotifyTrack};
 pub use uploads::{MAX_FILE, MAX_FILES, MAX_TOTAL, Upload, VoiceMemo};
 
 use crate::error::{Error, Uncertain};

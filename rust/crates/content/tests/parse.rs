@@ -466,3 +466,68 @@ fn stickers() {
         "only three items are read"
     );
 }
+
+#[test]
+fn activity_invites_parse_and_preview_without_placeholder() {
+    use aaacord_content::plain::{invite_preview, post_preview};
+    use aaacord_types::activity::InviteKind;
+
+    let mut join_msg = message("101", 0, "");
+    join_msg["activity"] = json!({"type": 1, "party_id": "p-join"});
+    join_msg["application"] = json!({"id": "555", "name": "Hades", "icon": "ic_hades"});
+    let join_post = post(join_msg);
+    assert!(join_post.text.is_empty() && !join_post.synthetic);
+    let inv = join_post.invite.as_ref().expect("join invite");
+    assert_eq!(inv.kind, InviteKind::Join);
+    assert_eq!(&*inv.party_id, "p-join");
+    assert_eq!(inv.app_id.as_deref(), Some("555"));
+    assert_eq!(&*inv.name, "Hades");
+    assert_eq!(&*inv.icon, "ic_hades");
+    assert_eq!(post_preview(&join_post), "Invited you to play Hades");
+
+    // Overrides win over application fields, and application_id works without application.
+    let mut req_msg = message("102", 0, "");
+    req_msg["activity"] = json!({
+        "type": 5,
+        "party_id": "p-req",
+        "name_override": "Celeste",
+        "icon_override": "ov_icon"
+    });
+    req_msg["application_id"] = json!("777");
+    let req_post = post(req_msg);
+    assert!(req_post.text.is_empty() && !req_post.synthetic);
+    let inv = req_post.invite.as_ref().expect("request invite");
+    assert_eq!(inv.kind, InviteKind::Request);
+    assert_eq!(inv.app_id.as_deref(), Some("777"));
+    assert_eq!(&*inv.name, "Celeste");
+    assert_eq!(&*inv.icon, "ov_icon");
+    assert_eq!(post_preview(&req_post), "Asked to join Celeste");
+
+    // Listen along (Spotify, no application).
+    let mut listen_msg = message("103", 0, "");
+    listen_msg["activity"] = json!({"type": 3, "party_id": "spotify:42"});
+    let listen_post = post(listen_msg);
+    assert!(listen_post.text.is_empty() && !listen_post.synthetic);
+    let inv = listen_post.invite.as_ref().expect("listen invite");
+    assert_eq!(inv.kind, InviteKind::Listen);
+    assert!(inv.app_id.is_none());
+    assert_eq!(invite_preview(inv), "Invited you to listen along");
+    assert_eq!(post_preview(&listen_post), "Invited you to listen along");
+
+    // Unsupported activity types stay None and fall back to NO_CONTENT when empty.
+    let mut spectate_msg = message("104", 0, "");
+    spectate_msg["activity"] = json!({"type": 2, "party_id": "p-spec"});
+    let spectate_post = post(spectate_msg);
+    assert!(spectate_post.invite.is_none());
+    assert!(spectate_post.synthetic && &*spectate_post.text == NO_CONTENT);
+
+    // merge_post adding an activity clears NO_CONTENT.
+    let blank = post(message("105", 0, ""));
+    assert!(blank.synthetic && &*blank.text == NO_CONTENT);
+    let updated = merged(
+        &blank,
+        json!({"activity": {"type": 1, "party_id": "p-new"}, "application": {"id": "88", "name": "Hollow Knight"}}),
+    );
+    assert!(!updated.synthetic && updated.text.is_empty());
+    assert_eq!(post_preview(&updated), "Invited you to play Hollow Knight");
+}

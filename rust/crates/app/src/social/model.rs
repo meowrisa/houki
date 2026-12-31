@@ -470,6 +470,10 @@ pub struct SelfProfileModel {
     pub custom_text: Text,
     pub platforms: Vec<Platform>,
     pub activities: Vec<Activity>,
+    /// Name of the person whose music this account is following, if any.
+    pub listening_with: Option<Text>,
+    /// Whether remote activity artwork may be fetched.
+    pub allow_images: bool,
     pub use_demo_banner: bool,
     pub now_ms: i64,
 }
@@ -549,6 +553,12 @@ pub struct ProfileModel {
     pub mutual_friends_count: usize,
     pub roles: Vec<ProfileRole>,
     pub activities: Vec<Activity>,
+    /// Party ids the current account is already in.
+    pub own_party_ids: Vec<Text>,
+    /// User id whose music the current account is currently following.
+    pub listening_to: Option<Id>,
+    /// Whether remote activity artwork may be fetched.
+    pub allow_images: bool,
     pub can_message: bool,
     pub use_demo_banner: bool,
     pub now_ms: i64,
@@ -681,6 +691,42 @@ pub fn activity_header(activity: &Activity) -> String {
         format!("{verb} {}", activity.name)
     } else {
         verb.to_string()
+    }
+}
+
+/// Activity state line with optional party size appended (`In a match (2 of 4)`).
+pub fn activity_state_line(activity: &Activity) -> String {
+    match activity.party_size.filter(|&(_, max)| max > 0) {
+        Some((cur, max)) if !activity.state.is_empty() => {
+            format!("{} ({cur} of {max})", activity.state)
+        }
+        Some((cur, max)) => format!("{cur} of {max}"),
+        None => activity.state.to_string(),
+    }
+}
+
+/// Converts a locally shared [`aaacord_types::activity::OwnActivity`] for display in `activity_card`.
+pub fn activity_from_own(own: &aaacord_types::activity::OwnActivity) -> Activity {
+    Activity {
+        kind: own.kind,
+        name: if own.name.is_empty() && own.is_spotify() {
+            "Spotify".into()
+        } else {
+            own.name.clone()
+        },
+        details: own.details.clone(),
+        state: own.state.clone(),
+        large_image: own.large_image.clone(),
+        small_image: own.small_image.clone(),
+        large_text: own.large_text.clone(),
+        small_text: own.small_text.clone(),
+        start: own.start,
+        end: own.end,
+        application_id: own.app_id.clone().unwrap_or_else(|| "".into()),
+        party_id: own.party_id.clone(),
+        party_size: own.party_size,
+        sync_id: own.sync_id.clone(),
+        ..Activity::default()
     }
 }
 
@@ -968,6 +1014,8 @@ pub mod demo {
                 details: "Designing the east platform".into(),
                 ..Activity::default()
             }],
+            listening_with: None,
+            allow_images: true,
             use_demo_banner: true,
             now_ms: 0,
         }
@@ -1020,9 +1068,18 @@ pub mod demo {
             activities: vec![Activity {
                 kind: 0,
                 name: "Pixel Workshop".into(),
-                details: "Designing the east platform".into(),
+                details: "Co-op Level Editor".into(),
+                state: "In a match".into(),
+                application_id: "100000000000000001".into(),
+                party_id: "party-pixel-workshop".into(),
+                party_size: Some((2, 4)),
+                flags: aaacord_types::activity::flag::JOIN,
+                buttons: vec!["Watch stream".into(), "Project page".into()],
                 ..Activity::default()
             }],
+            own_party_ids: Vec::new(),
+            listening_to: None,
+            allow_images: true,
             can_message: true,
             use_demo_banner: true,
             now_ms: 0,

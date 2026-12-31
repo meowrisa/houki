@@ -503,35 +503,169 @@ pub fn meta_row(
         .children(items)
 }
 
-/// Activity card used in profile popouts.
-pub fn activity_card(id: &str, activity: &Activity, now_ms: i64, cx: &mut App) -> impl IntoElement {
+/// Fetches an HTTPS activity image through the shared icon cache when allowed.
+fn activity_picture(
+    image: &str,
+    application_id: &str,
+    allow_images: bool,
+    cx: &mut App,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if !allow_images {
+        return None;
+    }
+    let url = aaacord_directory::presence::activity_image(image, application_id)?;
+    if !url.starts_with("https://") {
+        return None;
+    }
+    media::get(&media::Source::Icon(url.into()), cx)
+}
+
+/// Activity card used in profile and self-profile popouts.
+pub fn activity_card(
+    id: &str,
+    activity: &Activity,
+    now_ms: i64,
+    allow_images: bool,
+    actions: Vec<AnyElement>,
+    cx: &mut App,
+) -> impl IntoElement {
     let c = theme(cx).colors;
     let header = model::activity_header(activity);
     let title = activity.title().to_string();
-    let subtitle = activity.state.to_string();
+    let subtitle = model::activity_state_line(activity);
     let timing = model::activity_timing(activity.start, activity.end, now_ms);
 
+    let large_pic = activity_picture(
+        &activity.large_image,
+        &activity.application_id,
+        allow_images,
+        cx,
+    );
+    let small_pic = activity_picture(
+        &activity.small_image,
+        &activity.application_id,
+        allow_images,
+        cx,
+    );
+    let artwork: Option<AnyElement> = match (large_pic, small_pic) {
+        (Some(large), small) => {
+            let large_tip: SharedString = activity.large_text.to_string().into();
+            let small_tip: SharedString = activity.small_text.to_string().into();
+            Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(48.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-art-large")))
+                            .size(px(48.))
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .when(!large_tip.is_empty(), |this| {
+                                this.tooltip(tooltip(large_tip))
+                            })
+                            .child(
+                                img(ImageSource::Render(large))
+                                    .size(px(48.))
+                                    .rounded(px(6.))
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            ),
+                    )
+                    .when_some(small, |this, small| {
+                        this.child(
+                            div()
+                                .id(SharedString::from(format!("{id}-art-small")))
+                                .absolute()
+                                .right(px(-3.))
+                                .bottom(px(-3.))
+                                .size(px(20.))
+                                .p(px(1.5))
+                                .rounded(px(10.))
+                                .bg(c.bar)
+                                .when(!small_tip.is_empty(), |d| d.tooltip(tooltip(small_tip)))
+                                .child(
+                                    img(ImageSource::Render(small))
+                                        .size(px(17.))
+                                        .rounded(px(8.5))
+                                        .object_fit(gpui::ObjectFit::Cover),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        }
+        (None, Some(small)) => {
+            let small_tip: SharedString = activity.small_text.to_string().into();
+            Some(
+                div()
+                    .id(SharedString::from(format!("{id}-art-small")))
+                    .flex_none()
+                    .size(px(48.))
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .when(!small_tip.is_empty(), |this| {
+                        this.tooltip(tooltip(small_tip))
+                    })
+                    .child(
+                        img(ImageSource::Render(small))
+                            .size(px(48.))
+                            .rounded(px(6.))
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .into_any_element(),
+            )
+        }
+        (None, None) => None,
+    };
+
+    let has_art = artwork.is_some();
     let mut content = div().flex().flex_col().min_w_0().flex_1();
     if !header.is_empty() {
-        content = content.child(emoji_line(&header, px(11.), c.faint, cx));
+        content = content.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(c.faint)
+                .child(header),
+        );
     }
     if !title.is_empty() {
-        let row = emoji_line(&title, px(13.5), c.ink, cx)
-            .mt(px(2.))
-            .font_weight(FontWeight::SEMIBOLD);
-        content = content.child(row);
+        content = content.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .mt(px(2.))
+                .text_size(px(13.5))
+                .line_height(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.ink)
+                .child(title),
+        );
     }
     if !subtitle.is_empty() {
-        content = content.child(emoji_line(&subtitle, px(12.), c.faint, cx).mt(px(1.)));
+        content = content.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .mt(px(1.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c.faint)
+                .child(subtitle),
+        );
     }
     if let Some(timing) = timing {
         if !timing.total.is_empty() {
+            let bar_w = if has_art { px(185.) } else { px(220.) };
             content = content
                 .child(div().mt(px(7.)).child(progress(
                     SharedString::from(format!("{id}-progress")),
                     "Activity progress",
                     timing.progress,
-                    px(220.),
+                    bar_w,
                     Some(c.accent),
                     cx,
                 )))
@@ -561,15 +695,35 @@ pub fn activity_card(id: &str, activity: &Activity, now_ms: i64, cx: &mut App) -
         }
     }
 
+    let top_row = div()
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .min_w_0()
+        .when_some(artwork, |this, art| this.child(art))
+        .child(content);
+
     div()
         .id(SharedString::from(id.to_string()))
+        .flex()
+        .flex_col()
         .mt(px(9.))
         .p(px(10.))
         .rounded(px(8.))
         .bg(c.bar)
         .border_1()
         .border_color(c.line.opacity(0.4))
-        .child(content)
+        .child(top_row)
+        .when(!actions.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .mt(px(7.))
+                    .children(actions),
+            )
+        })
 }
 
 /// Section heading (`ABOUT ME`, `ROLES`) in profile popouts.

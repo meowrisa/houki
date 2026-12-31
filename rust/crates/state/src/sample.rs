@@ -371,6 +371,23 @@ pub fn create(layout: &mut Layout, now: DateTime<Utc>) -> Workspace {
             30,
         );
     }
+    // Keep the demo game invite outside the rooms measured by `src/bench.rs`.
+    chat.serial += 1;
+    let mut invite = Post::new(
+        chat.serial.to_string(),
+        "mika",
+        "Mika",
+        "",
+        now - TimeDelta::minutes(5),
+    );
+    invite.invite = Some(aaacord_types::activity::ActivityInvite {
+        kind: aaacord_types::activity::InviteKind::Join,
+        party_id: "party-pixel-workshop".into(),
+        app_id: Some("100000000000000001".into()),
+        name: "Pixel Workshop".into(),
+        icon: "".into(),
+    });
+    add(s, "studio/playtesting", invite);
     unread(s, "studio/general", 3);
     unread(s, "dev/graphics", 2);
     unread(s, "dm/nico", 1);

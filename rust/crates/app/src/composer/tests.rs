@@ -659,3 +659,66 @@ fn text_that_is_no_command_is_sent_and_an_edit_replaces_a_command(cx: &mut TestA
     assert!(staged(&composer, cx).is_none());
     assert_eq!(value(&composer, cx), "/nothing");
 }
+
+#[gpui::test]
+fn invite_button_tracks_own_activities_and_never_sends_on_enter(cx: &mut TestAppContext) {
+    use aaacord_types::activity::{OwnActivity, kind};
+
+    let (store, composer, cx) = open(cx, ART, Settings::default());
+    // Demo's default own activity has no join_secret, so the invite button starts hidden.
+    assert!(!composer.read_with(cx, |c, cx| c.invite_button_visible(cx)));
+
+    // Adding a joinable game shows the invite button.
+    store.update(cx, |s, cx| {
+        s.live_mut().own_activities = vec![OwnActivity {
+            app_id: Some("1001".into()),
+            name: "Pixel Workshop".into(),
+            party_id: "party-1".into(),
+            join_secret: "secret".into(),
+            ..OwnActivity::default()
+        }];
+        cx.emit(StoreEvent::Social);
+    });
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |c, cx| c.invite_button_visible(cx)));
+
+    // Pressing Enter in an empty text box does not trigger an invite.
+    let before = messages(&store, cx).len();
+    press("enter", cx);
+    assert_eq!(messages(&store, cx).len(), before);
+    assert!(composer.read_with(cx, |c, _| c.notice.is_none()));
+
+    // Clicking with one option in demo mode shows the live-account notice without opening a menu.
+    composer.update_in(cx, |c, window, cx| c.toggle_invite(window, cx));
+    assert!(!composer.read_with(cx, |c, _| c.invite_menu_open()));
+    assert_eq!(
+        composer.read_with(cx, |c, _| c.notice.as_deref().map(str::to_owned)),
+        Some("Activity invites require a live Discord account.".to_owned())
+    );
+
+    // Adding Spotify as a second option opens the menu on click.
+    store.update(cx, |s, cx| {
+        s.live_mut().own_activities.push(OwnActivity {
+            kind: kind::LISTENING,
+            name: "Spotify".into(),
+            sync_id: "track-1".into(),
+            ..OwnActivity::default()
+        });
+        cx.emit(StoreEvent::Social);
+    });
+    cx.run_until_parked();
+    composer.update_in(cx, |c, window, cx| c.toggle_invite(window, cx));
+    assert!(composer.read_with(cx, |c, _| c.invite_menu_open()));
+    // Escape closes the invite menu.
+    composer.update_in(cx, |c, window, cx| assert!(c.escape(window, cx)));
+    assert!(!composer.read_with(cx, |c, _| c.invite_menu_open()));
+
+    // Removing send permission hides the invite button.
+    store.update(cx, |s, cx| {
+        s.edit([StoreEvent::Composer(ART.into())], cx, |space, _| {
+            space.room_mut(ART).unwrap().channel.access.send = false;
+        });
+    });
+    cx.run_until_parked();
+    assert!(!composer.read_with(cx, |c, cx| c.invite_button_visible(cx)));
+}

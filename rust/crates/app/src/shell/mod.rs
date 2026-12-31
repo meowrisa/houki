@@ -904,10 +904,14 @@ impl Shell {
             StoreEvent::Social => {
                 self.sync_social_views(cx);
                 self.sync_self_profile(window, cx);
+                self.sync_profile_popout(window, cx);
                 cx.notify();
             }
             StoreEvent::FirstSendRequired => {
                 self.show_first_send_dialog(window, cx);
+            }
+            StoreEvent::OpenUrl(url) => {
+                self.confirm_open_url(url, window, cx);
             }
             StoreEvent::AuthUpdated => {
                 self.sync_auth_overlay(window, cx);

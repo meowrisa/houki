@@ -13,7 +13,8 @@ use aaacord_net::rest::Session;
 use aaacord_net::secret::Secret;
 use aaacord_state::workspace::QueuedSend;
 use aaacord_state::{Layout, Settings, Workspace};
-use aaacord_types::GatewayEvent;
+use aaacord_types::activity::InviteKind;
+use aaacord_types::{GatewayEvent, Id};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -303,9 +304,16 @@ impl SessionController {
                 .apply(&event.kind, &event.data, workspace, layout, ctx);
             for update in &batch {
                 match update {
-                    SessionUpdate::Ready { .. } | SessionUpdate::Resumed => {
+                    SessionUpdate::Ready { .. } => {
                         self.state = ControllerState::Live;
-                        self.presence.mark_identified(settings.presence);
+                        let (status, activities) = active
+                            .session
+                            .identified_presence()
+                            .unwrap_or((settings.presence, Vec::new()));
+                        self.presence.mark_identified(status, activities);
+                    }
+                    SessionUpdate::Resumed => {
+                        self.state = ControllerState::Live;
                     }
                     SessionUpdate::Reconnecting { .. } => {
                         self.state = ControllerState::Reconnecting;
@@ -349,9 +357,17 @@ impl SessionController {
             .apply(&event.kind, &event.data, workspace, layout, ctx);
         for update in &batch {
             match update {
-                SessionUpdate::Ready { .. } | SessionUpdate::Resumed => {
+                SessionUpdate::Ready { .. } => {
                     self.state = ControllerState::Live;
-                    self.presence.mark_identified(settings.presence);
+                    let (status, activities) = self
+                        .active
+                        .as_ref()
+                        .and_then(|a| a.session.identified_presence())
+                        .unwrap_or((settings.presence, Vec::new()));
+                    self.presence.mark_identified(status, activities);
+                }
+                SessionUpdate::Resumed => {
+                    self.state = ControllerState::Live;
                 }
                 SessionUpdate::Reconnecting { .. } => {
                     self.state = ControllerState::Reconnecting;
@@ -416,6 +432,108 @@ impl SessionController {
         let outcome = self
             .sends
             .send_queued(&session, room, &account_name, draft, now_fn, cancel)
+            .await;
+        if let SendOutcome::SessionRejected { rejection, .. } = outcome {
+            self.state = ControllerState::Rejected(rejection);
+            self.disconnect().await;
+        }
+        outcome
+    }
+
+    /// Sends a rich presence invite (`Join` or `Listen`) into `room_id` through the paced
+    /// live send pipeline. Stops the session on [`Rejection`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invite_to_activity(
+        &mut self,
+        workspace: &mut Workspace,
+        room_id: &str,
+        kind: InviteKind,
+        app_id: Option<Id>,
+        party_id: String,
+        now_fn: impl Fn() -> DateTime<Utc>,
+        cancel: Option<&mut watch::Receiver<bool>>,
+    ) -> SendOutcome {
+        if kind == InviteKind::Request {
+            return SendOutcome::Invalid {
+                message: "Use ask to join for join requests.",
+                restored: false,
+            };
+        }
+        if self.guard.is_offline() {
+            return SendOutcome::Offline;
+        }
+        let (session, account_name) = match self.active.as_ref() {
+            Some(active) => (active.session.clone(), active.account_name.clone()),
+            None => return SendOutcome::Offline,
+        };
+        let Some(room) = workspace.room_mut(room_id) else {
+            return SendOutcome::Invalid {
+                message: "Channel is not available.",
+                restored: false,
+            };
+        };
+        let outcome = self
+            .sends
+            .send_activity(
+                &session,
+                room,
+                &account_name,
+                kind,
+                app_id,
+                party_id,
+                now_fn,
+                cancel,
+            )
+            .await;
+        if let SendOutcome::SessionRejected { rejection, .. } = outcome {
+            self.state = ControllerState::Rejected(rejection);
+            self.disconnect().await;
+        }
+        outcome
+    }
+
+    /// Sends a rich presence join request into an existing DM room through the paced live
+    /// send pipeline. Stops the session on [`Rejection`].
+    pub async fn ask_to_join(
+        &mut self,
+        workspace: &mut Workspace,
+        room_id: &str,
+        app_id: Id,
+        party_id: String,
+        now_fn: impl Fn() -> DateTime<Utc>,
+        cancel: Option<&mut watch::Receiver<bool>>,
+    ) -> SendOutcome {
+        if self.guard.is_offline() {
+            return SendOutcome::Offline;
+        }
+        let (session, account_name) = match self.active.as_ref() {
+            Some(active) => (active.session.clone(), active.account_name.clone()),
+            None => return SendOutcome::Offline,
+        };
+        let Some(room) = workspace.room_mut(room_id) else {
+            return SendOutcome::Invalid {
+                message: "Open a direct message first to ask to join.",
+                restored: false,
+            };
+        };
+        if !room.channel.kind.is_dm() {
+            return SendOutcome::Invalid {
+                message: "Open a direct message first to ask to join.",
+                restored: false,
+            };
+        }
+        let outcome = self
+            .sends
+            .send_activity(
+                &session,
+                room,
+                &account_name,
+                InviteKind::Request,
+                Some(app_id),
+                party_id,
+                now_fn,
+                cancel,
+            )
             .await;
         if let SendOutcome::SessionRejected { rejection, .. } = outcome {
             self.state = ControllerState::Rejected(rejection);
