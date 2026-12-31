@@ -1043,37 +1043,31 @@ async fn run_actor(
                         | BridgeCmd::SetPresence(_)
                         | BridgeCmd::SetEffectivePresence(_)
                 );
-                let cmd = match local
+                let (cmd, send) = local
                     .command(cmd, &mut controller, &mut workspace, &settings)
-                    .await
-                {
-                    Ok(send) => {
-                        if send {
-                            share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
-                        }
-                        None
-                    }
-                    Err(cmd) => Some(cmd),
-                };
+                    .await;
+                if send {
+                    share(&mut controller, &mut local, &settings, &mut presence_retry_due, &event_tx).await;
+                }
                 if let Some(cmd) = cmd {
-                handle_command(
-                    cmd,
-                    &mut local,
-                    &guard,
-                    &identity,
-                    &mut calls,
-                    &mut controller,
-                    &email_auth,
-                    &mut active_qr,
-                    &qr_gen,
-                    &mut active_token,
-                    &mut accounts,
-                    &mut workspace,
-                    &mut layout,
-                    &mut settings,
-                    &mut presence_retry_due,
-                    &event_tx,
-                ).await;
+                    handle_command(
+                        cmd,
+                        &mut local,
+                        &guard,
+                        &identity,
+                        &mut calls,
+                        &mut controller,
+                        &email_auth,
+                        &mut active_qr,
+                        &qr_gen,
+                        &mut active_token,
+                        &mut accounts,
+                        &mut workspace,
+                        &mut layout,
+                        &mut settings,
+                        &mut presence_retry_due,
+                        &event_tx,
+                    ).await;
                 }
                 if preferences {
                     calls.settings(&controller, &settings, &layout);

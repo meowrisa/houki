@@ -745,14 +745,15 @@ impl Local {
         let _ = self.events.send(BridgeEvent::LaunchGame(app_id));
     }
 
-    /// Takes the commands that are about activities. Returns the others.
+    /// Takes the commands that are about activities and gives the others back. True if the
+    /// presence has to be sent again.
     pub async fn command(
         &mut self,
         cmd: BridgeCmd,
         controller: &mut SessionController,
         workspace: &mut Workspace,
         settings: &Settings,
-    ) -> Result<bool, BridgeCmd> {
+    ) -> (Option<BridgeCmd>, bool) {
         match cmd {
             BridgeCmd::InviteToActivity { room_id, app_id } => {
                 self.invite(room_id, app_id, controller, workspace).await;
@@ -772,7 +773,7 @@ impl Local {
                         "Turn on activity sharing in Preferences, under Privacy, to join games.",
                         true,
                     );
-                    return Ok(false);
+                    return (None, false);
                 }
                 let session_id = controller
                     .reducer
@@ -789,7 +790,7 @@ impl Local {
                 let (Some(session_id), Some(session)) = (session_id, controller.session().cloned())
                 else {
                     self.notice("This invite has ended.", true);
-                    return Ok(false);
+                    return (None, false);
                 };
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
@@ -806,10 +807,10 @@ impl Local {
                 });
             }
             BridgeCmd::ListenAlong { user_id } => {
-                return Ok(self.listen_along(user_id, controller, settings).await);
+                return (None, self.listen_along(user_id, controller, settings).await);
             }
             BridgeCmd::StopListening => {
-                return Ok(self.unfollow(controller, settings, true).await);
+                return (None, self.unfollow(controller, settings, true).await);
             }
             BridgeCmd::OpenActivityButton {
                 user_id,
@@ -843,9 +844,9 @@ impl Local {
                     });
                 }
             }
-            other => return Err(other),
+            other => return (Some(other), false),
         }
-        Ok(false)
+        (None, false)
     }
 
     async fn invite(

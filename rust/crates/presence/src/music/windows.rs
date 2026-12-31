@@ -170,7 +170,7 @@ fn find_spotify_session(
 }
 
 fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Option<Track> {
-    let media = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let media = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = media.Title().ok()?.to_string_lossy();
     let artist = media
         .Artist()
@@ -246,7 +246,7 @@ fn run_watch(
     };
 
     let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .and_then(|op| op.get())
+        .and_then(|op| op.join())
     {
         Ok(m) => m,
         Err(e) => {
@@ -339,7 +339,7 @@ fn run_watch(
 pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
     let _com = ComGuard::init_mta()?;
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .and_then(|op| op.get())
+        .and_then(|op| op.join())
         .map_err(|e| MusicError::Unavailable(e.to_string()))?;
 
     let Some(session) = find_spotify_session(&manager) else {
@@ -401,7 +401,7 @@ pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
     if drifted_past_threshold(current_ms, target_ms) {
         let _ = session
             .TryChangePlaybackPositionAsync(target_ms.saturating_mul(10_000))
-            .and_then(|op| op.get());
+            .and_then(|op| op.join());
     }
 
     Ok(())
@@ -410,7 +410,7 @@ pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
 pub(super) fn pause() -> Result<(), MusicError> {
     let _com = ComGuard::init_mta()?;
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .and_then(|op| op.get())
+        .and_then(|op| op.join())
         .map_err(|e| MusicError::Unavailable(e.to_string()))?;
 
     let Some(session) = find_spotify_session(&manager) else {
@@ -418,7 +418,7 @@ pub(super) fn pause() -> Result<(), MusicError> {
     };
     session
         .TryPauseAsync()
-        .and_then(|op| op.get())
+        .and_then(|op| op.join())
         .map_err(|e| MusicError::Failed(e.to_string()))?;
     Ok(())
 }
