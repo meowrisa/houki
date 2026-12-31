@@ -16,9 +16,7 @@
 
 ## Overview
 
-Houki is a lightweight, native client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) with no embedded web view. Windows is the main platform. [Linux](#linux-support) has the same features, given the right desktop services. It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
-
-Enable **Preferences → Appearance → Transparent backgrounds** to see the desktop through the main window. This is off by default and works with or without a wallpaper. It requires desktop compositing on Windows, X11, or Wayland.
+Houki is a lightweight, native client for Discord written in Rust. 
 
 ## Build (Windows)
 
@@ -101,43 +99,6 @@ nix develop .#windows    # cargo build --release -p aaacord, for Windows
 ```
 
 `nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip`. It uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
-
-### Linux support
-
-Linux has the same features as Windows. Some of them rely on parts of the desktop:
-
-| Feature | Needs |
-| --- | --- |
-| Saved sign-in | A Secret Service keyring: GNOME Keyring, KWallet or KeePassXC. Without one, sign in again each time |
-| Video playback, Go Live | GStreamer 1.x with the base, good, bad, ugly and libav plugins. The Nix package includes them |
-| Go Live on Wayland | `xdg-desktop-portal` with a backend for your desktop, PipeWire and its GStreamer plugin |
-| Choosing audio devices, stream sound | PipeWire (`pipewire-pulse`) or PulseAudio. Otherwise ALSA's default device is used |
-| Push to talk in the background | X11, or a Wayland desktop with the GlobalShortcuts portal. While Houki is focused it always works |
-| Tray icon | A StatusNotifier tray. GNOME needs the AppIndicator extension |
-
-Wayland does not let an app keep its windows on top or hide them in the tray, so those options are not shown there, and closing to the tray minimizes instead.
-
-Settings are kept in `~/.config/houki`.
-
-The AppImage takes Vulkan, ALSA, fontconfig, xkbcommon and the X11 or Wayland libraries from the system, which desktop installs already have, and GStreamer the first time something plays. Ubuntu 22.04's software Vulkan driver shows an empty window; Ubuntu 24.04's works.
-
-## Screen shares
-
-**Watch** on someone who is sharing opens the stream view, and up to four streams play there at once: one large, the rest in a strip below. Click a tile to make it the large one, or press **G** to show them all the same size. Each stream has its own volume, mute and stop.
-
-## Rich presence
-
-Sharing is off until you turn it on in **Preferences > Privacy**:
-
-- **Share activity from games and apps** lets games and apps that support Discord connect to Houki, and lets you join games you are invited to.
-- **Detect running games** shows known games that report nothing themselves. Houki downloads Discord's list of games once a week for this.
-- **Share Spotify** shows the song playing in the Spotify app, so friends can listen along.
-
-Invite cards in chat, **Ask to join** and **Listen along** work from messages and profiles. Listening along uses the Spotify app on this computer. If it is closed, Houki uses the Spotify account linked to your Discord account, which needs Premium. Nothing is shared while you are invisible.
-
-If Discord's own app is running too, games connect to whichever of the two started first.
-
-Not supported: activities inside Discord (embedded games), spectating, and pages in the browser that connect to Discord.
 
 ## Usage
 
