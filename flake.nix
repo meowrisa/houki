@@ -60,7 +60,8 @@
         default = pkgs.mkShell {
           inputsFrom = [ houki ];
           nativeBuildInputs = [ rust ];
-          LD_LIBRARY_PATH = lib.makeLibraryPath (houki.buildInputs ++ [ pkgs.stdenv.cc.cc.lib ]);
+          LD_LIBRARY_PATH = lib.makeLibraryPath (houki.buildInputs ++ houki.mediaLibs ++ [ pkgs.stdenv.cc.cc.lib ]);
+          GST_PLUGIN_SYSTEM_PATH_1_0 = houki.pluginPath;
           CMAKE = "cmake";
           HOUKI_DEV_LIBDAVE = "${dave}/lib/libdave.so";
           shellHook = ''

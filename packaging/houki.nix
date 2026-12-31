@@ -4,6 +4,7 @@
 , alsa-lib, openssl, fontconfig, freetype, wayland, libxkbcommon, vulkan-loader
 , libxcb, libX11, libXcursor
 , src, version, dave
+, gst_all_1, glib, pipewire
 , wrapped ? true
 }:
 let
@@ -12,6 +13,12 @@ let
     alsa-lib openssl fontconfig freetype wayland libxkbcommon vulkan-loader
     libxcb libX11 libXcursor
   ];
+  # Loaded at run time the first time something plays or shares, never linked.
+  mediaLibs = [ glib.out gst_all_1.gstreamer.out gst_all_1.gst-plugins-base ];
+  mediaPlugins = [ gst_all_1.gstreamer.out pipewire ] ++ (with gst_all_1; [
+    gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
+  ]);
+  pluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (map lib.getLib mediaPlugins);
 in
 platform.buildRustPackage {
   pname = "houki";
@@ -43,9 +50,11 @@ platform.buildRustPackage {
     cp LICENSE THIRD_PARTY_NOTICES.md rust/licenses/*.txt ${dave}/licenses/* "$out/share/licenses/houki/"
   '' + lib.optionalString wrapped ''
     makeWrapper "$out/libexec/houki" "$out/bin/houki" \
-      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath (libs ++ [ stdenv.cc.cc.lib ])}"
+      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath (libs ++ mediaLibs ++ [ stdenv.cc.cc.lib ])}" \
+      --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${pluginPath}"
   '' + ''
     runHook postInstall
   '';
+  passthru = { inherit mediaLibs pluginPath; };
   meta.mainProgram = "houki";
 }
