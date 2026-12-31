@@ -3,7 +3,7 @@
 //! allocates nothing.
 
 use super::{Decoder, MAX_OPUS, SAMPLES, STEREO, level};
-use aaacord_types::Id;
+use aaacord_types::{Id, MAX_VOLUME};
 use std::collections::HashMap;
 
 const MAX_SPEAKERS: usize = 32;
@@ -16,6 +16,19 @@ const CLEAN_EVERY_MS: u64 = 2_000;
 const FORGET_AFTER_MS: u64 = 5_000;
 /// Gain recovered per output sample after limiting: full scale in 200 ms.
 const RELEASE: f32 = 1.0 / (48_000.0 * 2.0 * 0.2);
+/// Gain removed per output sample when a peak arrives: full scale in 2 ms.
+const ATTACK: f32 = 1.0 / (48_000.0 * 2.0 * 0.002);
+/// Where a limited signal starts to round off toward full scale, at -0.9 dB.
+const KNEE: f32 = 29_490.0;
+
+fn soften(sample: f32) -> f32 {
+    let over = sample.abs() - KNEE;
+    if over <= 0.0 {
+        return sample;
+    }
+    let room = 32_767.0 - KNEE;
+    (KNEE + room * over / (over + room)).copysign(sample)
+}
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -218,19 +231,19 @@ impl Mixer {
         }
     }
 
-    /// Master volume, 0 to 150 percent.
+    /// Master volume, 0 to [`MAX_VOLUME`] percent.
     pub fn set_output_volume(&mut self, percent: i32) {
-        self.volume = percent.clamp(0, 150) as u32;
+        self.volume = percent.clamp(0, MAX_VOLUME) as u32;
     }
 
     pub fn output_volume(&self) -> u32 {
         self.volume
     }
 
-    /// Volume of one participant, 0 to 200 percent. Kept while they are silent.
+    /// Volume of one participant, 0 to [`MAX_VOLUME`] percent. Kept while they are silent.
     pub fn set_volume(&mut self, user: &str, percent: i32) {
         self.volumes
-            .insert(user.into(), percent.clamp(0, 200) as u32);
+            .insert(user.into(), percent.clamp(0, MAX_VOLUME) as u32);
     }
 
     pub fn output_level(&self) -> u32 {
@@ -317,12 +330,13 @@ impl Mixer {
         self.output_level = level(out);
     }
 
-    /// Master volume, then a peak limiter: instant attack, linear release. Audio that
-    /// stays within full scale passes through unchanged.
+    /// Master volume, then a soft limiter: gain ramps down in 2 ms and recovers in 200 ms,
+    /// and peaks that get past it are rounded off instead of clipped. Audio that stays
+    /// within full scale passes through unchanged.
     fn limit(&mut self, out: &mut [i16]) {
-        let volume = self.volume as i32;
+        let volume = i64::from(self.volume);
         for sample in &mut self.sum {
-            *sample = *sample * volume / 100;
+            *sample = (i64::from(*sample) * volume / 100) as i32;
         }
         let peak = self.sum.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         let ceiling = if peak > 32_767 {
@@ -330,14 +344,47 @@ impl Mixer {
         } else {
             1.0
         };
-        self.limiter = self.limiter.min(ceiling);
+        if self.limiter >= 1.0 && ceiling >= 1.0 {
+            for (target, &sample) in out.iter_mut().zip(&self.sum) {
+                *target = sample.clamp(-32_768, 32_767) as i16;
+            }
+            return;
+        }
         for (target, &sample) in out.iter_mut().zip(&self.sum) {
-            *target = if self.limiter >= 1.0 {
-                sample.clamp(-32_768, 32_767) as i16
+            self.limiter = if self.limiter > ceiling {
+                (self.limiter - ATTACK).max(ceiling)
             } else {
-                (sample as f32 * self.limiter).clamp(-32_768.0, 32_767.0) as i16
+                (self.limiter + RELEASE).min(ceiling)
             };
-            self.limiter = (self.limiter + RELEASE).min(ceiling);
+            *target = soften(sample as f32 * self.limiter) as i16;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boost_is_limited_smoothly() {
+        let mut mixer = Mixer::new();
+        let mut out = vec![0i16; STEREO];
+        mixer.sum = vec![32_000; STEREO];
+        mixer.limit(&mut out);
+        assert!(
+            out.iter().all(|&s| s == 32_000),
+            "unboosted audio is untouched"
+        );
+
+        mixer.set_output_volume(MAX_VOLUME);
+        for input in [20_000, -20_000] {
+            mixer.limiter = 1.0;
+            mixer.sum = vec![input; STEREO];
+            mixer.limit(&mut out);
+            assert!(out.iter().all(|s| s.unsigned_abs() < 32_767), "clipped");
+            let steps = out.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+            assert!(steps < 100, "gain stepped by {steps}");
+            assert!(out[STEREO - 1].unsigned_abs() > 30_000);
         }
     }
 }

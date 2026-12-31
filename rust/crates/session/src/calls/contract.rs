@@ -37,7 +37,7 @@ pub enum CallCmd {
     /// or outside push to talk. Background push to talk is polled by the engine instead.
     Talk(bool),
     Options(VoiceOptions),
-    /// One participant's volume, 0 to 200.
+    /// One participant's volume, 0 to `aaacord_types::MAX_VOLUME`.
     Volume {
         user: Id,
         percent: i32,

@@ -235,7 +235,10 @@ async fn participants_carry_their_voice_state_and_saved_volume() {
         percent: 500,
     })
     .await;
-    assert_eq!(me.call().unwrap().participants[1].volume, 200);
+    assert_eq!(
+        me.call().unwrap().participants[1].volume,
+        aaacord_types::MAX_VOLUME
+    );
 }
 
 #[tokio::test(start_paused = true)]

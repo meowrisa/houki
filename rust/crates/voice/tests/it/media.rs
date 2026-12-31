@@ -272,7 +272,8 @@ fn mixer_gains_limit_and_forget() {
     let (master, ..) = run(&["102"], 100, 0);
     assert_eq!(master, 0);
     // Six in-phase voices at full gain would overflow; the limiter holds them.
-    let (limited, limited_energy, mixer) = run(&["1", "2", "3", "4", "5", "6"], 200, 150);
+    let max = aaacord_types::MAX_VOLUME;
+    let (limited, limited_energy, mixer) = run(&["1", "2", "3", "4", "5", "6"], max, max);
     assert!(limited >= 30_000, "{limited}");
     assert!(limited_energy > energy);
     assert_eq!(mixer.speakers(), 6);

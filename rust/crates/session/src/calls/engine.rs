@@ -13,7 +13,7 @@ use aaacord_net::error::Rejection;
 use aaacord_net::gateway::VoiceHook;
 use aaacord_state::settings::VoiceOptions;
 use aaacord_state::{Layout, Settings};
-use aaacord_types::{Access, GatewayEvent, Id, Text, UserStatus};
+use aaacord_types::{Access, GatewayEvent, Id, MAX_VOLUME, Text, UserStatus};
 use aaacord_voice::audio::{AudioEngine, AudioLink};
 use aaacord_voice::call::{CallError, CallEvent, Calls, Effect};
 use aaacord_voice::cues::{Cue, CueSettings, choose, silenced};
@@ -52,7 +52,7 @@ pub struct CallSettings {
     pub auto_reconnect: bool,
     /// Muted channel and guild ids, plus `dm`.
     pub muted_rooms: HashSet<Id>,
-    /// Saved volume per participant, 0 to 200.
+    /// Saved volume per participant, 0 to [`MAX_VOLUME`].
     pub volumes: HashMap<Id, i32>,
 }
 
@@ -89,7 +89,7 @@ impl CallSettings {
             volumes: layout
                 .volumes
                 .iter()
-                .map(|(id, volume)| (id.clone(), (*volume).clamp(0, 200)))
+                .map(|(id, volume)| (id.clone(), (*volume).clamp(0, MAX_VOLUME)))
                 .collect(),
         }
     }
@@ -505,7 +505,7 @@ impl State {
                 self.options(options);
             }
             CallCmd::Volume { user, percent } => {
-                let percent = percent.clamp(0, 200);
+                let percent = percent.clamp(0, MAX_VOLUME);
                 self.set_volume(&user, percent);
                 self.settings.volumes.insert(user, percent);
             }

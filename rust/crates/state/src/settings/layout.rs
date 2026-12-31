@@ -1,7 +1,7 @@
 //! Per-account layout: tabs, favorites, folding, sidebar order, local read state.
 
 use super::wire::{MapValue, plain_value, stored};
-use aaacord_types::Id;
+use aaacord_types::{Id, MAX_VOLUME};
 use indexmap::{IndexMap, IndexSet};
 
 stored! {
@@ -91,7 +91,7 @@ impl Layout {
         self.bookmarks
             .retain(|b| !b.channel.is_empty() && !b.message.is_empty());
         for volume in self.volumes.values_mut() {
-            *volume = (*volume).clamp(0, 200);
+            *volume = (*volume).clamp(0, MAX_VOLUME);
         }
     }
 

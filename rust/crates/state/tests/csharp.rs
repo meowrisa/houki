@@ -60,10 +60,10 @@ fn defaults_match_csharp() {
 
 #[test]
 fn normalization_matches_csharp() {
-    check(
-        include_str!("fixtures/rich.in.json"),
-        include_str!("fixtures/rich.cs.json"),
-    );
+    // Houki allows louder playback than the C# client did.
+    let mut rich: Value = serde_json::from_str(include_str!("fixtures/rich.cs.json")).unwrap();
+    rich["Profiles"]["demo"]["Volumes"]["a"] = aaacord_types::MAX_VOLUME.into();
+    check(include_str!("fixtures/rich.in.json"), &rich.to_string());
     check(
         include_str!("fixtures/off.in.json"),
         include_str!("fixtures/off.cs.json"),

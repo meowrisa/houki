@@ -21,6 +21,9 @@ pub const NOTIFICATIONS_ID: &str = "@notifications";
 /// Self id of the local demo account.
 pub const DEMO_ID: &str = "demo";
 
+/// Highest output and per-person playback volume, in percent. 316 is +10 dB.
+pub const MAX_VOLUME: i32 = 316;
+
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
 /// Snowflake order: shorter ids are older, equal lengths compare as text.

@@ -25,6 +25,7 @@ use aaacord_state::{
     settings::{MicMode, VoiceOptions},
     shortcuts::{self, Action, Chord, Key, Mods},
 };
+use aaacord_types::MAX_VOLUME;
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent, ParentElement as _, Render, Role,
@@ -903,7 +904,7 @@ impl Render for VoicePreferences {
                         "voice-output",
                         "Output volume",
                         audio.volume,
-                        (0, 150),
+                        (0, MAX_VOLUME),
                         1,
                         "%",
                         wide,

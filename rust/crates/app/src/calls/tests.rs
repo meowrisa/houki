@@ -642,9 +642,10 @@ fn volumes_are_saved_clamped_and_sent(cx: &mut TestAppContext) {
         percent,
     };
     mixer.update(rig.cx, |m, cx| m.set_volume("Mika".into(), 500, cx));
-    assert_eq!(saved(&mut rig), Some(200));
-    rig.sent(&[volume(200)]);
-    mixer.update(rig.cx, |m, cx| m.set_volume("Mika".into(), 200, cx));
+    let max = aaacord_types::MAX_VOLUME;
+    assert_eq!(saved(&mut rig), Some(max));
+    rig.sent(&[volume(max)]);
+    mixer.update(rig.cx, |m, cx| m.set_volume("Mika".into(), max, cx));
     rig.sent(&[]);
     mixer.update(rig.cx, |m, cx| m.set_volume("Mika".into(), 100, cx));
     assert_eq!(saved(&mut rig), None, "the default is not stored");

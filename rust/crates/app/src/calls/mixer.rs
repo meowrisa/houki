@@ -18,7 +18,7 @@ use crate::{
 };
 use aaacord_session::calls::contract::{CallCmd, CallState, Phase};
 use aaacord_state::settings::{MicMode, VoiceOptions};
-use aaacord_types::Id;
+use aaacord_types::{Id, MAX_VOLUME};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
@@ -224,7 +224,7 @@ impl Mixer {
         self.tune(cx, |a| a.mode = mode);
     }
 
-    /// The saved volume of a participant, 0 to 200.
+    /// The saved volume of a participant, 0 to [`MAX_VOLUME`].
     pub fn volume(&self, user: &str, cx: &gpui::App) -> i32 {
         self.store
             .read(cx)
@@ -237,7 +237,7 @@ impl Mixer {
 
     /// Saves a participant's volume for this account and applies it to the call.
     pub fn set_volume(&mut self, user: Id, percent: i32, cx: &mut Context<Self>) {
-        let percent = percent.clamp(0, 200);
+        let percent = percent.clamp(0, MAX_VOLUME);
         if percent == self.volume(&user, cx) || !self.center.read(cx).available() {
             return;
         }
@@ -461,7 +461,7 @@ impl Mixer {
                     slider,
                     format!("{} playback level", person.name),
                     volume as f32,
-                    0.0..=200.,
+                    0.0..=MAX_VOLUME as f32,
                 )
                 .width(px(width))
                 .disabled(!enabled)
@@ -717,7 +717,7 @@ impl Render for Mixer {
                 "Level",
                 "Output volume",
                 options.volume,
-                150,
+                MAX_VOLUME,
                 model::db(options.volume),
                 !available,
                 width,

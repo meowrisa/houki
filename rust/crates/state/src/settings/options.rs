@@ -2,6 +2,7 @@
 
 use super::wire::{numbered, stored};
 use crate::shortcuts::Key;
+use aaacord_types::MAX_VOLUME;
 
 numbered! {
     pub enum MicMode {
@@ -33,7 +34,7 @@ stored! {
 impl VoiceOptions {
     pub fn normalize(&mut self) {
         self.gain = self.gain.clamp(0, 200);
-        self.volume = self.volume.clamp(0, 150);
+        self.volume = self.volume.clamp(0, MAX_VOLUME);
         self.threshold = self.threshold.clamp(0, 60);
         self.noise_reduction = self.noise_reduction.clamp(0, 100);
         self.bitrate_kbps = self.bitrate_kbps.clamp(16, 128);
