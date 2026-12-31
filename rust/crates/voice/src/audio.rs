@@ -386,7 +386,7 @@ impl AudioEngine {
         if self.gate.listen() && self.playback.is_none() {
             let mixer = self.mixer.clone();
             let lost = self.shared.clone();
-            let stream = self.devices.play(
+            let stream = self.devices.play_call(
                 &self.gate.options.output,
                 Box::new(move |out| lock(&mixer).read(out, monotonic_ms())),
                 Box::new(move || lost.fail()),

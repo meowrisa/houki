@@ -1,5 +1,5 @@
-//! Audio endpoints behind a trait: [`wasapi::Wasapi`] on Windows and
-//! [`fake::FakeDevices`] for tests, which never touches hardware.
+//! Audio endpoints behind a trait: [`wasapi::Wasapi`] on Windows, PulseAudio or PipeWire
+//! on Linux and [`fake::FakeDevices`] for tests, which never touches hardware.
 //!
 //! Devices are named by endpoint id, never list position. An unavailable explicit
 //! selection fails instead of quietly opening a different microphone.
@@ -8,7 +8,9 @@ pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::Alsa as SystemAudio;
+mod pulse;
+#[cfg(target_os = "linux")]
+pub use linux::Desktop as SystemAudio;
 #[cfg(windows)]
 pub use wasapi::Wasapi as SystemAudio;
 #[cfg(windows)]
@@ -36,7 +38,11 @@ pub enum DeviceError {
     Unavailable { input: bool, default: bool },
     #[error("Audio device disconnected.")]
     Lost,
-    #[error("Check Windows microphone access and audio devices. ({0})")]
+    #[cfg_attr(
+        windows,
+        error("Check Windows microphone access and audio devices. ({0})")
+    )]
+    #[cfg_attr(not(windows), error("Check your microphone and audio devices. ({0})"))]
     Backend(String),
 }
 
@@ -68,6 +74,16 @@ pub trait AudioDevices: Send + Sync {
         source: RenderSource,
         lost: Lost,
     ) -> Result<Box<dyn AudioStream>, DeviceError>;
+
+    /// [`AudioDevices::play`] for a call, which a desktop may lower other sound for.
+    fn play_call(
+        &self,
+        id: &str,
+        source: RenderSource,
+        lost: Lost,
+    ) -> Result<Box<dyn AudioStream>, DeviceError> {
+        self.play(id, source, lost)
+    }
 }
 
 /// Adds the default and missing-selection rows around the active endpoints.

@@ -12,6 +12,7 @@ fake = []
 aaacord-types.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+aaacord-pulse.workspace = true
 libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]

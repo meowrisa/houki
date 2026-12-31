@@ -1,5 +1,7 @@
-//! Use ALSA's default PCM, including PipeWire or PulseAudio when routed through
-//! their ALSA plugins. Only opening a stream may touch the audio server.
+//! Devices of the PulseAudio or PipeWire server ([`pulse`]). Without one, ALSA's default
+//! PCM and nothing to choose from. Only listing and opening a stream touch either.
+
+use super::pulse::{self, Work};
 use super::{
     AudioDevices, AudioStream, CaptureSink, DeviceError, Direction, Endpoint, Lost, RenderSource,
     listing,
@@ -9,7 +11,7 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
-pub struct Alsa;
+pub struct Desktop;
 
 impl AudioStream for Stream {}
 
@@ -59,18 +61,12 @@ fn start(
     Ok(Box::new(stream))
 }
 
-impl AudioDevices for Alsa {
-    fn endpoints(&self, _: Direction, current: &str) -> Vec<Endpoint> {
-        listing(Vec::new(), current)
+fn open(id: &str, work: Work, lost: Lost) -> Result<Box<dyn AudioStream>, DeviceError> {
+    if let Some(server) = aaacord_pulse::reachable() {
+        return pulse::open(&server, id, work, lost);
     }
-
-    fn capture(
-        &self,
-        id: &str,
-        mut sink: CaptureSink,
-        lost: Lost,
-    ) -> Result<Box<dyn AudioStream>, DeviceError> {
-        start(
+    match work {
+        Work::Capture(mut sink) => start(
             device(id, true)?.build_input_stream(
                 &config(1),
                 move |data: &[i16], _| sink(data),
@@ -78,16 +74,8 @@ impl AudioDevices for Alsa {
                 None,
             ),
             true,
-        )
-    }
-
-    fn play(
-        &self,
-        id: &str,
-        mut source: RenderSource,
-        lost: Lost,
-    ) -> Result<Box<dyn AudioStream>, DeviceError> {
-        start(
+        ),
+        Work::Play(mut source, _) => start(
             device(id, false)?.build_output_stream(
                 &config(2),
                 move |data: &mut [i16], _| source(data),
@@ -95,7 +83,42 @@ impl AudioDevices for Alsa {
                 None,
             ),
             false,
-        )
+        ),
+    }
+}
+
+impl AudioDevices for Desktop {
+    fn endpoints(&self, direction: Direction, current: &str) -> Vec<Endpoint> {
+        let active =
+            aaacord_pulse::reachable().and_then(|server| pulse::endpoints(&server, direction).ok());
+        listing(active.unwrap_or_default(), current)
+    }
+
+    fn capture(
+        &self,
+        id: &str,
+        sink: CaptureSink,
+        lost: Lost,
+    ) -> Result<Box<dyn AudioStream>, DeviceError> {
+        open(id, Work::Capture(sink), lost)
+    }
+
+    fn play(
+        &self,
+        id: &str,
+        source: RenderSource,
+        lost: Lost,
+    ) -> Result<Box<dyn AudioStream>, DeviceError> {
+        open(id, Work::Play(source, false), lost)
+    }
+
+    fn play_call(
+        &self,
+        id: &str,
+        source: RenderSource,
+        lost: Lost,
+    ) -> Result<Box<dyn AudioStream>, DeviceError> {
+        open(id, Work::Play(source, true), lost)
     }
 }
 
@@ -104,9 +127,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn never_substitute_a_default_for_an_unknown_device() {
+    fn without_a_server_nothing_stands_in_for_a_chosen_device() {
         assert!(device("missing", true).is_err());
         assert!(device("missing", false).is_err());
-        assert_eq!(Alsa.endpoints(Direction::Input, "missing")[1].id, "missing");
     }
 }

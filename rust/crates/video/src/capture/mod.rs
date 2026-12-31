@@ -6,6 +6,10 @@ mod engine;
 pub(crate) mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+// Until Linux capture calls it.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), allow(dead_code))]
+mod linux_sound;
 mod rules;
 #[cfg(test)]
 mod tests;
