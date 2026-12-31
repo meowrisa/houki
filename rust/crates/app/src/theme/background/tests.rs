@@ -63,6 +63,18 @@ fn options() -> Background {
     }
 }
 
+#[test]
+fn wallpaper_leaves_room_for_the_desktop() {
+    let mut theme = Theme::new(Palette::Relay, false);
+    theme.match_picture(&options(), Sample::extract(&pictures()[0]));
+    assert!(theme.has_wallpaper());
+    assert_eq!(theme.wallpaper_alpha(), 1.);
+    theme.transparent_backgrounds = true;
+    let pane = theme.surface(theme.colors.panel);
+    let desktop = (1. - pane.a) * (1. - theme.wallpaper_alpha());
+    assert!((desktop - 0.18).abs() < 0.001);
+}
+
 /// Test the brushes used for drawing, independent of the scheme's limit
 /// calculation. A black and a white photo bound every channel of every pixel.
 #[test]

@@ -19,6 +19,15 @@ fn read(json: &str) -> Settings {
     Settings::from_json(json.as_bytes()).unwrap()
 }
 
+#[test]
+fn transparent_backgrounds_require_opt_in() {
+    let mut settings = read("{}");
+    assert!(!settings.transparent_backgrounds);
+    settings.transparent_backgrounds = true;
+    let saved = serde_json::to_vec(&settings).unwrap();
+    assert!(Settings::from_json(&saved).unwrap().transparent_backgrounds);
+}
+
 fn ids(values: &[&str]) -> Vec<Id> {
     values.iter().map(|&v| v.into()).collect()
 }

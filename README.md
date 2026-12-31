@@ -18,6 +18,8 @@
 
 Houki is a lightweight, native client for Discord written in Rust (edition 2024) using [GPUI](https://www.gpui.rs/) with no embedded web view. Windows is the main platform. Linux builds have [some features missing](#linux-support). It includes an offline demo mode (`--demo`) so you can explore the interface, themes, and widgets without connecting to Discord.
 
+Enable **Preferences → Appearance → Transparent backgrounds** to see the desktop through the main window. This is off by default and works with or without a wallpaper. It requires desktop compositing on Windows, X11, or Wayland.
+
 ## Build (Windows)
 
 ### Prerequisites

@@ -1258,7 +1258,15 @@ impl Render for Preferences {
             Page::Appearance => {
                 let style = group(
                     "Style",
-                    div().child(field("Theme", LABEL, self.theme.clone())),
+                    div()
+                        .child(field("Theme", LABEL, self.theme.clone()))
+                        .child(self.check(
+                            "transparent-backgrounds",
+                            "Transparent backgrounds",
+                            draft.transparent_backgrounds,
+                            |s, on| s.transparent_backgrounds = on,
+                            cx,
+                        )),
                     &c,
                 );
                 let fonts = group(
