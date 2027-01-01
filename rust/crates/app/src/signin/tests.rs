@@ -127,7 +127,7 @@ fn credential_and_mfa_validation() {
 }
 
 #[test]
-fn invite_code_and_server_validation() {
+fn invite_code_and_nickname_validation() {
     assert_eq!(parse_invite_code("abc123"), Some("abc123".into()));
     assert_eq!(
         parse_invite_code("https://discord.gg/cool-server_1"),
@@ -371,7 +371,7 @@ fn account_labels_and_popover_render(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn join_create_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
+fn join_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
     setup_app(cx);
 
     // Join server dialog

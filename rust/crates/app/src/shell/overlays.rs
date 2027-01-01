@@ -118,7 +118,7 @@ impl ModalOverlay {
                     SignInMode::AddAccount => (440., if has_mfa { 520. } else { 420. }),
                 }
             }
-            Self::JoinServer(..) => (430., 330.),
+            Self::JoinServer(..) => (430., 190.),
             Self::LeaveServer(..) => (380., 160.),
             Self::ServerNickname(..) => (360., 180.),
             Self::CreateInvite(..) => (410., 290.),
