@@ -14,7 +14,7 @@ All automated tests, benchmarks, screenshot examples, and CI checks must remain 
 
 ## Development Workflow
 
-Run `cargo` commands from inside the `rust/` directory (requires a Rust edition 2024 toolchain, VS 2022 C++ Build Tools, and CMake):
+Run `cargo` commands from inside the `rust/` directory (requires a Rust edition 2024 toolchain, VS 2022 C++ Build Tools, and CMake; packaging also needs NSIS 3):
 
 On Linux, `nix develop` provides everything and the same `cargo` commands work. See the [README](README.md#build-linux).
 
@@ -46,4 +46,4 @@ Run from the repository root (add `-AllowDownload` if `.tools/dave-1.3.0/bin/lib
 powershell -ExecutionPolicy Bypass -File rust/build.ps1
 ```
 
-Useful packaging flags include `-SkipTests`, `-SkipBenchmark`, `-SkipGuardrails`, `-StrictGuardrails`, and `-OutputDirectory <path>`.
+Useful packaging flags include `-SkipTests`, `-SkipBenchmark`, `-SkipInstaller`, `-SkipGuardrails`, `-StrictGuardrails`, and `-OutputDirectory <path>`.

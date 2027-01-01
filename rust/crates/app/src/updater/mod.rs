@@ -40,7 +40,7 @@ pub enum UpdateError {
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Offline => "Update checks are disabled in offline mode.",
+            Self::Offline => "Updates are unavailable in the demo.",
             Self::ManagedByNix => "Updates are managed by Nix.",
             Self::SelfUpdateUnsupported => "This installation must be updated manually.",
             Self::Invalid(message) => message,

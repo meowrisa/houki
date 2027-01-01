@@ -126,7 +126,7 @@ Houki prompts you to sign in if you have no saved account. Otherwise, it follows
 .\rust\artifacts\houki\houki.exe          # normal start
 ```
 
-If the connection or a voice call drops, `connection.log` beside `settings.json` records why. It holds no tokens, ids, names, addresses or message text.
+If the connection or a voice call drops, `connection.log` beside `workspace.json` records why. It holds no tokens, ids, names, addresses or message text.
 
 ### Sound packs
 

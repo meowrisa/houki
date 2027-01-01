@@ -1198,6 +1198,7 @@ impl Shell {
                 }) {
                     Ok(updater::ApplyOutcome::RestartPending) => {
                         this.release_tray();
+                        this.release_hotkeys();
                         this.exiting = true;
                         cx.quit();
                     }
