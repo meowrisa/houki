@@ -239,3 +239,45 @@ fn unverifiable_welcomes_reset_twice_then_give_up() {
         Err(DaveError::Unverified)
     );
 }
+
+/// A member who has only published its key package ignores another epoch's commit.
+#[test]
+fn an_ignored_commit_may_still_execute() {
+    let mut pair = Pair::new();
+    let package = pair.peer.begin().unwrap();
+    pair.host.member("102", true).unwrap();
+    let messages = pair
+        .host
+        .propose(&pair.server.add(CHANNEL, &package))
+        .unwrap();
+    let (commit, _) = split(&messages);
+
+    let mut protocol = DaveProtocol::new(dave());
+    protocol
+        .binary(25, &pair.server.external(), &mut Vec::new())
+        .unwrap();
+    protocol.create(CHANNEL, "103", 703).unwrap();
+    protocol.begin().unwrap();
+    let mut body = vec![0, 4];
+    body.extend_from_slice(commit);
+    let mut out = Vec::new();
+    protocol.binary(29, &body, &mut out).unwrap();
+    assert!(out.is_empty(), "ignored, not refused: {out:?}");
+    let execute = json!({ "transition_id": 4 });
+    assert!(protocol.json(22, &execute, &mut out).is_ok());
+    assert!(!protocol.ready(), "nothing to send or receive with");
+}
+
+/// The gateway can announce a participant before the commit that adds them.
+#[test]
+fn a_participant_not_yet_in_the_epoch_does_not_invalidate_a_commit() {
+    let mut pair = Pair::new();
+    pair.host.member("103", true).unwrap();
+    assert_eq!(pair.commit(0), (Outcome::Applied, Outcome::Applied));
+    let mut out = Vec::new();
+    assert!(
+        !pair
+            .host
+            .decrypt("103", MediaKind::Audio, &[1; 32], &mut out)
+    );
+}

@@ -480,6 +480,29 @@ fn discovery_ignores_strays_and_is_sent_again() {
 }
 
 #[test]
+fn a_transition_we_reset_or_ignored_may_still_execute_once() {
+    // A commit we could not apply: we answer with op 31, then the server executes it.
+    let mut rig = Rig::new();
+    rig.establish();
+    rig.binary(5, 29, &[0, 8, 1, 2, 3]).unwrap();
+    assert_eq!(texts(&rig.out)[0]["op"], 31);
+    assert_eq!(rig.text(22, json!({ "transition_id": 8 })), Ok(()));
+    assert_eq!(
+        rig.text(22, json!({ "transition_id": 8 })),
+        Err(SessionError::Dave(DaveError::Transition)),
+        "once"
+    );
+    let mut rig = Rig::new();
+    rig.establish();
+    rig.binary(5, 29, &[0, 8, 1, 2, 3]).unwrap();
+    assert_eq!(
+        rig.text(22, json!({ "transition_id": 12 })),
+        Err(SessionError::Dave(DaveError::Transition)),
+        "no other id"
+    );
+}
+
+#[test]
 fn handshake_and_discovery_time_out() {
     let mut rig = Rig::new();
     rig.open();

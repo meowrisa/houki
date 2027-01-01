@@ -30,6 +30,8 @@ pub struct DaveProtocol {
     external: Option<Vec<u8>>,
     participants: HashSet<Id>,
     bad_commits: u8,
+    /// Transitions we ignored or reset: the gateway may still execute each once.
+    skipped: Vec<u16>,
 }
 
 fn transition_of(d: &Value) -> Result<u16, DaveError> {
@@ -46,7 +48,15 @@ impl DaveProtocol {
             external: None,
             participants: HashSet::new(),
             bad_commits: 0,
+            skipped: Vec::new(),
         }
+    }
+
+    fn skip(&mut self, transition: u16) {
+        if self.skipped.len() >= 16 {
+            self.skipped.remove(0);
+        }
+        self.skipped.push(transition);
     }
 
     pub fn group(&self) -> Option<&DaveGroup> {
@@ -149,6 +159,7 @@ impl DaveProtocol {
                             op: 26,
                             payload: package,
                         });
+                        self.skip(id);
                         Ok(true)
                     }
                     Outcome::Prepared => {
@@ -162,7 +173,10 @@ impl DaveProtocol {
                         self.bad_commits = 0;
                         Ok(true)
                     }
-                    Outcome::Ignored => Ok(false),
+                    Outcome::Ignored => {
+                        self.skip(id);
+                        Ok(false)
+                    }
                 }
             }
             _ => Ok(false),
@@ -197,9 +211,17 @@ impl DaveProtocol {
             }
             22 => {
                 let group = self.group.as_mut().ok_or(DaveError::Early)?;
-                group.execute(transition_of(d)?)?;
-                self.bad_commits = 0;
-                Ok(true)
+                let id = transition_of(d)?;
+                let skipped = self.skipped.iter().position(|&t| t == id);
+                let skipped = skipped.map(|at| self.skipped.remove(at)).is_some();
+                match group.execute(id) {
+                    Err(DaveError::Transition) if skipped => Ok(false),
+                    result => {
+                        result?;
+                        self.bad_commits = 0;
+                        Ok(true)
+                    }
+                }
             }
             24 => {
                 if d.int("protocol_version") != Some(i64::from(PROTOCOL_VERSION)) {
