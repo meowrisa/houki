@@ -16,6 +16,7 @@ use crate::transport::{Frame, Socket, SocketReceiver, SocketSender, TransportErr
 use aaacord_types::json::Json;
 use aaacord_types::{GatewayEvent, Id, MemberSubscription, UserStatus};
 use events::Push;
+use futures_util::FutureExt as _;
 use rand::Rng;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -33,6 +34,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(18);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_TIMEOUT: Duration = Duration::from_secs(40);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Failed attempts at the resume URL before the default one is used instead.
+const RESUME_URL_ATTEMPTS: u8 = 2;
+/// Most frames read at once while looking for a late ACK.
+const BUFFERED: usize = 1024;
 
 /// Dispatches forwarded to the consumer besides READY and RESUMED.
 const FORWARDED: &[&str] = &[
@@ -180,6 +185,7 @@ struct Resume {
     session_id: String,
     sequence: Option<i64>,
     url: Option<String>,
+    url_failures: u8,
 }
 
 pub(crate) struct GatewayState {
@@ -351,11 +357,15 @@ impl Session {
         let mut failures = 0u32;
         while !self.ended() {
             let before = self.gateway.connected.load(Ordering::Relaxed);
+            let resume_url = lock(&self.gateway.resume).url.clone();
             let error = match self.connect_once(&events).await {
                 Ok(()) => break,
                 Err(error) => error,
             };
             let connected = self.gateway.connected.load(Ordering::Relaxed);
+            if connected == before && resume_url.is_some() {
+                self.resume_url_failed();
+            }
             let mut status = 0;
             match error {
                 GatewayError::Closed(code) => {
@@ -366,7 +376,8 @@ impl Session {
                     if !can_retry(code) || connected == 0 {
                         return Err(error);
                     }
-                    if matches!(code, 4003 | 4007 | 4009 | 1000 | 1001) {
+                    // A normal close may still be resumable; op 9 says when it is not.
+                    if matches!(code, 4003 | 4007 | 4009) {
                         self.forget_resume();
                     }
                 }
@@ -412,6 +423,16 @@ impl Session {
 
     fn forget_resume(&self) {
         *lock(&self.gateway.resume) = Resume::default();
+    }
+
+    /// The session can be resumed through any gateway; the saved one may be gone.
+    fn resume_url_failed(&self) {
+        let mut resume = lock(&self.gateway.resume);
+        resume.url_failures += 1;
+        if resume.url_failures >= RESUME_URL_ATTEMPTS {
+            resume.url = None;
+            resume.url_failures = 0;
+        }
     }
 
     async fn connect_once(&self, events: &EventSender) -> Result<(), GatewayError> {
@@ -477,8 +498,10 @@ impl Session {
             tokio::select! {
                 biased;
                 () = sleep_until(beat) => {
+                    // After a stall or sleep the ACK may already be here, unread.
+                    let more = self.read_buffered(&mut link, events).await?;
                     // While the consumer is behind, the ACK may be sitting unread.
-                    if link.awaiting_ack && link.pending.is_none() {
+                    if link.awaiting_ack && link.pending.is_none() && !more {
                         return Err(GatewayError::Timeout);
                     }
                     self.heartbeat(&link.sink).await?;
@@ -497,6 +520,27 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Handles what the socket already holds while an ACK is missing, without waiting.
+    /// Bounded, so a flood cannot hold up the heartbeat: `true` if it stopped there.
+    async fn read_buffered(
+        &self,
+        link: &mut Connection,
+        events: &EventSender,
+    ) -> Result<bool, GatewayError> {
+        for _ in 0..BUFFERED {
+            if !link.awaiting_ack || link.pending.is_some() {
+                return Ok(false);
+            }
+            let receive = tokio::task::unconstrained(link.receiver.receive());
+            let Some(frame) = receive.now_or_never() else {
+                return Ok(false);
+            };
+            let packet = parse(frame.map_err(transport_error)?)?;
+            self.packet(packet, link, events).await?;
+        }
+        Ok(link.awaiting_ack)
     }
 
     /// Identify, or Resume when there is a session to resume.
@@ -570,6 +614,7 @@ impl Session {
                     let mut resume = lock(&self.gateway.resume);
                     data.str_("session_id").clone_into(&mut resume.session_id);
                     resume.url = Some(resume_url(data.str_("resume_gateway_url")));
+                    resume.url_failures = 0;
                 }
                 if VOICE.contains(&kind)
                     && let Some(hook) = self.voice_hook()

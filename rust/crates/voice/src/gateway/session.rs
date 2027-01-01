@@ -28,6 +28,10 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
 const KEEPALIVE: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(20);
 const SPEAKING_HOLD: Duration = Duration::from_millis(300);
+/// A heartbeat this late means we stalled, and the ACK may be waiting unread.
+const LATE: Duration = Duration::from_secs(1);
+/// How long a late heartbeat reads before it counts the ACK as missed.
+const ACK_GRACE: Duration = Duration::from_secs(1);
 /// Five silence frames end a talk spurt, then speaking is cleared.
 const TAIL: u8 = 6;
 
@@ -742,6 +746,10 @@ impl VoiceSession {
         }
         if due(self.next_heartbeat) {
             if self.awaiting_ack.is_some() {
+                if self.next_heartbeat.is_some_and(|at| now >= at + LATE) {
+                    self.next_heartbeat = Some(now + ACK_GRACE);
+                    return Ok(());
+                }
                 self.next_heartbeat = None;
                 return Err(SessionError::Heartbeat);
             }

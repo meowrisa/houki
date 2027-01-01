@@ -338,6 +338,25 @@ fn only_an_established_session_resumes() {
 }
 
 #[test]
+fn a_late_heartbeat_reads_what_arrived_before_giving_up() {
+    // The computer slept: the answer is waiting on the socket.
+    for answered in [true, false] {
+        let mut rig = Rig::new();
+        rig.establish();
+        rig.tick(Duration::from_secs(30)).unwrap();
+        let nonce = texts(&rig.out).remove(0)["d"]["t"].clone();
+        assert_eq!(rig.tick(Duration::from_secs(90)), Ok(()));
+        if answered {
+            rig.text(6, json!({ "t": nonce })).unwrap();
+            rig.tick(SECOND).unwrap();
+            assert_eq!(texts(&rig.out)[0]["op"], 3);
+        } else {
+            assert_eq!(rig.tick(SECOND), Err(SessionError::Heartbeat));
+        }
+    }
+}
+
+#[test]
 fn handshake_and_discovery_time_out() {
     let mut rig = Rig::new();
     rig.open();
