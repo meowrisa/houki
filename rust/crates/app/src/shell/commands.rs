@@ -77,6 +77,7 @@ pub enum Cmd {
     LoadOlder,
     OpenProfile(Id),
     Exit,
+    CheckForUpdates,
     About,
 }
 
@@ -339,6 +340,10 @@ pub fn menu(
         ],
         _ => vec![
             run(table, "Keyboard shortcuts", Action::Help).into(),
+            table
+                .item("Check for updates…", Cmd::CheckForUpdates)
+                .into(),
+            MenuEntry::Separator,
             table.item("About", Cmd::About).into(),
         ],
     }

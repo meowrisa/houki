@@ -641,3 +641,25 @@ fn reads_are_reported_unless_turned_off() {
     let off = read(r#"{"ReportRead":false}"#);
     assert_eq!(serde_json::to_value(&off).unwrap()["ReportRead"], false);
 }
+
+#[test]
+fn automatic_updates_default_on_and_round_trip() {
+    for mut settings in [Settings::default(), read("{}")] {
+        assert!(settings.check_for_updates.0);
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("CheckForUpdates")
+                .is_none()
+        );
+        settings.check_for_updates.0 = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["CheckForUpdates"],
+            false
+        );
+        let restored = read(&saved);
+        assert!(!restored.check_for_updates.0);
+        assert_eq!(read(&serde_json::to_string(&restored).unwrap()), restored);
+    }
+}

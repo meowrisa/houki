@@ -298,12 +298,36 @@ fn open_gallery(looks: Looks, cx: &mut App) {
 
 fn main() -> ExitCode {
     let start = Instant::now();
+    // Update hand-offs run, or wait for the old process, before settings, the
+    // account store, crash logging or GPUI are initialized.
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| {
+        matches!(
+            arg.to_str(),
+            Some(
+                "--apply-update"
+                    | "--cleanup-update"
+                    | "--after-update"
+                    | "--update-failed"
+                    | "--restore-failed"
+            )
+        )
+    }) {
+        match aaacord::updater::handle_helper(args.by_ref()) {
+            Ok(true) => return ExitCode::SUCCESS,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("houki: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     aaacord_net::accounts::set_key_source(Arc::new(aaacord_net::accounts::SecretService));
     if let Some(settings) = default_settings_path() {
         crash::install(settings.with_file_name("crash.log"));
     }
-    let args = match parse(std::env::args().skip(1)) {
+    let args = match parse(args.map(|arg| arg.to_string_lossy().into_owned())) {
         Ok(args) => args,
         Err(problem) => {
             eprintln!("{problem}\n{USAGE}");

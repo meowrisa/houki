@@ -11,7 +11,11 @@ use crate::{
     calls::actions,
     social::NotificationsTab,
     store::{MessageChange, StoreEvent},
-    ui::{ButtonKind, Dialog, DialogButton, DialogEvent},
+    ui::{Button, ButtonKind, Dialog, DialogButton, DialogEvent},
+    updater::{
+        self, InstallKind, UpdateError,
+        github::{self, Update},
+    },
 };
 use aaacord_state::{
     Layout, Room, Settings, Workspace,
@@ -21,7 +25,10 @@ use aaacord_state::{
     workspace::{DM_GROUP_ID, FAVORITES_ID},
 };
 use aaacord_types::{FRIENDS_ID, Id};
-use gpui::{AppContext as _, ClipboardItem, Context, Entity, Subscription, Window};
+use gpui::{
+    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
 use gpui_component::input::{InputEvent, InputState};
 
 pub(super) struct Prompt {
@@ -33,6 +40,7 @@ pub(super) struct Prompt {
 #[derive(Clone, Debug)]
 enum Purpose {
     Nothing,
+    Update,
     NewGroup(Option<Id>),
     Rename(Id),
     Letter(Id),
@@ -274,12 +282,14 @@ impl Shell {
                 self.close(window, cx);
                 cx.quit();
             }
+            Cmd::CheckForUpdates => self.check_for_updates(true, window, cx),
             Cmd::About => self.show(
                 "About",
                 format!(
-                    "Houki {}\n\nAn independent Discord client. Discord may restrict \
+                    "Houki {} ({})\n\nAn independent Discord client. Discord may restrict \
                      accounts that use unofficial clients.",
-                    env!("CARGO_PKG_VERSION")
+                    env!("CARGO_PKG_VERSION"),
+                    self.updates.kind.summary()
                 ),
                 window,
                 cx,
@@ -485,6 +495,15 @@ impl Shell {
             &dialog,
             window,
             move |this, _, event: &DialogEvent, window, cx| {
+                if matches!(done, Purpose::Update) {
+                    this.dismiss(window, cx);
+                    match event.0.as_deref() {
+                        Some("update") => this.download_update(window, cx),
+                        Some("notes") => this.release_notes(window, cx),
+                        _ => this.defer_update(cx),
+                    }
+                    return;
+                }
                 if event.0.as_deref() == Some("ok") {
                     let text = field.as_ref().map(|field| field.read(cx).value());
                     this.answer(&done, text.as_deref().unwrap_or_default(), cx);
@@ -521,7 +540,7 @@ impl Shell {
 
     fn answer(&mut self, purpose: &Purpose, text: &str, cx: &mut Context<Self>) {
         match purpose {
-            Purpose::Nothing => {}
+            Purpose::Nothing | Purpose::Update => {}
             Purpose::NewGroup(server) => self.groups(cx, |list| {
                 stored::create_group(list, text, server.as_deref());
             }),
@@ -697,13 +716,19 @@ impl Shell {
                             } => {
                                 this.preview_sound(choice, *fallback, *volume, cx);
                             }
-                            PreferencesEvent::ImportLegacySettings => {
+                            PreferencesEvent::ImportLegacySettings
+                            | PreferencesEvent::CheckForUpdates => {
+                                let updates = matches!(event, PreferencesEvent::CheckForUpdates);
                                 let main = this.voice.main;
                                 let weak = cx.weak_entity();
                                 cx.defer(move |cx| {
                                     let _ = main.update(cx, |_, window, cx| {
                                         let _ = weak.update(cx, |shell, cx| {
-                                            shell.prompt_import_legacy_settings(window, cx);
+                                            if updates {
+                                                shell.check_for_updates(true, window, cx);
+                                            } else {
+                                                shell.prompt_import_legacy_settings(window, cx);
+                                            }
                                         });
                                         window.activate_window();
                                     });
@@ -990,5 +1015,301 @@ impl Shell {
         }
         self.sync_splits(window, cx);
         cx.notify();
+    }
+}
+
+pub(super) struct Updates {
+    kind: InstallKind,
+    checked: bool,
+    checking: bool,
+    manual: bool,
+    available: Option<Update>,
+    progress: Option<String>,
+}
+
+impl Updates {
+    pub(super) fn new() -> Self {
+        Self {
+            kind: InstallKind::current(),
+            checked: false,
+            checking: false,
+            manual: false,
+            available: None,
+            progress: None,
+        }
+    }
+}
+
+// Run only for the lifetime of one request on GPUI's background executor.
+// reqwest needs a Tokio reactor, including before a user signs in.
+fn run_update<T>(future: impl Future<Output = Result<T, UpdateError>>) -> Result<T, UpdateError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(future)
+}
+
+impl Shell {
+    #[cfg(test)]
+    pub(super) fn set_updater_for_test(&mut self, kind: InstallKind) {
+        self.updates.kind = kind;
+    }
+
+    fn auto_check_enabled(&self, cx: &App) -> bool {
+        let store = self.store.read(cx);
+        !self.updates.checked
+            && !store.is_offline()
+            && store.settings().check_for_updates.0
+            && self.updates.kind.supports_auto_check()
+    }
+
+    /// Run once, when the interactive window opens.
+    pub(super) fn start_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(message) = updater::take_failure() {
+            self.show("Update failed", message.to_owned(), window, cx);
+        }
+        let kind = self.updates.kind.clone();
+        cx.background_spawn(async move { updater::sweep(&kind) })
+            .detach();
+        self.schedule_update_check(window, cx);
+    }
+
+    fn schedule_update_check(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.auto_check_enabled(cx) {
+            return;
+        }
+        let delay = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(3));
+        cx.spawn_in(window, async move |this, cx| {
+            delay.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.auto_check_enabled(cx) && !this.exiting {
+                    this.check_for_updates(false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn check_for_updates(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.read(cx).is_offline() {
+            if manual {
+                self.show("Updates", UpdateError::Offline.to_string(), window, cx);
+            }
+            return;
+        }
+        if self.updates.progress.is_some() {
+            return;
+        }
+        self.updates.manual |= manual;
+        if self.updates.checking {
+            return;
+        }
+        self.updates.checked = true;
+        self.updates.checking = true;
+        self.updates.available = None;
+        if manual {
+            self.tell("Checking for updates…", cx);
+        }
+        cx.notify();
+        let guard = self.store.read(cx).guard().clone();
+        let kind = self.updates.kind.clone();
+        let task = cx.background_spawn(async move { run_update(github::check(&guard, &kind)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.updates.checking = false;
+                let manual = std::mem::take(&mut this.updates.manual);
+                if manual {
+                    this.status.update(cx, |s, cx| s.clear_notice(cx));
+                }
+                match result {
+                    Ok(Some(update)) => {
+                        this.updates.available = Some(update);
+                        if manual {
+                            this.offer_update(window, cx);
+                        }
+                    }
+                    Ok(None) if manual => {
+                        this.show("Updates", "Houki is up to date.".into(), window, cx)
+                    }
+                    Err(error) if manual => {
+                        this.show("Update failed", error.to_string(), window, cx)
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(update) = &self.updates.available else {
+            return;
+        };
+        let mut message = format!("Houki {} is available.", update.version);
+        if let Some(reason) = update.unavailable_reason {
+            message.push_str(&format!("\n{reason}"));
+        }
+        let mut buttons = vec![DialogButton::new("later", "Later", ButtonKind::Normal)];
+        if update.download.is_some() {
+            buttons.push(DialogButton::new(
+                "notes",
+                "Release notes",
+                ButtonKind::Normal,
+            ));
+            buttons.push(DialogButton::new(
+                "update",
+                "Update & restart",
+                ButtonKind::Primary,
+            ));
+        } else {
+            buttons.push(DialogButton::new(
+                "notes",
+                "Open releases",
+                ButtonKind::Primary,
+            ));
+        }
+        let dialog = cx.new(|cx| Dialog::new("Update available", message, buttons, 0, window, cx));
+        self.hold(dialog, None, Purpose::Update, window, cx);
+    }
+
+    fn release_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.updates.available.as_ref().map(|u| u.url.clone()) {
+            self.confirm_open_url(&url, window, cx);
+        }
+    }
+
+    fn defer_update(&mut self, cx: &mut Context<Self>) {
+        self.updates.available = None;
+        cx.notify();
+    }
+
+    fn update_progress(&mut self, line: String, cx: &mut Context<Self>) {
+        self.tell(line.clone(), cx);
+        self.updates.progress = Some(line);
+        cx.notify();
+    }
+
+    fn download_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.progress.is_some()
+            || self.updates.checking
+            || self.store.read(cx).is_offline()
+        {
+            return;
+        }
+        let Some(asset) = self
+            .updates
+            .available
+            .take()
+            .and_then(|update| update.download)
+        else {
+            return;
+        };
+        let guard = self.store.read(cx).guard().clone();
+        let kind = self.updates.kind.clone();
+        self.update_progress("Preparing update…".to_owned(), cx);
+        // Coalesce chunks. Dropping the sender ends the receiver without a timer.
+        let (tx, mut rx) = tokio::sync::watch::channel(String::new());
+        let task = cx.background_spawn(async move {
+            let mut last = String::new();
+            run_update(updater::prepare(&kind, &guard, &asset, |count, total| {
+                let line = match total {
+                    Some(size) if size > 0 => format!("Downloading Houki… {}%", count * 100 / size),
+                    _ => format!("Downloading Houki… {:.1} MiB", count as f64 / 1048576.),
+                };
+                if line != last {
+                    last.clone_from(&line);
+                    let _ = tx.send(line);
+                }
+            }))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while rx.changed().await.is_ok() {
+                let line = rx.borrow_and_update().clone();
+                if this
+                    .update(cx, |this, cx| this.update_progress(line, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.updates.progress = None;
+                if this.exiting {
+                    return;
+                }
+                match result.and_then(|ready| {
+                    // Saved before anything is replaced; a failed save stops the update.
+                    this.remember_window(window, cx);
+                    this.store.update(cx, |store, _| store.save_now())?;
+                    ready.launch()
+                }) {
+                    Ok(updater::ApplyOutcome::RestartPending) => {
+                        this.release_tray();
+                        this.exiting = true;
+                        cx.quit();
+                    }
+                    Err(error) => {
+                        this.tell("Update failed.", cx);
+                        this.show("Update failed", error.to_string(), window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn update_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let colors = crate::theme::theme(cx).colors;
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(super::UPDATE_ROW))
+            .px(px(8.))
+            .gap(px(5.))
+            .bg(colors.panel)
+            .border_b_1()
+            .border_color(colors.line);
+        if let Some(progress) = &self.updates.progress {
+            return Some(bar.child(progress.clone()));
+        }
+        let update = self.updates.available.as_ref()?;
+        Some(
+            bar.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(format!("Houki {} is available.", update.version)),
+            )
+            .when(update.download.is_some(), |this| {
+                this.child(
+                    div().debug_selector(|| "update-restart".into()).child(
+                        Button::new("update-restart", "Update & restart")
+                            .compact()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.download_update(window, cx)),
+                            ),
+                    ),
+                )
+            })
+            .child(
+                Button::new("update-notes", "Release notes")
+                    .compact()
+                    .on_click(cx.listener(|this, _, window, cx| this.release_notes(window, cx))),
+            )
+            .child(
+                div().debug_selector(|| "update-later".into()).child(
+                    Button::new("update-later", "Later")
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| this.defer_update(cx))),
+                ),
+            ),
+        )
     }
 }

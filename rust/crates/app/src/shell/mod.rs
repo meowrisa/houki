@@ -78,6 +78,7 @@ use voice::{Pane, Voice};
 
 const TAB_BAR: f32 = 33.;
 const MENU_ROW: f32 = 27.;
+const UPDATE_ROW: f32 = 30.;
 const SPLITTER: f32 = 4.;
 
 /// The views of one room.
@@ -186,6 +187,7 @@ pub struct Shell {
     split_rooms: [Option<(Id, SplitView)>; 2],
     tools_dock: Option<(Entity<tiling::ToolsDock>, Subscription)>,
     split_open_flag: Rc<Cell<bool>>,
+    updates: actions::Updates,
     interactive: bool,
     tray: tray::TrayController,
     tray_task: Option<Task<()>>,
@@ -387,6 +389,7 @@ impl Shell {
             split_rooms: [None, None],
             tools_dock: None,
             split_open_flag,
+            updates: actions::Updates::new(),
             interactive: false,
             tray: tray::TrayController::new(false),
             tray_task: None,
@@ -443,6 +446,9 @@ impl Shell {
     /// Marks this shell as an interactive desktop window (never called in tests, `--bench`,
     /// or `--shot`). Enables system tray, desktop alerts, sounds, and `AwayAfter` polling.
     pub fn set_interactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.interactive {
+            self.start_updates(window, cx);
+        }
         self.interactive = true;
         self.tray = tray::TrayController::new(true);
         self.alerts = alerts::AlertManager::new(true);
@@ -1679,8 +1685,13 @@ impl Render for Shell {
             - if chrome.sidebar { side + SPLITTER } else { 0. }
             - if members { member_width } else { 0. })
         .max(tiling::MIN_PANE_WIDTH);
-        let ws_h = (viewport_h - MENU_ROW - if chrome.status { status::HEIGHT } else { 0. })
-            .max(tiling::MIN_PANE_HEIGHT);
+        let update_bar = self.update_bar(cx);
+        let update_height = if update_bar.is_some() { UPDATE_ROW } else { 0. };
+        let ws_h = (viewport_h
+            - MENU_ROW
+            - update_height
+            - if chrome.status { status::HEIGHT } else { 0. })
+        .max(tiling::MIN_PANE_HEIGHT);
 
         let build_tile = |slot_idx: usize,
                           slot: Option<&tiling::TileSlot>,
@@ -1938,6 +1949,7 @@ impl Render for Shell {
                 })
             })
             .child(self.menu_row(cx))
+            .children(update_bar)
             .child(body)
             .when(chrome.status, |this| {
                 this.child(

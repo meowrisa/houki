@@ -160,6 +160,8 @@ stored! {
         "ReportTyping" => pub report_typing: bool = false,
         /// Tells Discord which messages have been read, so its own apps agree.
         "ReportRead" => pub report_read: DefaultOn = DefaultOn(true),
+        /// Checks GitHub Releases for newer Houki versions at startup (ignored on Nix builds).
+        "CheckForUpdates" => pub check_for_updates: DefaultOn = DefaultOn(true),
         "ConnectOnStartup" => pub connect_on_startup: bool = false,
         "AutoReconnect" => pub auto_reconnect: bool = true,
         "JoinMuted" => pub join_muted: bool = false,

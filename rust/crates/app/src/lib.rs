@@ -24,6 +24,7 @@ pub mod store;
 pub mod theme;
 pub mod tools;
 pub mod ui;
+pub mod updater;
 pub mod video;
 
 use gpui::{App, TextRenderingMode};
