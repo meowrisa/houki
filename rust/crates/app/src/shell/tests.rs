@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 mod review;
 mod session;
+mod sounds;
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx, Default::default(), false));
