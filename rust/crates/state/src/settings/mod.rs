@@ -12,7 +12,7 @@ pub mod wire;
 pub use crate::palette::Palette;
 pub use aaacord_types::UserStatus;
 pub use background::Background;
-pub use file::{ImportReport, default_dir, default_settings_path, legacy_settings_path};
+pub use file::{default_dir, default_settings_path};
 pub use groups::{
     SERVER_GROUP_PREFIX, ServerGroup, assign_server, create_group, delete_group, move_group,
     remove_server, rename_group, set_group_color, set_group_letter,

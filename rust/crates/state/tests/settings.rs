@@ -663,3 +663,9 @@ fn automatic_updates_default_on_and_round_trip() {
         assert_eq!(read(&serde_json::to_string(&restored).unwrap()), restored);
     }
 }
+
+#[test]
+fn a_byte_order_mark_is_skipped() {
+    let settings = Settings::from_json(b"\xEF\xBB\xBF{\"Light\":true}").unwrap();
+    assert!(settings.light);
+}

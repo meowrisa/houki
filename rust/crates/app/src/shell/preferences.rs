@@ -210,7 +210,6 @@ pub enum PreferencesEvent {
         fallback: Cue,
         volume: i32,
     },
-    ImportLegacySettings,
 }
 
 /// The Preferences pages. Add-ons have their own window.
@@ -1266,27 +1265,6 @@ impl Render for Preferences {
                         )),
                     &c,
                 );
-                let migration = group(
-                    "Settings",
-                    div()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(c.faint)
-                                .child("Copy preferences from an existing 0.10.0 configuration."),
-                        )
-                        .child(
-                            div().flex().pt(px(2.)).child(
-                                Button::new("gen-import-legacy", "Import 0.10.0 settings…")
-                                    .compact()
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(PreferencesEvent::ImportLegacySettings);
-                                    })),
-                            ),
-                        ),
-                    &c,
-                );
                 let updates = group(
                     "Updates",
                     div()
@@ -1346,7 +1324,6 @@ impl Render for Preferences {
                             .flex_col()
                             .gap(px(4.))
                             .child(scrolling)
-                            .child(migration)
                             .child(updates),
                     ))
                     .into_any_element()

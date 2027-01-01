@@ -61,7 +61,6 @@ pub enum Cmd {
         below: bool,
     },
     CloseSplit,
-    ImportLegacySettings,
     OpenSearch,
     OpenFriends,
     OpenNotifications,
@@ -328,9 +327,6 @@ pub fn menu(
             table.item("Add a server…", Cmd::OpenJoinServer).into(),
             table.item("Message log…", Cmd::OpenMessageLog).into(),
             table.item("Add-ons…", Cmd::OpenAddons).into(),
-            table
-                .item("Import 0.10.0 settings…", Cmd::ImportLegacySettings)
-                .into(),
             MenuEntry::Separator,
             table.item("Accounts…", Cmd::OpenAccounts).into(),
             run(table, "Preferences…", Action::Preferences)

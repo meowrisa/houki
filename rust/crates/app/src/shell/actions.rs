@@ -44,7 +44,6 @@ enum Purpose {
     NewGroup(Option<Id>),
     Rename(Id),
     Letter(Id),
-    ImportLegacy(std::path::PathBuf),
 }
 
 impl Shell {
@@ -249,7 +248,6 @@ impl Shell {
                 let tertiary = self.tiling.tertiary.is_some();
                 self.close_split_slot(tertiary, window, cx);
             }
-            Cmd::ImportLegacySettings => self.prompt_import_legacy_settings(window, cx),
             Cmd::OpenSearch => {
                 self.open_search(crate::tools::SearchArea::LoadedMessages, window, cx)
             }
@@ -556,28 +554,6 @@ impl Shell {
                     self.tell(reason, cx);
                 }
             }
-            Purpose::ImportLegacy(path) => {
-                let mut outcome = None;
-                self.store.update(cx, |store, cx| {
-                    store.configure(cx, |settings| {
-                        outcome = Some(settings.import_from(path));
-                    });
-                });
-                match outcome {
-                    Some(Ok(report)) => self.tell(
-                        format!(
-                            "Imported {} profile(s), {} server group(s), {} shortcut(s), {} favorite emoji.",
-                            report.profiles,
-                            report.server_groups,
-                            report.shortcuts,
-                            report.emoji_favorites
-                        ),
-                        cx,
-                    ),
-                    Some(Err(err)) => self.tell(format!("Could not import settings: {err}"), cx),
-                    None => {}
-                }
-            }
         }
     }
 
@@ -716,19 +692,13 @@ impl Shell {
                             } => {
                                 this.preview_sound(choice, *fallback, *volume, cx);
                             }
-                            PreferencesEvent::ImportLegacySettings
-                            | PreferencesEvent::CheckForUpdates => {
-                                let updates = matches!(event, PreferencesEvent::CheckForUpdates);
+                            PreferencesEvent::CheckForUpdates => {
                                 let main = this.voice.main;
                                 let weak = cx.weak_entity();
                                 cx.defer(move |cx| {
                                     let _ = main.update(cx, |_, window, cx| {
                                         let _ = weak.update(cx, |shell, cx| {
-                                            if updates {
-                                                shell.check_for_updates(true, window, cx);
-                                            } else {
-                                                shell.prompt_import_legacy_settings(window, cx);
-                                            }
+                                            shell.check_for_updates(true, window, cx);
                                         });
                                         window.activate_window();
                                     });
@@ -883,29 +853,6 @@ impl Shell {
             },
             cx,
         );
-    }
-
-    pub(super) fn prompt_import_legacy_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = aaacord_state::settings::legacy_settings_path() else {
-            self.tell("Could not locate LOCALAPPDATA for 0.10.0 settings.", cx);
-            return;
-        };
-        let message = format!(
-            "Read preferences, shortcuts, and layout from {}? The 0.10.0 file will only be read \
-             and never modified.",
-            path.display()
-        );
-        let buttons = vec![
-            DialogButton::new("ok", "Import", ButtonKind::Primary),
-            DialogButton::new("cancel", "Cancel", ButtonKind::Normal),
-        ];
-        let dialog =
-            cx.new(|cx| Dialog::new("Import 0.10.0 settings", message, buttons, 0, window, cx));
-        self.hold(dialog, None, Purpose::ImportLegacy(path), window, cx);
     }
 
     pub(super) fn handle_displaced_tile(
