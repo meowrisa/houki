@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TransportGuardError {
-    #[error("You’re offline.")]
+    #[error("Unavailable in the demo.")]
     OfflineRefused,
     #[error("Network connection unavailable: {0}")]
     RealUnavailable(TransportError),

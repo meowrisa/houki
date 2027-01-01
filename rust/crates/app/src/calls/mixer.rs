@@ -721,7 +721,7 @@ impl Render for Mixer {
                     div()
                         .mt(px(9.))
                         .text_color(c.faint)
-                        .child("Waiting for someone to join the encrypted call"),
+                        .child("Waiting for an encrypted participant"),
                 )
             })
             .children(peers);

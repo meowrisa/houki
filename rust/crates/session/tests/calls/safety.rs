@@ -474,7 +474,7 @@ async fn offline_mode_refuses_before_anything_is_built() {
     assert_eq!(me.sockets.opened.load(Ordering::SeqCst), 0);
     assert_eq!(me.devices.captures(), 0);
     assert_eq!(me.devices.output(), None);
-    assert_eq!(me.failures(), ["You’re offline."; 2]);
+    assert_eq!(me.failures(), ["Unavailable in the demo."; 2]);
 
     // The local rehearsal needs no network.
     me.join(CallTarget::Local).await;

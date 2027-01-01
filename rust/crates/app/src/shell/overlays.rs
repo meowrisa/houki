@@ -985,7 +985,7 @@ impl Shell {
                         s.live_switch_account(token, slot.name, Some(slot.id.to_string()), cx)
                     });
                     if res.is_err() {
-                        self.tell("You can’t switch accounts offline.", cx);
+                        self.tell("You can’t switch accounts in the demo.", cx);
                     }
                 }
                 cx.notify();
@@ -1066,7 +1066,7 @@ impl Shell {
                 {
                     v.update(cx, |view, cx| {
                         view.set_busy(false, cx);
-                        view.set_email_status("You’re offline.", StatusTone::Error, cx);
+                        view.set_email_status("Unavailable in the demo.", StatusTone::Error, cx);
                     });
                 }
             }
@@ -1121,7 +1121,7 @@ impl Shell {
                     v.update(cx, |view, cx| {
                         view.set_qr_state(
                             QrStage::Failed {
-                                detail: "You can’t sign in with a QR code offline.".into(),
+                                detail: "You can’t sign in with a QR code in the demo.".into(),
                             },
                             None,
                             cx,
@@ -1189,7 +1189,7 @@ impl Shell {
                 }
             });
             if res.is_err() {
-                self.tell("You’re offline.", cx);
+                self.tell("Unavailable in the demo.", cx);
             }
             cx.notify();
             return;
@@ -1314,7 +1314,7 @@ impl Shell {
     /// Sends a command. Answers with the reason when it could not be sent.
     fn request(&mut self, cmd: BridgeCmd, cx: &mut Context<Self>) -> Option<&'static str> {
         let sent = self.store.update(cx, |s, cx| s.live_send_cmd(cmd, cx));
-        sent.err().map(|_| "You’re offline.")
+        sent.err().map(|_| "Unavailable in the demo.")
     }
 
     /// Hands what came back to the dialog that asked. One that was closed since, or that is
@@ -1772,7 +1772,7 @@ impl Shell {
                         if this.store.read(cx).workspace().is_demo()
                             || this.store.read(cx).is_offline()
                         {
-                            this.tell("Sign in to listen along.", cx);
+                            this.tell("Unavailable in the demo.", cx);
                         } else {
                             let _ = this
                                 .store
@@ -1840,7 +1840,7 @@ impl Shell {
                 ProfileEvent::AskToJoin { user_id, app_id } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Sign in to ask to join.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let send = crate::live::ActivitySend::Ask {
                             user_id: user_id.clone(),
@@ -1853,7 +1853,7 @@ impl Shell {
                 ProfileEvent::ListenAlong { user_id } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Sign in to listen along.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this.store.update(cx, |s, cx| {
                             s.live_send_cmd(
@@ -1868,7 +1868,7 @@ impl Shell {
                 ProfileEvent::StopListening => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("You’re offline.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this
                             .store
@@ -1882,7 +1882,7 @@ impl Shell {
                 } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Sign in to open activity links.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this.store.update(cx, |s, cx| {
                             s.live_send_cmd(

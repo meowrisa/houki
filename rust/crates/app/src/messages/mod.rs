@@ -642,7 +642,7 @@ impl Conversation {
         };
         if is_demo || is_offline {
             cx.emit(ConversationEvent::Notice(
-                "Sign in to use activity invites.".into(),
+                "Activity invites are unavailable in the demo.".into(),
             ));
             return;
         }

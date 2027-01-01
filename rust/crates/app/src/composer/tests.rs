@@ -693,7 +693,7 @@ fn invite_button_tracks_own_activities_and_never_sends_on_enter(cx: &mut TestApp
     assert!(!composer.read_with(cx, |c, _| c.invite_menu_open()));
     assert_eq!(
         composer.read_with(cx, |c, _| c.notice.as_deref().map(str::to_owned)),
-        Some("Sign in to use activity invites.".to_owned())
+        Some("Activity invites are unavailable in the demo.".to_owned())
     );
 
     // Adding Spotify as a second option opens the menu on click.

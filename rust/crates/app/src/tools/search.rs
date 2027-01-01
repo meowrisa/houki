@@ -836,7 +836,7 @@ impl Render for SearchView {
                         .text_color(c.faint)
                         .child(
                             if self.area == SearchArea::Server && self.query(cx).trim().is_empty() {
-                                "Press Search to send this to Discord."
+                                "Enter a search, then press Search to send it to Discord."
                             } else {
                                 "No matching messages"
                             },

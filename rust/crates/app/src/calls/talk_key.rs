@@ -58,7 +58,7 @@ pub fn physical() -> KeyProbe {
     })
 }
 
-/// What to say under "Push to talk in background" on this desktop, if anything.
+/// What to say under "Push to talk in the background" on this desktop, if anything.
 #[cfg(target_os = "linux")]
 pub fn background_note(on: bool) -> Option<String> {
     use aaacord_session::calls::keyboard::{self, Background};

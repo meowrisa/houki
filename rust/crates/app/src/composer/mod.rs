@@ -915,7 +915,7 @@ impl Composer {
             store.workspace().is_demo() || store.is_offline()
         };
         if is_demo_or_offline {
-            self.tell("Sign in to use activity invites.", cx);
+            self.tell("Activity invites are unavailable in the demo.", cx);
             return;
         }
         let room_id = self.room.clone();

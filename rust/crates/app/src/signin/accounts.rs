@@ -77,7 +77,7 @@ impl AccountsModel {
         }
     }
 
-    /// Menu header text: `Currently signed in as <name>` or `Local demo`.
+    /// Menu header text: `Signed in as <name>` or `Local demo`.
     pub fn header_label(&self) -> SharedString {
         if self.is_demo {
             "Local demo".into()

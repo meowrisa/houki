@@ -998,7 +998,7 @@ impl Store {
         if let Err(TransportGuardError::OfflineRefused) =
             self.bridge.send_draft(room_id.clone(), draft)
         {
-            self.live.last_notice = Some(("You’re offline.".to_owned(), true));
+            self.live.last_notice = Some(("Unavailable in the demo.".to_owned(), true));
             cx.emit(StoreEvent::LiveStatus);
         }
     }
@@ -1043,7 +1043,7 @@ impl Store {
     /// Sends an invite or a request to join, once the first send of the session was allowed.
     pub fn live_send_activity(&mut self, send: ActivitySend, cx: &mut Context<Self>) -> bool {
         if self.workspace.is_demo() || self.bridge.is_offline() {
-            self.tell("Sign in to use activity invites.", true, cx);
+            self.tell("Activity invites are unavailable in the demo.", true, cx);
             return false;
         }
         if !self.bridge.first_send_confirmed() {
