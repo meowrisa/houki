@@ -187,7 +187,7 @@ pub struct Shell {
     tools_dock: Option<(Entity<tiling::ToolsDock>, Subscription)>,
     split_open_flag: Rc<Cell<bool>>,
     interactive: bool,
-    cues: aaacord_session::calls::DeviceCues,
+    cues: Box<dyn aaacord_session::calls::CuePlayer>,
     tray: tray::TrayController,
     tray_task: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -389,9 +389,12 @@ impl Shell {
             tools_dock: None,
             split_open_flag,
             interactive: false,
-            cues: aaacord_session::calls::DeviceCues::new(std::sync::Arc::new(
-                aaacord_voice::devices::SystemAudio,
-            )),
+            cues: Box::new(
+                aaacord_session::calls::DeviceCues::new(std::sync::Arc::new(
+                    aaacord_voice::devices::SystemAudio,
+                ))
+                .limited(aaacord_session::calls::ALERT_LIMIT),
+            ),
             tray: tray::TrayController::new(false),
             tray_task: None,
             #[cfg(target_os = "linux")]
@@ -631,7 +634,6 @@ impl Shell {
     }
 
     fn play_sound(&mut self, sound: Option<aaacord_voice::cues::Sound>, preview: bool, cx: &App) {
-        use aaacord_session::calls::CuePlayer;
         if !self.interactive {
             return;
         }

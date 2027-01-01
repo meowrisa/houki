@@ -3,14 +3,17 @@
 
 mod files;
 mod packs;
-use aaacord_state::Settings;
+
 pub use aaacord_state::settings::SoundPack;
+pub use aaacord_state::settings::sound::{NONE, normalize as normalize_choice};
 pub use files::user_packs;
 pub use packs::builtin_wave;
-use std::path::PathBuf;
 
+use aaacord_state::Settings;
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cue {
@@ -71,8 +74,6 @@ impl Cue {
         }
     }
 }
-
-pub use aaacord_state::settings::sound::{NONE, normalize as normalize_choice};
 
 /// Parses `Ping` or `cue:Ping`, ignoring case.
 pub fn parse_cue(value: &str) -> Option<Cue> {
@@ -394,8 +395,8 @@ fn layout(wav: &[u8]) -> Option<Layout> {
     None
 }
 
-/// A copy of a WAV file at `volume` percent. Files that are not recognised 8, 16 or
-/// 24-bit or 32-bit PCM or 32-bit float pass through unchanged.
+/// A copy of a WAV file at `volume` percent. Anything other than 8, 16, 24 or 32-bit
+/// PCM or 32-bit float passes through unchanged.
 pub fn scale_wave(wav: &[u8], volume: i32) -> Cow<'_, [u8]> {
     let volume = volume.clamp(0, 100);
     let layout = if volume >= 100 { None } else { layout(wav) };
@@ -551,14 +552,24 @@ impl Clip {
     /// From a WAV file, such as [`wave`] or a custom one passed through
     /// [`scale_wave`].
     pub fn from_wave(wav: &[u8]) -> Result<Self, WaveError> {
+        Self::from_wave_capped(wav, Duration::MAX)
+    }
+
+    /// [`Self::from_wave`] cut off at `limit`. The cut comes before resampling, which
+    /// can make a long low-rate file many times larger.
+    pub fn from_wave_capped(wav: &[u8], limit: Duration) -> Result<Self, WaveError> {
+        let mut pcm = parse_wave(wav)?;
+        let frames = (limit.as_secs_f64() * f64::from(pcm.rate)) as usize;
+        pcm.samples
+            .truncate(frames.saturating_mul(usize::from(pcm.channels)));
         Ok(Self {
-            samples: parse_wave(wav)?.to_render().into(),
+            samples: pcm.to_render().into(),
             position: 0,
         })
     }
 
-    pub fn duration(&self) -> std::time::Duration {
-        std::time::Duration::from_secs_f64(self.samples.len() as f64 / 96_000.)
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(self.samples.len() as f64 / 96_000.)
     }
 
     /// Fills `out` with the next samples, padding with silence. `false` when done.

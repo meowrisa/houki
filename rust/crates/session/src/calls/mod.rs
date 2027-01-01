@@ -49,6 +49,6 @@ pub use deps::{
     SessionSignal, SignalFuture, StreamRequest,
 };
 pub use engine::{CallEngine, CallHandle, CallSettings, POLL_INTERVAL, TEST_LIMIT};
-pub use player::{CuePlayer, DeviceCues};
+pub use player::{ALERT_LIMIT, CALL_LIMIT, CuePlayer, DeviceCues};
 pub use updates::CallUpdates;
 pub use voice_socket::GuardedConnector;

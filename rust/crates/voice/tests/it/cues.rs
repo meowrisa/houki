@@ -412,3 +412,24 @@ fn folder_packs_overrides_and_fallbacks() {
     }
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn a_capped_clip_is_cut_before_it_is_resampled() {
+    use std::time::Duration;
+    // Two seconds of the Join chime's format, at its 24 kHz.
+    let mut file = wave(Cue::Join, 100);
+    let data = 2 * 24_000 * 2;
+    file.truncate(44);
+    file[4..8].copy_from_slice(&(36 + data as u32).to_le_bytes());
+    file[40..44].copy_from_slice(&(data as u32).to_le_bytes());
+    file.resize(44 + data, 1);
+    let whole = Clip::from_wave(&file).unwrap();
+    assert_eq!(whole.duration(), Duration::from_secs(2));
+    let cut = Clip::from_wave_capped(&file, Duration::from_millis(500)).unwrap();
+    assert_eq!(cut.duration(), Duration::from_millis(500));
+    let mut out = vec![0; 96_000];
+    assert!(!cut.clone().fill(&mut out));
+    assert_eq!(out.iter().filter(|&&s| s != 0).count(), 48_000);
+    let long = Clip::from_wave_capped(&file, Duration::from_secs(9)).unwrap();
+    assert_eq!(long.duration(), whole.duration());
+}

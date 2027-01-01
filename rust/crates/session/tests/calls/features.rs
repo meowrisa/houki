@@ -548,6 +548,26 @@ fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
     assert!(until(false));
 }
 
+#[test]
+fn a_limited_cue_player_cuts_a_long_sound_short() {
+    let devices = FakeDevices::new();
+    let mut player = DeviceCues::new(Arc::new(devices.clone())).limited(Duration::from_millis(100));
+    // The ring lasts a second or so by itself.
+    let ring = CueSettings::default().preview(Cue::Incoming).unwrap();
+    let wait = |open: bool| {
+        for _ in 0..1000 {
+            if devices.output().is_some() == open {
+                return std::time::Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("open: {open}");
+    };
+    player.play(ring, true);
+    let opened = wait(true);
+    assert!(wait(false) - opened < Duration::from_millis(700));
+}
+
 // --- The production voice socket -------------------------------------------------------
 
 #[derive(Default)]
