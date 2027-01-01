@@ -1375,6 +1375,7 @@ mod tests {
         };
         let mut to = Settings {
             sound_volume: 88,
+            sound_pack: aaacord_state::settings::SoundPack::Wood,
             join_sound: "cue:Mention".into(),
             voice_sounds: true,
             ring_sounds: true,
@@ -1385,6 +1386,7 @@ mod tests {
         assert!(to.join_muted);
         assert!(!to.voice_tiles);
         assert_eq!(to.sound_volume, 88);
+        assert_eq!(to.sound_pack, aaacord_state::settings::SoundPack::Wood);
         assert_eq!(to.join_sound, "cue:Mention");
         assert!(to.voice_sounds);
         assert!(to.ring_sounds);

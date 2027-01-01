@@ -1,15 +1,18 @@
 //! Notification sounds. The engine decides which one with [`aaacord_voice::cues::choose`];
 //! a [`CuePlayer`] makes the noise.
 
-use aaacord_voice::cues::{Clip, Sound, Source, parse_wave, scale_wave, wave};
+use aaacord_voice::cues::{Clip, Sound};
 use aaacord_voice::devices::{AudioDevices, AudioStream};
-use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// Largest custom sound file read.
-const MAX_FILE: u64 = 32 * 1024 * 1024;
+/// Message alerts and previews stop here, however long the file.
+pub const ALERT_LIMIT: Duration = Duration::from_secs(10);
+
+/// Where call sounds stop: past the length of any CD-quality stereo file that can be
+/// loaded, while a long low-rate one cannot take gigabytes once resampled.
+pub const CALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// One sound at a time, as Windows `SoundPlayer` behaves. Both calls return at once.
 pub trait CuePlayer: Send {
@@ -32,26 +35,36 @@ pub struct DeviceCues {
     devices: Arc<dyn AudioDevices>,
     thread: Option<mpsc::Sender<Message>>,
     output: String,
+    limit: Duration,
 }
 
 impl DeviceCues {
+    /// For call sounds, which play up to [`CALL_LIMIT`].
     pub fn new(devices: Arc<dyn AudioDevices>) -> Self {
         Self {
             devices,
             thread: None,
             output: String::new(),
+            limit: CALL_LIMIT,
         }
+    }
+
+    /// Stops every sound after `limit` instead.
+    pub fn limited(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     fn send(&mut self, message: Message) {
         let devices = &self.devices;
+        let limit = self.limit;
         let sender = self.thread.get_or_insert_with(|| {
             let (sender, receiver) = mpsc::channel();
             let devices = devices.clone();
             // A thread that cannot start drops the receiver: sounds are then silent.
             let _ = std::thread::Builder::new()
                 .name("aaacord-cues".into())
-                .spawn(move || run(&*devices, &receiver));
+                .spawn(move || run(&*devices, limit, &receiver));
             sender
         });
         let _ = sender.send(message);
@@ -80,31 +93,15 @@ struct Playing {
     ring: bool,
 }
 
-fn load(sound: &Sound) -> Option<(Clip, Duration)> {
-    let volume = i32::from(sound.volume);
-    let bytes = match &sound.source {
-        Source::Builtin(cue) => wave(*cue, volume),
-        Source::File(path) => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .ok()?
-                .take(MAX_FILE + 1)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if bytes.len() as u64 > MAX_FILE {
-                return None;
-            }
-            scale_wave(&bytes, volume).into_owned()
-        }
-    };
-    let pcm = parse_wave(&bytes).ok()?;
-    let frames = pcm.samples.len() as u64 / u64::from(pcm.channels.max(1));
-    let length = Duration::from_millis(frames * 1000 / u64::from(pcm.rate.max(1)));
-    Some((Clip::from_wave(&bytes).ok()?, length))
-}
-
-fn start(devices: &dyn AudioDevices, sound: &Sound, ring: bool, output: &str) -> Option<Playing> {
-    let (clip, length) = load(sound)?;
+fn start(
+    devices: &dyn AudioDevices,
+    sound: &Sound,
+    ring: bool,
+    output: &str,
+    limit: Duration,
+) -> Option<Playing> {
+    let clip = Clip::from_wave_capped(&sound.wav(), limit).ok()?;
+    let length = clip.duration();
     let open = |id: &str| {
         let mut clip = clip.clone();
         devices.play(
@@ -133,7 +130,7 @@ fn start(devices: &dyn AudioDevices, sound: &Sound, ring: bool, output: &str) ->
     })
 }
 
-fn run(devices: &dyn AudioDevices, messages: &mpsc::Receiver<Message>) {
+fn run(devices: &dyn AudioDevices, limit: Duration, messages: &mpsc::Receiver<Message>) {
     let mut current: Option<Playing> = None;
     loop {
         let message = match &current {
@@ -157,7 +154,7 @@ fn run(devices: &dyn AudioDevices, messages: &mpsc::Receiver<Message>) {
             Message::Play(sound, ring, output) => {
                 // The old device closes before the next one opens.
                 drop(current.take());
-                current = start(devices, &sound, ring, &output);
+                current = start(devices, &sound, ring, &output, limit);
             }
             Message::StopRing => {
                 if current.as_ref().is_some_and(|p| p.ring) {

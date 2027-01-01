@@ -19,7 +19,7 @@ use aaacord_session::calls::{
 use aaacord_session::transport::TransportGuard;
 use aaacord_types::{GatewayEvent, Id};
 use aaacord_voice::audio::MicMode;
-use aaacord_voice::cues::{Cue, Sound, Source};
+use aaacord_voice::cues::{Cue, Sound};
 use aaacord_voice::devices::fake::FakeDevices;
 use aaacord_voice::gateway::{SocketError, VoiceStateRequest};
 use aaacord_voice::transport::{Connector, DatagramSocket, Opening, SignalMessage, SignalSocket};
@@ -350,9 +350,8 @@ impl CuePlayer for Cues {
     }
 
     fn play(&mut self, sound: Sound, ring: bool) {
-        let Source::Builtin(cue) = sound.source else {
-            panic!("tests use built-in sounds");
-        };
+        assert!(sound.file.is_none());
+        let cue = sound.cue;
         assert_eq!(ring, matches!(cue, Cue::Incoming | Cue::Outgoing));
         lock(&self.played).push(cue);
     }

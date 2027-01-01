@@ -386,6 +386,10 @@ pub struct Store {
 
 impl EventEmitter<StoreEvent> for Store {}
 
+fn sounds_dir(path: &Option<PathBuf>) -> Option<PathBuf> {
+    Some(path.as_ref()?.parent()?.join("sounds"))
+}
+
 impl Store {
     /// The picture of an account as far as it is known: the one it chose for `guild`, or
     /// its own. See [`crate::face`].
@@ -414,6 +418,7 @@ impl Store {
     /// The offline demo. Always uses [`TransportGuard::offline()`] and never touches
     /// `Transports::real()` or any accounts file.
     pub fn demo(mut settings: Settings, path: Option<PathBuf>) -> Self {
+        settings.sounds_dir = sounds_dir(&path);
         let restore = settings.restore;
         let layout = settings.profile_mut(aaacord_types::DEMO_ID);
         let mut workspace = sample::create(layout, chrono::Utc::now());
@@ -446,6 +451,7 @@ impl Store {
         guard: Arc<TransportGuard>,
         accounts_path: Option<PathBuf>,
     ) -> Self {
+        settings.sounds_dir = sounds_dir(&path);
         let restore = settings.restore;
         let layout = settings.profile_mut(aaacord_types::DEMO_ID);
         let mut workspace = sample::create(layout, chrono::Utc::now());
@@ -533,6 +539,7 @@ impl Store {
         path: Option<PathBuf>,
         bridge: impl FnOnce(Settings, Id) -> LiveBridge,
     ) -> Self {
+        settings.sounds_dir = sounds_dir(&path);
         let self_id: Id = settings
             .active_profile_id
             .clone()
@@ -895,6 +902,7 @@ impl Store {
     pub fn configure(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         let was_logging = self.settings.message_log;
         change(&mut self.settings);
+        self.settings.sounds_dir = sounds_dir(&self.path);
         self.settings.normalize();
         if was_logging && !self.settings.message_log && !self.live.message_log.is_empty() {
             self.live.message_log.clear();

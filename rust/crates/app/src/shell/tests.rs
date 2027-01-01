@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 mod review;
 mod session;
+mod sounds;
 mod updates;
 
 fn init(cx: &mut TestAppContext) {

@@ -64,6 +64,7 @@ impl Settings {
             self.notify_everyone = false;
             self.notify_mentions = false;
         }
+        self.sound_pack.normalize();
         self.sound_volume = self.sound_volume.clamp(0, 100);
         if !self.message_pings {
             self.ping_sound_enabled = false;

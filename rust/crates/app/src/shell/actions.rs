@@ -650,6 +650,7 @@ impl Shell {
         if matches!(self.preferences, Pane::Opening(_)) {
             return;
         }
+        let interactive = self.interactive;
         let target = page.unwrap_or(Page::Appearance);
         let store = self.store.clone();
         self.preferences = Pane::Opening(0);
@@ -665,6 +666,9 @@ impl Shell {
             move |window, cx| {
                 cx.new(|cx| {
                     let mut view = Preferences::new(store, window, cx);
+                    if interactive {
+                        view.enable_native_sounds();
+                    }
                     view.show_page(target, window, cx);
                     view
                 })
@@ -686,12 +690,8 @@ impl Shell {
                                 );
                                 this.dispatch_alert(settings, false, payload, cx);
                             }
-                            PreferencesEvent::PreviewSound {
-                                choice,
-                                fallback,
-                                volume,
-                            } => {
-                                this.preview_sound(choice, *fallback, *volume, cx);
+                            PreferencesEvent::PreviewSound(sound) => {
+                                this.play_sound(sound.clone(), true, cx);
                             }
                             PreferencesEvent::CheckForUpdates => {
                                 let main = this.voice.main;

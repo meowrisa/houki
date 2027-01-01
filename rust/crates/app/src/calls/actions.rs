@@ -5,7 +5,7 @@
 use super::{CallCenter, model};
 use crate::store::{Store, StoreEvent};
 use aaacord_session::calls::contract::{CallCmd, CallTarget, StartOptions};
-use aaacord_state::{Room, settings::sound};
+use aaacord_state::Room;
 use aaacord_types::{Id, RoomKind};
 use aaacord_voice::cues::Cue;
 use gpui::{App, Entity};
@@ -314,23 +314,4 @@ pub fn self_deafen(store: &Entity<Store>, center: &Entity<CallCenter>, cx: &mut 
         Cue::Undeafen
     };
     center.update(cx, |center, _| center.send(CallCmd::Cue(cue)));
-}
-
-/// The label of a stored sound choice, as `SoundSettings.Label` words it.
-pub fn sound_label(value: &str) -> String {
-    let value = sound::normalize(value);
-    if value.is_empty() {
-        "Default (built-in)".into()
-    } else if value == sound::NONE {
-        "None".into()
-    } else if let Some(cue) = sound::cue(&value) {
-        match cue {
-            "Incoming" => "Incoming call".into(),
-            "Outgoing" => "Outgoing call".into(),
-            other => other.into(),
-        }
-    } else {
-        let file = value.rsplit(['\\', '/']).next().unwrap_or(&value);
-        format!("Custom: {file}")
-    }
 }

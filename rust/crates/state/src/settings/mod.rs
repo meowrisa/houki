@@ -6,7 +6,9 @@ mod groups;
 mod layout;
 mod normalize;
 mod options;
+mod sound_pack;
 mod switch;
+pub use sound_pack::SoundPack;
 pub mod wire;
 
 pub use crate::palette::Palette;
@@ -190,6 +192,7 @@ stored! {
         "PopupCorner" => pub popup_corner: Corner = Corner::BottomRight,
         "TrayNotify" => pub tray_notify: bool = false,
         "NotifySound" => pub notify_sound: bool = true,
+        "SoundPack" => pub sound_pack: SoundPack = SoundPack::Houki,
         "SoundVolume" => pub sound_volume: i32 = 100,
         "NotifyNone" => pub notify_none: bool = false,
         "MessagePings" => pub message_pings: bool = true,
@@ -217,6 +220,8 @@ stored! {
         "Gifs" => pub gifs: Option<serde_json::Value> = None,
     }
     runtime {
+        /// Beside the open workspace file. A store without a file has no user packs.
+        pub sounds_dir: Option<std::path::PathBuf>,
         /// The account this instance is signed into. Never stored.
         pub active_profile_id: Option<String>,
         /// An account switched to in this session whose saved tabs stay untouched. Never stored.

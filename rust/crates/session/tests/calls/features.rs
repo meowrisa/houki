@@ -13,7 +13,7 @@ use aaacord_session::calls::{CuePlayer, DeviceCues, GuardedConnector};
 use aaacord_session::transport::TransportGuard;
 use aaacord_state::shortcuts::Key;
 use aaacord_voice::audio::MicMode;
-use aaacord_voice::cues::{Cue, Sound, Source};
+use aaacord_voice::cues::{Cue, CueSettings};
 use aaacord_voice::devices::fake::FakeDevices;
 use aaacord_voice::gateway::{SocketError, voice_endpoint};
 use aaacord_voice::transport::{Connector, SignalMessage};
@@ -516,10 +516,7 @@ async fn the_local_rehearsal_stays_closed_until_unmuted() {
 fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
     let devices = FakeDevices::new();
     let mut player = DeviceCues::new(Arc::new(devices.clone()));
-    let sound = |cue| Sound {
-        source: Source::Builtin(cue),
-        volume: 80,
-    };
+    let sound = |cue| CueSettings::default().preview(cue).unwrap();
     let until = |open: bool| {
         for _ in 0..500 {
             if devices.output().is_some() == open {
@@ -543,16 +540,44 @@ fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
     player.play(sound(Cue::Join), false);
     assert!(until(true));
     assert!(until(false));
-    // A missing file is silent.
-    player.play(
-        Sound {
-            source: Source::File("does-not-exist.wav".into()),
-            volume: 80,
-        },
-        false,
-    );
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(devices.output(), None);
+    // A missing override plays the pack cue.
+    let mut missing = sound(Cue::Join);
+    missing.file = Some("does-not-exist.wav".into());
+    player.play(missing, false);
+    assert!(until(true));
+    assert!(until(false));
+}
+
+#[test]
+fn a_limited_cue_player_cuts_a_long_sound_short() {
+    let devices = FakeDevices::new();
+    let mut player = DeviceCues::new(Arc::new(devices.clone())).limited(Duration::from_millis(100));
+    // A minute of 8 kHz 8-bit mono.
+    let path = std::env::temp_dir().join(format!("houki-long-cue-{}.wav", std::process::id()));
+    let mut file = aaacord_voice::cues::wave(Cue::Join, 100);
+    file.truncate(44);
+    for (at, value) in [(24, 8_000u32), (28, 8_000), (40, 480_000)] {
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    (file[32], file[34]) = (1, 8);
+    file.resize(44 + 480_000, 200);
+    std::fs::write(&path, file).unwrap();
+    let mut long = CueSettings::default().preview(Cue::Join).unwrap();
+    long.file = Some(path.to_str().unwrap().into());
+    let wait = |open: bool| {
+        for _ in 0..1000 {
+            if devices.output().is_some() == open {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("open: {open}");
+    };
+    player.play(long, false);
+    wait(true);
+    // Within ten seconds, not after the minute.
+    wait(false);
+    let _ = std::fs::remove_file(path);
 }
 
 // --- The production voice socket -------------------------------------------------------

@@ -5,7 +5,7 @@ use crate::support::*;
 use aaacord_session::calls::contract::{CallCmd, CallTarget};
 use aaacord_session::calls::{CallSettings, CuePlayer, DeviceCues};
 use aaacord_voice::audio::MicMode;
-use aaacord_voice::cues::{Cue, Sound, Source};
+use aaacord_voice::cues::{Cue, CueSettings};
 use aaacord_voice::devices::fake::FakeDevices;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -195,10 +195,7 @@ fn the_device_player_opens_the_chosen_output() {
     let mut player = DeviceCues::new(Arc::new(devices.clone()));
     let opens = |player: &mut DeviceCues, chosen: &str, expected: &str| {
         player.set_output(chosen);
-        let sound = Sound {
-            source: Source::Builtin(Cue::Join),
-            volume: 80,
-        };
+        let sound = CueSettings::default().preview(Cue::Join).unwrap();
         player.play(sound, false);
         let wait = |done: &dyn Fn() -> bool| {
             for _ in 0..500 {

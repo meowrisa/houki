@@ -1,6 +1,8 @@
 //! The Preferences window with all eight pages. Changes go to a draft; Apply or OK
 //! copies it to the store, Cancel drops it.
 
+mod sounds;
+
 use crate::{
     art,
     calls::{
@@ -72,7 +74,7 @@ const CORNERS: [(Corner, &str); 4] = [
 ];
 
 /// Callback used by the Notifications `Browse…` button so tests stay offline and headless.
-pub type SoundPicker = Rc<dyn Fn(&str) -> Option<String>>;
+pub type SoundPicker = Rc<dyn Fn(&str) -> Result<Option<String>, ()>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SoundKind {
@@ -84,13 +86,21 @@ enum SoundKind {
     Call,
 }
 
+const EXTRA_PREVIEWS: [Cue; 5] = [
+    Cue::Outgoing,
+    Cue::Mute,
+    Cue::Unmute,
+    Cue::Deafen,
+    Cue::Undeafen,
+];
+
 const SOUNDS: [(SoundKind, &str, Cue); 6] = [
     (SoundKind::Ping, "Ping sound", Cue::Ping),
     (SoundKind::Mention, "Mention sound", Cue::Mention),
     (SoundKind::Join, "Join sound", Cue::Join),
     (SoundKind::Leave, "Leave sound", Cue::Leave),
     (SoundKind::Disconnect, "Disconnect sound", Cue::Disconnect),
-    (SoundKind::Call, "Call ringtone", Cue::Incoming),
+    (SoundKind::Call, "Call sounds", Cue::Incoming),
 ];
 
 impl SoundKind {
@@ -212,11 +222,7 @@ pub enum PreferencesEvent {
     CheckForUpdates,
     OpenAddons,
     TestAlert(Box<Settings>),
-    PreviewSound {
-        choice: String,
-        fallback: Cue,
-        volume: i32,
-    },
+    PreviewSound(Option<cues::Sound>),
 }
 
 /// The Preferences pages. Add-ons have their own window.
@@ -274,6 +280,7 @@ pub fn themes() -> Vec<(palette::Palette, bool, String)> {
 /// client may have changed it while the window was open.
 pub fn merged(draft: &Settings, live: &Settings) -> Settings {
     let mut next = draft.clone();
+    next.sounds_dir.clone_from(&live.sounds_dir);
     next.profiles = live.profiles.clone();
     next.last_account_id = live.last_account_id.clone();
     next.server_groups = live.server_groups.clone();
@@ -313,7 +320,8 @@ pub struct Preferences {
     image_mode: Entity<Dropdown>,
     popup_corner: Entity<Dropdown>,
     sounds: [Entity<Dropdown>; 6],
-    sound_picker: Option<SoundPicker>,
+    sound_controls: sounds::Controls,
+    notifications: gpui::ScrollHandle,
     shortcut_capture: ChordCapture,
     shortcut_focus: FocusHandle,
     focus: FocusHandle,
@@ -374,7 +382,8 @@ impl Preferences {
             image_mode: empty(cx),
             popup_corner: empty(cx),
             sounds: std::array::from_fn(|_| empty(cx)),
-            sound_picker: None,
+            sound_controls: Default::default(),
+            notifications: gpui::ScrollHandle::new(),
             shortcut_capture: ChordCapture::default(),
             shortcut_focus,
             store,
@@ -409,7 +418,12 @@ impl Preferences {
 
     /// Installs a safe file picker for the Notifications `Browse…` buttons.
     pub fn set_sound_picker(&mut self, picker: SoundPicker) {
-        self.sound_picker = Some(picker);
+        self.sound_controls.picker = Some(picker);
+    }
+
+    #[cfg(feature = "shots")]
+    pub fn scroll_notifications(&self) {
+        self.notifications.scroll_to_bottom();
     }
 
     /// Switches pages. The voice page needs the call center the shell made.
@@ -431,6 +445,9 @@ impl Preferences {
         {
             let draft = self.draft.clone();
             voice.update(cx, |voice, cx| voice.sync_shortcuts(&draft, cx));
+        }
+        if page == Page::Notifications {
+            self.scan_packs(cx);
         }
         self.page = page;
         window.focus(&self.focus, cx);
@@ -658,6 +675,7 @@ impl Preferences {
             .compact()
         });
 
+        self.build_packs(cx);
         for index in 0..SOUNDS.len() {
             self.build_sound_dropdown(index, cx);
         }
@@ -754,17 +772,17 @@ impl Preferences {
 
     /// Emits [`PreferencesEvent::PreviewSound`] for one of the 6 sound rows.
     pub fn preview_sound(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some((kind, _, fallback)) = SOUNDS.get(index).copied() {
-            let choice = cues::normalize_choice(kind.value(&self.draft));
-            cx.emit(PreferencesEvent::PreviewSound {
-                choice,
-                fallback,
-                volume: self.draft.sound_volume,
-            });
+        if let Some((_, _, cue)) = SOUNDS.get(index).copied() {
+            self.preview_cue(cue, cx);
         }
     }
 
-    /// Resets a single sound row to its built-in default (`""`).
+    fn preview_cue(&self, cue: Cue, cx: &mut Context<Self>) {
+        let settings = cues::CueSettings::from(&self.draft);
+        cx.emit(PreferencesEvent::PreviewSound(settings.preview(cue)));
+    }
+
+    /// Resets a single sound row to its pack default (`""`).
     pub fn reset_sound(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some((kind, _, _)) = SOUNDS.get(index).copied() {
             kind.set(&mut self.draft, String::new());
@@ -773,56 +791,7 @@ impl Preferences {
         }
     }
 
-    /// Opens the injected sound picker for a sound row and stores a normalized `.wav` choice.
-    /// Without one, Linux asks the desktop's file picker.
-    pub fn browse_sound(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((_, label, _)) = SOUNDS.get(index).copied() else {
-            return;
-        };
-        if let Some(picker) = &self.sound_picker {
-            if let Some(picked) = picker(label) {
-                self.choose_sound(index, &picked, cx);
-            }
-        } else {
-            #[cfg(target_os = "linux")]
-            self.ask_for_sound(index, cx);
-        }
-    }
-
-    fn choose_sound(&mut self, index: usize, picked: &str, cx: &mut Context<Self>) {
-        let Some((kind, _, _)) = SOUNDS.get(index).copied() else {
-            return;
-        };
-        kind.set(&mut self.draft, cues::normalize_choice(picked));
-        self.build_sound_dropdown(index, cx);
-        cx.notify();
-    }
-
-    #[cfg(target_os = "linux")]
-    fn ask_for_sound(&mut self, index: usize, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose sound".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = paths.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => match paths.first().and_then(|p| p.to_str()) {
-                    Some(path) if !cues::normalize_choice(path).is_empty() => {
-                        this.choose_sound(index, path, cx);
-                    }
-                    _ => this.set_feedback("Choose a .wav file.", cx),
-                },
-                Ok(Ok(None)) => {}
-                _ => this.set_feedback("File picker unavailable.", cx),
-            });
-        })
-        .detach();
-    }
-
-    /// Resets all six sound selections to their built-in defaults.
+    /// Resets all six sound selections to the pack.
     pub fn reset_all_sounds(&mut self, cx: &mut Context<Self>) {
         for (index, (kind, _, _)) in SOUNDS.iter().enumerate() {
             kind.set(&mut self.draft, String::new());
@@ -1944,22 +1913,57 @@ impl Render for Preferences {
                     &c,
                 );
 
-                let mut sounds_body = div().child(field(
-                    "Sound volume",
-                    COLUMN_LABEL,
-                    self.slider(
-                        "notif-volume",
+                let overrides = SOUNDS
+                    .iter()
+                    .any(|(kind, _, _)| !kind.value(&draft).is_empty());
+                let pack_bar = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().child("Sound pack"))
+                    .child(
+                        Button::new("sounds-open", "Open folder")
+                            .compact()
+                            .padding_x(px(5.))
+                            .tooltip(concat!(
+                                "Use .wav files named ping, mention, join, leave, disconnect, ",
+                                "mute, unmute, deafen, undeafen, incoming or outgoing. ",
+                                "One folder per pack."
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_sounds(cx))),
+                    )
+                    .child(
+                        Button::new("sounds-refresh", "Refresh")
+                            .compact()
+                            .padding_x(px(5.))
+                            .on_click(cx.listener(|this, _, _, cx| this.scan_packs(cx))),
+                    );
+                let mut sounds_body = div()
+                    .child(pack_bar)
+                    .children(self.sound_controls.pack.clone())
+                    .when(overrides, |body| {
+                        body.child(
+                            div()
+                                .text_color(c.faint)
+                                .child("Overrides below take priority."),
+                        )
+                    })
+                    .child(field(
                         "Sound volume",
-                        draft.sound_volume,
-                        (0, 100),
-                        5,
-                        "%",
-                        column,
-                        |s, v| s.sound_volume = v,
-                        cx,
-                    ),
-                ));
-                for (index, (kind, label, _)) in SOUNDS.into_iter().enumerate() {
+                        COLUMN_LABEL,
+                        self.slider(
+                            "notif-volume",
+                            "Sound volume",
+                            draft.sound_volume,
+                            (0, 100),
+                            5,
+                            "%",
+                            column,
+                            |s, v| s.sound_volume = v,
+                            cx,
+                        ),
+                    ));
+                for (index, (kind, label, cue)) in SOUNDS.into_iter().enumerate() {
                     let row_id = kind.id();
                     let check_id: SharedString = format!("sound-enable-{row_id}").into();
                     let reset_id: SharedString = format!("sound-reset-{row_id}").into();
@@ -1995,7 +1999,7 @@ impl Render for Preferences {
                                         Button::new(reset_id, "Reset")
                                             .compact()
                                             .min_width(px(44.))
-                                            .tooltip("Restore default chime")
+                                            .tooltip("Use the pack sound")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.reset_sound(index, cx);
                                             })),
@@ -2020,13 +2024,22 @@ impl Render for Preferences {
                                             })),
                                     )
                                     .child(
-                                        Button::new(test_id, "Test")
-                                            .compact()
-                                            .min_width(px(40.))
-                                            .height(px(26.))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.preview_sound(index, cx);
-                                            })),
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .debug_selector(move || cue.name().into())
+                                            .child(
+                                                Button::new(test_id, "Test")
+                                                    .tooltip(format!("Play: {}", cue.label()))
+                                                    .compact()
+                                                    .min_width(px(40.))
+                                                    .height(px(26.))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.preview_sound(index, cx);
+                                                        },
+                                                    )),
+                                            ),
                                     ),
                             ),
                     );
@@ -2045,7 +2058,7 @@ impl Render for Preferences {
                 ));
                 sounds_body = sounds_body.child(
                     div().flex().pt(px(8.)).child(
-                        Button::new("sound-reset-all", "Reset all sounds")
+                        Button::new("sound-reset-all", "Reset overrides")
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reset_all_sounds(cx);
@@ -2053,8 +2066,33 @@ impl Render for Preferences {
                     ),
                 );
                 let sounds_group = group("Sounds", sounds_body, &c);
+                let mut tests = div().flex().flex_wrap().gap(px(4.));
+                for cue in EXTRA_PREVIEWS {
+                    tests = tests.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .debug_selector(move || cue.name().into())
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!("sound-test-{}", cue.name())),
+                                    cue.label(),
+                                )
+                                .compact()
+                                .padding_x(px(6.))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.preview_cue(cue, cx)),
+                                ),
+                            ),
+                    );
+                }
+                let extra = group("Test sounds", div().child(tests), &c);
                 form::page("notifications")
-                    .child(form::columns(delivery, sounds_group))
+                    .track_scroll(&self.notifications)
+                    .child(form::columns(
+                        form::column().child(delivery).child(extra),
+                        sounds_group,
+                    ))
                     .into_any_element()
             }
             Page::Voice => match self.voice.clone() {
@@ -2274,6 +2312,223 @@ mod tests {
     }
 
     #[gpui::test]
+    fn browse_sound_uses_one_native_prompt_and_keeps_the_old_choice_on_failure(
+        cx: &mut TestAppContext,
+    ) {
+        setup(cx);
+        let store = cx.new(|_| Store::demo(Settings::default(), None));
+        let (prefs, cx) = cx.add_window_view(|window, cx| Preferences::new(store, window, cx));
+        prefs.update(cx, |p, cx| p.browse_sound(0, cx));
+        assert!(!cx.did_prompt_for_paths());
+        prefs.update(cx, |p, cx| {
+            p.enable_native_sounds();
+            p.browse_sound(1, cx);
+            p.browse_sound(0, cx);
+        });
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![r"C:\audio\rose.WAV".into()])
+        });
+        assert!(!cx.did_prompt_for_paths());
+        cx.run_until_parked();
+        for (answer, message) in [
+            (None, ""),
+            (Some("bad.ogg"), "Choose a .wav file."),
+            (
+                Some(r"\\server\sound.wav"),
+                "Choose a local .wav file with a valid path.",
+            ),
+        ] {
+            prefs.update(cx, |p, cx| p.browse_sound(1, cx));
+            cx.simulate_path_prompt_response(|_| answer.map(|path| vec![path.into()]));
+            cx.run_until_parked();
+            prefs.read_with(cx, |p, _| {
+                assert_eq!(p.draft.mention_sound, r"C:\audio\rose.WAV");
+                assert!(p.draft.ping_sound.is_empty());
+                assert_eq!(p.feedback().as_ref(), message);
+            });
+        }
+        prefs.update(cx, |p, cx| {
+            p.set_sound_picker(Rc::new(|_| Err(())));
+            p.browse_sound(1, cx);
+            assert_eq!(p.feedback().as_ref(), "File picker unavailable.");
+            assert_eq!(p.draft.mention_sound, r"C:\audio\rose.WAV");
+        });
+    }
+
+    #[gpui::test]
+    fn notifications_preview_the_draft_pack_before_apply(cx: &mut TestAppContext) {
+        use cues::SoundPack;
+        setup(cx);
+        let store = cx.new(|_| {
+            Store::demo(
+                Settings {
+                    notify_none: true,
+                    notify_sound: false,
+                    ring_sounds: false,
+                    voice_sounds: false,
+                    mute_sounds: aaacord_state::settings::DefaultOn(false),
+                    presence: UserStatus::DoNotDisturb,
+                    ping_sound: "cue:Join".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+        });
+        let (prefs, cx) =
+            cx.add_window_view(|window, cx| Preferences::new(store.clone(), window, cx));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&prefs, move |_, event: &PreferencesEvent, _| {
+                if let PreferencesEvent::PreviewSound(s) = event {
+                    seen.borrow_mut().push(s.clone());
+                }
+            })
+        });
+        let packs = prefs.read_with(cx, |p, _| p.sound_controls.pack.clone().unwrap());
+        packs.update(cx, |_, cx| cx.emit(DropdownEvent(3)));
+        cx.run_until_parked();
+        prefs.update(cx, |p, cx| {
+            assert_eq!(p.draft.sound_pack, SoundPack::Messenger);
+            assert_eq!(p.draft.ping_sound, "cue:Join");
+            p.draft.sound_volume = 37;
+            p.preview_sound(0, cx);
+            p.reset_sound(0, cx);
+            for i in 0..SOUNDS.len() {
+                p.preview_sound(i, cx);
+            }
+            for cue in EXTRA_PREVIEWS {
+                p.preview_cue(cue, cx);
+            }
+            p.draft.sound_volume = 0;
+            p.preview_sound(2, cx);
+        });
+        cx.run_until_parked();
+        let events = events.borrow();
+        assert_eq!(events.len(), 13);
+        assert_eq!(events[0].as_ref().unwrap().cue, Cue::Join);
+        assert!(events[12].is_none());
+        for (sound, cue) in events[1..12].iter().zip([
+            Cue::Ping,
+            Cue::Mention,
+            Cue::Join,
+            Cue::Leave,
+            Cue::Disconnect,
+            Cue::Incoming,
+            Cue::Outgoing,
+            Cue::Mute,
+            Cue::Unmute,
+            Cue::Deafen,
+            Cue::Undeafen,
+        ]) {
+            let sound = sound.as_ref().unwrap();
+            assert_eq!(
+                sound.wav(),
+                cues::builtin_wave(&SoundPack::Messenger, cue, 37)
+            );
+        }
+        assert_eq!(
+            store.read_with(cx, |s, _| s.settings().sound_pack.clone()),
+            SoundPack::Houki
+        );
+        assert!(prefs.update(cx, |p, cx| p.apply(cx)));
+        assert_eq!(
+            store.read_with(cx, |s, _| s.settings().sound_pack.clone()),
+            SoundPack::Messenger
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn every_preview_button_fits_and_plays_at_both_window_sizes(cx: &mut TestAppContext) {
+        setup(cx);
+        let store = cx.new(|_| Store::demo(Settings::default(), None));
+        let (prefs, cx) = cx.add_window_view(|window, cx| Preferences::new(store, window, cx));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _sub = cx.update(|window, cx| {
+            prefs.update(cx, |p, cx| p.show_page(Page::Notifications, window, cx));
+            cx.subscribe(&prefs, move |_, event: &PreferencesEvent, _| {
+                if let PreferencesEvent::PreviewSound(Some(sound)) = event {
+                    seen.borrow_mut().push(sound.cue);
+                }
+            })
+        });
+        for (width, height) in [(706., 580.), (655., 390.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let scroll = prefs.read_with(cx, |p, _| p.notifications.clone());
+            for cue in Cue::ALL {
+                let bounds = cx.debug_bounds(cue.name()).expect("preview button");
+                let viewport = scroll.bounds();
+                if !viewport.contains(&bounds.center()) {
+                    prefs.update(cx, |_, cx| {
+                        if bounds.top() < viewport.top() {
+                            scroll.set_offset(Default::default());
+                        } else {
+                            scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                }
+                let bounds = cx.debug_bounds(cue.name()).unwrap();
+                assert!(
+                    bounds.left() >= viewport.left() && bounds.right() <= viewport.right(),
+                    "{cue:?} {bounds:?}"
+                );
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(
+                    events.borrow_mut().pop(),
+                    Some(cue),
+                    "{cue:?} at {width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn refresh_finds_the_demo_folder_and_keeps_a_missing_selection(cx: &mut TestAppContext) {
+        use cues::SoundPack;
+        setup(cx);
+        let temp = std::env::temp_dir().join(format!("houki-prefs-packs-{}", std::process::id()));
+        let dir = temp.join("sounds").join("Keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = cx.new(|_| {
+            Store::demo(
+                Settings {
+                    sound_pack: SoundPack::Folder("Keys".into()),
+                    ..Default::default()
+                },
+                Some(temp.join("workspace.json")),
+            )
+        });
+        let (prefs, cx) = cx.add_window_view(|window, cx| Preferences::new(store, window, cx));
+        cx.update(|window, cx| {
+            prefs.update(cx, |p, cx| p.show_page(Page::Notifications, window, cx))
+        });
+        for missing in [false, true] {
+            if missing {
+                std::fs::remove_dir_all(&temp).unwrap();
+                prefs.update(cx, |p, cx| p.scan_packs(cx));
+            }
+            cx.run_until_parked();
+            prefs.read_with(cx, |p, cx| {
+                let list = p.sound_controls.pack.as_ref().unwrap().read(cx);
+                assert_eq!(list.selected(), 5);
+                assert_eq!(
+                    list.item(5).unwrap().as_ref(),
+                    if missing { "Keys (missing)" } else { "Keys" }
+                );
+                assert_eq!(p.draft.sound_pack, SoundPack::Folder("Keys".into()));
+                assert_eq!(p.draft.sounds_dir.as_ref().unwrap(), dir.parent().unwrap());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn notifications_test_alert_validation_and_sound_controls(cx: &mut TestAppContext) {
         setup(cx);
         let store = cx.new(|_| Store::demo(Settings::default(), None));
@@ -2336,7 +2591,7 @@ mod tests {
 
         // Sound picker (injected safe fake), preview, single reset, and reset all.
         prefs.update(cx, |p, cx| {
-            p.set_sound_picker(Rc::new(|_| Some(r"C:\sounds\ping.wav".into())));
+            p.set_sound_picker(Rc::new(|_| Ok(Some(r"C:\sounds\ping.wav".into()))));
             p.browse_sound(0, cx);
             assert_eq!(p.draft().ping_sound, r"C:\sounds\ping.wav");
             p.preview_sound(0, cx);
@@ -2350,11 +2605,12 @@ mod tests {
         });
         assert!(matches!(
             events.borrow().last(),
-            Some(PreferencesEvent::PreviewSound {
-                choice,
-                fallback: Cue::Ping,
+            Some(PreferencesEvent::PreviewSound(Some(cues::Sound {
+                file: Some(choice),
+                cue: Cue::Ping,
                 volume: 65,
-            }) if choice == r"C:\sounds\ping.wav"
+                ..
+            }))) if choice == r"C:\sounds\ping.wav"
         ));
 
         // Apply persists Notifications sound settings (not clobbered by Voice).

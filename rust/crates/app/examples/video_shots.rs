@@ -827,6 +827,12 @@ mod shots {
         Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
     }
 
+    #[cfg(not(windows))]
+    async fn measure(_: &mut AsyncApp) -> Result<(), String> {
+        Err("--measure requires Windows".into())
+    }
+
+    #[cfg(windows)]
     async fn measure(cx: &mut AsyncApp) -> Result<(), String> {
         // `--measure 3000` runs longer, to tell a leak from delayed release.
         let frames: usize = std::env::args().find_map(|a| a.parse().ok()).unwrap_or(600);
