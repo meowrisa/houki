@@ -263,3 +263,20 @@ async fn websockets_refuse_other_hosts_in_tests() {
 fn the_default_real_transport_panics_in_tests() {
     let _ = Transports::real();
 }
+
+/// The connection log keeps the kind of socket error that the app's errors drop.
+#[tokio::test]
+async fn a_failed_socket_records_its_io_error_kind() {
+    use aaacord_types::diag::{self, Event, Fault};
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+    diag::install(|event| SEEN.lock().unwrap().push(event));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    drop(listener);
+    let refused = RealSockets.connect(&url, Headers::new(), 1024).await;
+    assert!(matches!(refused, Err(TransportError::Connect)));
+    let expected = Event::SocketFailed(Fault::Io(std::io::ErrorKind::ConnectionRefused));
+    assert!(SEEN.lock().unwrap().contains(&expected));
+}

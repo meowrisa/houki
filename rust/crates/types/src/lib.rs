@@ -3,6 +3,7 @@
 //! Keep types plain and free of UI or network dependencies.
 
 pub mod activity;
+pub mod diag;
 pub mod json;
 pub mod media;
 

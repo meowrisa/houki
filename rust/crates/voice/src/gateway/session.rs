@@ -13,6 +13,7 @@ use crate::dave::{self, Dave, DaveError, MediaKind, PROTOCOL_VERSION, protocol::
 use crate::packets::{self, Mode, PacketCrypto, PacketError, SsrcTable};
 use crate::stream::{Media, Net, check_codecs};
 use aaacord_types::Id;
+use aaacord_types::diag::{self, DaveFault, Event, Fault};
 use aaacord_types::json::Json;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -96,6 +97,33 @@ impl SessionError {
                 DaveError::Unverified | DaveError::Transition | DaveError::Epoch | DaveError::Early,
             ) => Some(Loss::Rejoin),
             error => error.transient().then_some(Loss::Rejoin),
+        }
+    }
+
+    /// The kind of failure, without any server text.
+    pub fn fault(&self) -> Fault {
+        match self {
+            Self::Socket(SocketError::Closed(code)) => Fault::Closed(*code),
+            Self::Socket(SocketError::Io) => Fault::Network,
+            Self::Socket(SocketError::Timeout) | Self::Timeout => Fault::Timeout,
+            Self::Heartbeat => Fault::HeartbeatTimeout,
+            Self::Resume => Fault::ResumeRefused,
+            Self::Disconnected => Fault::Removed,
+            Self::NoDave => Fault::NoDave,
+            Self::Device => Fault::Device,
+            Self::Dave(error) => Fault::Dave(match error {
+                DaveError::Downgrade => DaveFault::Downgrade,
+                DaveError::Version | DaveError::Incompatible => DaveFault::Version,
+                DaveError::Transition | DaveError::MissingTransition => DaveFault::Transition,
+                DaveError::Epoch | DaveError::InvalidEpoch => DaveFault::Epoch,
+                DaveError::Unverified => DaveFault::Unverified,
+                DaveError::Early => DaveFault::Early,
+                _ => DaveFault::Other,
+            }),
+            Self::Hello | Self::Message | Self::Reselected | Self::Unexpected | Self::Packet(_) => {
+                Fault::Protocol
+            }
+            Self::Ended(_) => Fault::Other,
         }
     }
 
@@ -356,6 +384,11 @@ impl VoiceSession {
         self.phase = Phase::Closed;
         self.handshake_deadline = None;
         self.next_heartbeat = None;
+        let stream = self.media.is_some();
+        diag::record(Event::VoiceLost {
+            stream,
+            fault: error.fault(),
+        });
         if !(self.connected || self.resuming) || !self.can_resume || !error.transient() {
             return Err(error);
         }
@@ -369,6 +402,10 @@ impl VoiceSession {
         }
         let backoff = Duration::from_millis((100u64 << self.retry_attempt.min(5)).min(4000));
         self.retry_attempt += 1;
+        diag::record(Event::VoiceResume {
+            stream,
+            attempt: self.retry_attempt,
+        });
         Ok(backoff.min(deadline - now))
     }
 
@@ -521,6 +558,9 @@ impl VoiceSession {
         self.handshake_deadline = None;
         self.retry_deadline = None;
         self.retry_attempt = 0;
+        diag::record(Event::VoiceResumed {
+            stream: self.media.is_some(),
+        });
         Ok(())
     }
 

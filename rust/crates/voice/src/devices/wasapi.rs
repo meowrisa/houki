@@ -8,6 +8,7 @@ use super::{
     AudioDevices, AudioStream, CaptureSink, DeviceError, Direction, Endpoint, Lost, RenderSource,
     listing,
 };
+use aaacord_types::diag;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -357,7 +358,13 @@ fn start(id: &str, mut work: Work, lost: Lost) -> Result<Box<dyn AudioStream>, D
             };
             // SAFETY: stopping a started client.
             let _ = unsafe { client.Stop() };
-            if ran.is_err() && !stopping.load(Ordering::Acquire) {
+            if let Err(error) = ran
+                && !stopping.load(Ordering::Acquire)
+            {
+                diag::record(diag::Event::AudioLost {
+                    input: direction == Direction::Input,
+                    os_error: Some(error.code().0),
+                });
                 lost();
             }
         })

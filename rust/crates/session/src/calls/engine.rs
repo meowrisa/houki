@@ -13,6 +13,7 @@ use aaacord_net::error::Rejection;
 use aaacord_net::gateway::VoiceHook;
 use aaacord_state::settings::VoiceOptions;
 use aaacord_state::{Layout, Settings};
+use aaacord_types::diag::{self, CallFault};
 use aaacord_types::{Access, GatewayEvent, Id, MAX_VOLUME, Text, UserStatus};
 use aaacord_voice::audio::{AudioEngine, AudioLink};
 use aaacord_voice::call::{CallError, CallEvent, Calls, Effect};
@@ -688,6 +689,7 @@ impl State {
                 if access.join && (access.speak || server_muted) {
                     return;
                 }
+                diag::record(diag::Event::CallFault(CallFault::Permissions));
                 self.calls
                     .failed("Voice permissions changed. Audio stopped.".into(), now())
             }
@@ -706,6 +708,7 @@ impl State {
                     if let Err(error) = media.audio.configure(gate)
                         && self.calls.target().is_some()
                     {
+                        diag::record(diag::Event::CallFault(CallFault::Device));
                         // The rest of this batch belongs to a call that just failed.
                         return self.failed(error.to_string());
                     }
@@ -716,6 +719,7 @@ impl State {
                 }
                 Effect::Connect(credentials) => {
                     if let Err(reason) = self.connect(credentials) {
+                        diag::record(diag::Event::CallFault(CallFault::Setup));
                         return self.failed(reason);
                     }
                 }
@@ -767,6 +771,7 @@ impl State {
             && let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(control)
         {
             // A restriction that cannot be delivered must not be ignored.
+            diag::record(diag::Event::CallFault(CallFault::ControlLost));
             self.failed("Lost the voice server connection. Rejoin to retry.".into());
         }
     }
@@ -920,20 +925,15 @@ impl State {
                 transport,
                 result: Err(error),
             } if live(call, transport) => {
-                let loss = error.loss();
+                let (loss, fault) = (error.loss(), error.fault());
                 let reason = match error {
                     SessionError::Socket(SocketError::Closed(4017)) => {
                         "Discord rejected this voice encryption version.".into()
                     }
                     other => other.to_string(),
                 };
-                match loss {
-                    Some(loss) => {
-                        let effects = self.calls.lost(loss, reason, now());
-                        self.apply(effects);
-                    }
-                    None => self.failed(reason),
-                }
+                let effects = self.calls.transport_failed(loss, fault, reason, now());
+                self.apply(effects);
             }
             Report::StateFailed {
                 error: Error::SessionRejected(why),
@@ -958,6 +958,7 @@ impl State {
             Report::StateFailed { call, request, .. }
                 if current(call) && request.channel.is_some() =>
             {
+                diag::record(diag::Event::CallFault(CallFault::StateRefused));
                 self.failed(STATE_FAILED.into());
             }
             Report::Ring {

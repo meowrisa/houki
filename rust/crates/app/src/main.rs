@@ -7,6 +7,7 @@
 //! `--gallery`, `--bench`, and `--shot`.
 
 mod bench;
+mod connection_log;
 mod crash;
 mod shot;
 
@@ -310,6 +311,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Only the real client: the demo, shots and the benchmark leave no log.
+    if matches!(args.mode, Mode::Live | Mode::SignIn)
+        && let Some(settings) = default_settings_path()
+    {
+        connection_log::install(settings.with_file_name("connection.log"));
+    }
     let status = shot::Status::default();
     let report = status.clone();
     let application = if cfg!(target_os = "linux") && args.mode == Mode::Bench {

@@ -388,3 +388,95 @@ async fn a_gateway_that_does_not_come_back_ends_the_call() {
     assert!(live.me.call().is_none());
 }
 
+/// The log's events are typed, so nothing identifying can be put into one. This runs
+/// each kind of loss and checks what would have been written.
+#[tokio::test(start_paused = true)]
+async fn the_connection_log_says_why_and_holds_no_secrets_or_ids() {
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    // Other tests running here add to it, with the same fixtures.
+    aaacord_types::diag::install(|event| lock(&LINES).push(format!("{event:?}")));
+
+    // op 7, a close, then op 9 and a new session.
+    let (mut live, wire) = Live::start().await;
+    let mut next = live.socket();
+    next.dispatch("RESUMED", json!({}));
+    Loss::Reconnect.apply(&wire);
+    live.pass(5000).await;
+    let mut refused = live.socket();
+    Loss::Close(1001).apply(&next);
+    refused.send(json!({ "op": 9, "d": false }));
+    live.pass(8000).await;
+    refused.sent();
+    let mut next = live.socket();
+    Live::ready(&mut next, "gateway-two");
+    live.pass(12_000).await;
+    Live::allocate(&mut next, "gateway-two", "fixture-two");
+    live.pass(1000).await;
+
+    // The voice side: a resume, a move and a rejoin.
+    lock(&live.server).interrupt(ME);
+    live.pass(1000).await;
+    next.dispatch(
+        "VOICE_SERVER_UPDATE",
+        json!({ "guild_id": GUILD, "token": "token-two", "endpoint": "moved.discord.media" }),
+    );
+    live.pass(1000).await;
+    lock(&live.server).close(ME, 4006);
+    live.pass(8000).await;
+    Live::allocate(&mut next, "gateway-two", "token-three");
+    live.pass(1000).await;
+
+    // The two messages: the voice connection's, and the gateway's.
+    lock(&live.server).close(ME, 4016);
+    live.pass(1000).await;
+    assert_eq!(
+        live.me.failures(),
+        ["Voice disconnected (4016). Try rejoining."]
+    );
+    // A silent connection times out, then stays away.
+    let (mut live, wire) = Live::start().await;
+    live.pass(320_000).await;
+    drop(wire);
+    live.pass(70_000).await;
+
+    let lines = lock(&LINES).clone();
+    for expected in [
+        "GatewayLogin { resume: false }",
+        "GatewayLogin { resume: true }",
+        "GatewayReconnectRequested",
+        "GatewayClosed { code: 1001 }",
+        "GatewayInvalidSession { resumable: false }",
+        "GatewayHeartbeatTimeout",
+        "GatewayBackoff",
+        "GatewayDropped { in_call: true }",
+        "VoiceJoining",
+        "VoiceConnected",
+        "VoiceResume {",
+        "VoiceServerMoved",
+        "VoiceLost { stream: false, fault: Closed(4006) }",
+        "VoiceRejoin { attempt: 2 }",
+        "VoiceRecovered",
+        "VoiceEnded { reason: Voice(Closed(4016)), asked: false }",
+        "VoiceEnded { reason: GatewayLost, asked: false }",
+    ] {
+        assert!(
+            lines.iter().any(|l| l.contains(expected)),
+            "{expected}: {lines:?}"
+        );
+    }
+    let secrets = [
+        "synthetic",
+        "fixture",
+        "token-",
+        "gateway-",
+        "discord",
+        "media",
+        "127.0",
+    ];
+    let ids = [GUILD, ROOM, OTHER_ROOM, DM, ME, PEER, "55555", "55556"];
+    for line in &lines {
+        assert!(!secrets.iter().any(|s| line.contains(s)), "{line}");
+        let mut words = line.split(|c: char| !c.is_ascii_alphanumeric());
+        assert!(!words.any(|word| ids.contains(&word)), "{line}");
+    }
+}

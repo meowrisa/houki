@@ -15,6 +15,7 @@
 use crate::audio::{AudioGate, MicMode, VoiceOptions};
 use crate::cues::{Cue, silenced};
 use crate::gateway::{Credentials, MOVED, SERVER_CHANGED, Status, VoiceJoin, VoiceStateRequest};
+use aaacord_types::diag::{self, End, Event, Fault};
 use aaacord_types::json::Json;
 use aaacord_types::{GatewayEvent, Id};
 use std::collections::{HashMap, HashSet};
@@ -110,7 +111,11 @@ enum Recovery {
     /// The voice server changed: the next usable one is awaited.
     Server,
     /// Held after a 4014 close until the main gateway says why.
-    Evicted { until: Instant, reason: String },
+    Evicted {
+        until: Instant,
+        why: End,
+        reason: String,
+    },
     /// Rejoining: we leave at `at`. Until then a kick or move still ends the call.
     Leaving { at: Instant },
     /// Rejoining: the join goes out at `at`.
@@ -213,8 +218,10 @@ struct Active {
     recovery: Option<Recovery>,
     /// Rejoins since the call was last stable, and what started them.
     attempts: usize,
-    first_loss: Option<String>,
+    first_loss: Option<(End, String)>,
     connected_since: Option<Instant>,
+    /// When a connection we had was lost.
+    lost_at: Option<Instant>,
     /// [`VoiceJoin::server_revision`] of the transport.
     server_revision: u32,
     /// Our own leave ends a private call we were alone in.
@@ -395,28 +402,34 @@ impl Calls {
             && active.join.is_some()
             && (!self.live || active.recovery.is_some())
         {
-            self.stop(false, Some(GATEWAY_LOST.into()), now);
+            self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
         }
         self.drain()
     }
 
-    /// The transport gave up in a way a new connection may get past.
-    pub fn lost(&mut self, loss: Loss, reason: String, now: Instant) -> Vec<Effect> {
+    /// The transport stopped on its own. `loss` says whether a new connection may get
+    /// past it; `fault` is what the log says if the call ends.
+    pub fn transport_failed(
+        &mut self,
+        loss: Option<Loss>,
+        fault: Fault,
+        reason: String,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let why = End::Voice(fault);
         let recover = self.reconnect
             && self
                 .current
                 .as_ref()
                 .is_some_and(|a| a.join.is_some() && a.joined_once);
-        if !recover {
-            return self.failed(reason, now);
-        }
-        match loss {
-            Loss::Rejoin => self.rejoin(reason, now),
-            Loss::Evicted => {
+        match loss.filter(|_| recover) {
+            None => self.stop(why, Some(reason), now),
+            Some(Loss::Rejoin) => self.rejoin(why, reason, now),
+            Some(Loss::Evicted) => {
                 let until = now + EVICT_HOLD;
                 if let Some(active) = &mut self.current {
                     active.settle_attempts(now);
-                    active.recovery = Some(Recovery::Evicted { until, reason });
+                    active.recovery = Some(Recovery::Evicted { until, why, reason });
                 }
                 self.replace_transport(now);
             }
@@ -428,7 +441,7 @@ impl Calls {
     pub fn gateway_closed(&mut self, now: Instant) -> Vec<Effect> {
         self.set_live_inner(false, now);
         if self.current.as_ref().is_some_and(|a| a.join.is_some()) {
-            self.stop(false, Some(GATEWAY_LOST.into()), now);
+            self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
         }
         self.owed_leave = None;
         self.drain()
@@ -475,6 +488,8 @@ impl Calls {
         }
         self.live = live;
         if !live {
+            let in_call = self.current.as_ref().is_some_and(|a| a.join.is_some());
+            diag::record(Event::GatewayDropped { in_call });
             for room in &mut self.rooms {
                 room.ringing = false;
             }
@@ -486,7 +501,7 @@ impl Calls {
                     active.lost_deadline = Some(now + GATEWAY_GRACE);
                     active.calling = false;
                 } else {
-                    self.stop(false, Some(GATEWAY_LOST.into()), now);
+                    self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
                 }
             }
         } else if let Some(active) = &mut self.current {
@@ -509,7 +524,7 @@ impl Calls {
             room.ringing = false;
         }
         self.incoming = None;
-        self.stop(true, None, now);
+        self.stop(End::SignedOut, None, now);
         self.stop_ringing();
         self.owed_leave = None;
         self.rooms.clear();
@@ -583,12 +598,14 @@ impl Calls {
             attempts: 0,
             first_loss: None,
             connected_since: None,
+            lost_at: None,
             server_revision: 0,
             own_end: false,
             superseded: false,
         });
         match request {
             Some(request) => {
+                diag::record(Event::VoiceJoining);
                 self.event(CallEvent::Joining { muted: gate.muted });
                 self.out.push(Effect::VoiceState(request));
             }
@@ -635,21 +652,25 @@ impl Calls {
     }
 
     pub fn leave(&mut self, now: Instant) -> Vec<Effect> {
-        self.stop(false, None, now);
+        self.stop(End::Left, None, now);
         self.drain()
     }
 
     /// Ends the call for a channel that was deleted or lost permission.
     pub fn channel_unavailable(&mut self, channel: &str, now: Instant) -> Vec<Effect> {
         if self.current_channel() == Some(channel) {
-            self.stop(false, Some("Voice channel unavailable.".into()), now);
+            self.stop(
+                End::ChannelUnavailable,
+                Some("Voice channel unavailable.".into()),
+                now,
+            );
         }
         self.drain()
     }
 
     /// The transport or audio engine stopped on its own.
     pub fn failed(&mut self, reason: String, now: Instant) -> Vec<Effect> {
-        self.stop(false, Some(reason), now);
+        self.stop(End::Failed, Some(reason), now);
         self.drain()
     }
 
@@ -854,16 +875,20 @@ impl Calls {
 
     fn deadline_passed(&mut self, now: Instant) {
         if !self.live {
-            return self.stop(false, Some(GATEWAY_LOST.into()), now);
+            return self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
         }
         let Some(active) = &mut self.current else {
             return;
         };
         match active.recovery.take() {
-            None => self.stop(false, Some(JOIN_TIMED_OUT.into()), now),
-            Some(Recovery::Server) => self.stop(false, Some(SERVER_CHANGED.into()), now),
-            Some(Recovery::Evicted { reason, .. }) => self.stop(false, Some(reason), now),
-            Some(Recovery::Joining) => self.rejoin(JOIN_TIMED_OUT.into(), now),
+            None => self.stop(End::JoinTimedOut, Some(JOIN_TIMED_OUT.into()), now),
+            Some(Recovery::Server) => {
+                self.stop(End::ServerChanged, Some(SERVER_CHANGED.into()), now)
+            }
+            Some(Recovery::Evicted { why, reason, .. }) => self.stop(why, Some(reason), now),
+            Some(Recovery::Joining) => {
+                self.rejoin(End::JoinTimedOut, JOIN_TIMED_OUT.into(), now);
+            }
             Some(Recovery::Leaving { .. }) => self.leave_for_rejoin(now),
             Some(Recovery::Waiting { .. }) => {
                 active.recovery = Some(Recovery::Joining);
@@ -888,7 +913,7 @@ impl Calls {
     ///
     /// Discord is assumed to send no new voice server for the channel we are already
     /// in, so a rejoin has to leave it first.
-    fn rejoin(&mut self, reason: String, now: Instant) {
+    fn rejoin(&mut self, why: End, reason: String, now: Instant) {
         let Some(active) = &mut self.current else {
             return;
         };
@@ -897,14 +922,18 @@ impl Calls {
             if let Some(join) = &mut active.join {
                 join.end(MOVED);
             }
-            return self.stop(false, Some(MOVED.into()), now);
+            return self.stop(End::Moved, Some(MOVED.into()), now);
         }
         active.settle_attempts(now);
-        let first = active.first_loss.get_or_insert(reason).clone();
+        let (why, first) = active.first_loss.get_or_insert((why, reason)).clone();
         if active.attempts >= REJOIN_DELAYS.len() {
-            return self.stop(false, Some(first), now);
+            diag::record(Event::VoiceRejoinsExhausted);
+            return self.stop(why, Some(first), now);
         }
         active.attempts += 1;
+        diag::record(Event::VoiceRejoin {
+            attempt: active.attempts,
+        });
         active.join_deadline = None;
         let delay = REJOIN_DELAYS[active.attempts - 1];
         active.recovery = Some(Recovery::Leaving { at: now + delay });
@@ -1006,9 +1035,9 @@ impl Calls {
             return;
         };
         // The old session cannot tell us any more whether that was a kick.
-        if let Some(Recovery::Evicted { reason, .. }) = &active.recovery {
-            let reason = reason.clone();
-            return self.stop(false, Some(reason), now);
+        if let Some(Recovery::Evicted { why, reason, .. }) = &active.recovery {
+            let (why, reason) = (*why, reason.clone());
+            return self.stop(why, Some(reason), now);
         }
         let Some(join) = &active.join else {
             return;
@@ -1019,14 +1048,18 @@ impl Calls {
         active.recovery = None;
         if active.joined_once {
             active.settle_attempts(now);
-            let first = active
+            let (why, first) = active
                 .first_loss
-                .get_or_insert_with(|| GATEWAY_LOST.into())
+                .get_or_insert_with(|| (End::GatewayLost, GATEWAY_LOST.into()))
                 .clone();
             if active.attempts >= REJOIN_DELAYS.len() {
-                return self.stop(false, Some(first), now);
+                diag::record(Event::VoiceRejoinsExhausted);
+                return self.stop(why, Some(first), now);
             }
             active.attempts += 1;
+            diag::record(Event::VoiceRejoin {
+                attempt: active.attempts,
+            });
             active.recovery = Some(Recovery::Joining);
         }
         active.join_deadline = Some(now + JOIN_TIMEOUT);
@@ -1146,7 +1179,7 @@ impl Calls {
             return;
         };
         if let Some(reason) = join.ended() {
-            self.stop(false, Some(reason.into()), now);
+            self.stop(ended_as(reason), Some(reason.into()), now);
             return;
         }
         let restrictions = (join.server_muted(), join.server_deafened());
@@ -1156,9 +1189,12 @@ impl Calls {
             && join.server_revision() != active.server_revision
         {
             if !self.reconnect {
-                self.stop(false, Some(SERVER_CHANGED.into()), now);
+                self.stop(End::ServerChanged, Some(SERVER_CHANGED.into()), now);
                 return;
             }
+            diag::record(Event::VoiceServerMoved {
+                awaiting: !join.ready(),
+            });
             active.settle_attempts(now);
             active.recovery = Some(Recovery::Server);
             active.join_deadline = Some(now + JOIN_TIMEOUT);
@@ -1175,7 +1211,7 @@ impl Calls {
                 return;
             }
             let Some(credentials) = join.credentials() else {
-                self.stop(false, Some("Voice channel unavailable.".into()), now);
+                self.stop(End::Failed, Some("Voice channel unavailable.".into()), now);
                 return;
             };
             active.join_deadline = None;
@@ -1210,18 +1246,13 @@ impl Calls {
         let Some(active) = &mut self.current else {
             return;
         };
+        let Some(join) = &active.join else {
+            return;
+        };
         let status = active.status.clone();
         if status.connected && active.started_at.is_none() {
             active.started_at = Some(now);
         }
-        if status.connected {
-            active.connected_since.get_or_insert(now);
-        } else {
-            active.settle_attempts(now);
-        }
-        let Some(join) = &active.join else {
-            return;
-        };
         let next = active.gate.connection(
             status.ready,
             status.resuming,
@@ -1243,6 +1274,22 @@ impl Calls {
         let Some(active) = &mut self.current else {
             return;
         };
+        if status.connected {
+            if active.connected_since.is_none() {
+                diag::record(match active.lost_at.take() {
+                    Some(at) => Event::VoiceRecovered {
+                        seconds: now.saturating_duration_since(at).as_secs(),
+                    },
+                    None => Event::VoiceConnected,
+                });
+                active.connected_since = Some(now);
+            }
+        } else {
+            if active.joined_once {
+                active.lost_at.get_or_insert(now);
+            }
+            active.settle_attempts(now);
+        }
         let mut connected = false;
         let mut ring = false;
         if status.resuming {
@@ -1301,10 +1348,16 @@ impl Calls {
         }
     }
 
-    fn stop(&mut self, disconnect: bool, reason: Option<String>, now: Instant) {
+    fn stop(&mut self, why: End, reason: Option<String>, now: Instant) {
         let Some(active) = &mut self.current else {
             return;
         };
+        if active.join.is_some() {
+            diag::record(Event::VoiceEnded {
+                reason: why,
+                asked: matches!(why, End::Left | End::SignedOut),
+            });
+        }
         active.ring_on_join = false;
         active.calling = false;
         let ours = active.target.channel().cloned();
@@ -1313,7 +1366,7 @@ impl Calls {
             self.stop_ringing();
         }
         if audible && !self.current_muted() {
-            self.play(Cue::Leave, disconnect);
+            self.play(Cue::Leave, why == End::SignedOut);
         }
         let Some(mut active) = self.current.take() else {
             return;
@@ -1490,7 +1543,7 @@ impl Calls {
                 self.current_channel() == Some(p) && self.room(p).is_some_and(|r| !r.group)
             });
         if hung_up {
-            self.stop(false, None, now);
+            self.stop(End::HungUp, None, now);
         } else {
             self.peer_sound(&user, previous.as_ref(), target.as_ref());
         }
@@ -1523,7 +1576,7 @@ impl Calls {
                 room.listeners.clear();
             }
             if self.current_channel() == Some(&*channel) {
-                self.stop(false, None, now);
+                self.stop(End::CallOver, None, now);
             }
         } else {
             if let Some(room) = self.room_mut(&channel) {
@@ -1544,7 +1597,7 @@ impl Calls {
                     && self.current_channel() == Some(&*channel)
                     && self.room(&channel).is_some_and(|r| !r.group)
                 {
-                    self.stop(false, None, now);
+                    self.stop(End::HungUp, None, now);
                 }
             }
             if data.field("ringing").is_array() {
@@ -1567,6 +1620,16 @@ impl Calls {
             }
         }
         self.refresh_incoming(now);
+    }
+}
+
+/// Which of the reasons a join gives for being over this is.
+fn ended_as(reason: &str) -> End {
+    match reason {
+        MOVED => End::Moved,
+        SERVER_CHANGED => End::ServerChanged,
+        "Call ended." => End::CallOver,
+        _ => End::Failed,
     }
 }
 

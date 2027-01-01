@@ -4,6 +4,7 @@ use super::{
     Body, BoxFuture, Frame, Headers, HttpRequest, HttpResponse, HttpTransport, Method, Socket,
     SocketReceiver, SocketSender, SocketTransport, TransportError,
 };
+use aaacord_types::diag::{self, Event, Fault};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
@@ -152,7 +153,22 @@ pub struct RealSockets;
 struct Sender(SplitSink<Stream, Message>);
 struct Receiver(SplitStream<Stream>);
 
+/// Records what kind of failure this was, which [`TransportError`] no longer says.
+/// Never its text, which can name addresses.
+fn record(error: &WsError) {
+    let fault = match error {
+        WsError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => Fault::Timeout,
+        WsError::Io(error) => Fault::Io(error.kind()),
+        WsError::Tls(_) => Fault::Tls,
+        WsError::Protocol(_) => Fault::Protocol,
+        WsError::Capacity(_) => Fault::TooLarge,
+        _ => Fault::Other,
+    };
+    diag::record(Event::SocketFailed(fault));
+}
+
 fn ws_error(error: WsError) -> TransportError {
+    record(&error);
     match error {
         WsError::Capacity(_) => TransportError::TooLarge,
         _ => TransportError::Io,
@@ -184,7 +200,10 @@ impl SocketReceiver for Receiver {
                     }
                     Some(Ok(_)) => continue,
                     Some(Err(error)) => Err(ws_error(error)),
-                    None => Err(TransportError::Io),
+                    None => {
+                        diag::record(Event::SocketFailed(Fault::Network));
+                        Err(TransportError::Io)
+                    }
                 };
             }
         })
@@ -215,7 +234,10 @@ impl SocketTransport for RealSockets {
             let (stream, _) =
                 tokio_tungstenite::connect_async_with_config(request, Some(config), true)
                     .await
-                    .map_err(|_| TransportError::Connect)?;
+                    .map_err(|error| {
+                        record(&error);
+                        TransportError::Connect
+                    })?;
             let (sink, source) = stream.split();
             Ok(Socket {
                 sender: Box::new(Sender(sink)),

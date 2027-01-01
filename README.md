@@ -114,6 +114,8 @@ Run normally (opens sign-in if no account is saved, or connects according to you
 .\rust\artifacts\houki\houki.exe
 ```
 
+If the connection or a voice call drops, `connection.log` beside `settings.json` records why. It holds no tokens, ids, names, addresses or message text.
+
 ### CLI flags
 
 ```text
