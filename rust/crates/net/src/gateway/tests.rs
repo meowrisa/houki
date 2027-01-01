@@ -2,7 +2,10 @@ use super::*;
 use crate::error::Error;
 use crate::identity::BROWSER_USER_AGENT;
 use crate::test_support::{FakeHttp, FakeSockets, Peer, Reply, identity, ok, session_with, wire};
-use std::time::Duration;
+use crate::transport::{BoxFuture, SocketReceiver};
+use std::collections::VecDeque;
+use std::task::Poll;
+use std::time::{Duration, SystemTime};
 use tokio::task::JoinHandle;
 
 fn hello(interval: u64) -> Value {
@@ -307,14 +310,66 @@ async fn binary_and_oversized_frames_are_refused() {
 }
 
 #[derive(Default)]
-struct Hook(Mutex<Vec<String>>);
+struct Hook(Mutex<Vec<String>>, Mutex<Vec<SystemTime>>);
 
 impl VoiceHook for Hook {
     fn dispatch(&self, kind: &str, _: &Arc<Value>) {
         self.0.lock().unwrap().push(kind.into());
     }
-    fn disconnected(&self) {
+    fn disconnected(&self, since: SystemTime) {
         self.0.lock().unwrap().push("gone".into());
+        self.1.lock().unwrap().push(since);
+    }
+    fn closed(&self) {
+        self.0.lock().unwrap().push("closed".into());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_voice_hook_hears_the_last_contact_and_the_time_awake_since() {
+    // Seconds of silence, and how many of them can have been spent awake.
+    for (silent, awake) in [(30, 30), (3600, 350)] {
+        let sockets = FakeSockets::default();
+        let session = session_with(&FakeHttp::always("{}"), &sockets);
+        let hook = Arc::new(Hook::default());
+        session.set_voice_hook(Some(hook.clone()));
+        let mut run = connect(session, sockets, 32);
+        run.peer.feed(ready(1));
+        run.event().await;
+        let contact = SystemTime::now();
+        tokio::time::advance(Duration::from_secs(silent)).await;
+        run.session.close();
+        run.task.await.unwrap().unwrap();
+        let since = hook.1.lock().unwrap()[0];
+        let counted = since
+            .duration_since(contact - Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            (awake..=awake + 1).contains(&counted.as_secs()),
+            "{counted:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_voice_hook_hears_when_nothing_will_reconnect() {
+    for reconnect in [true, false] {
+        let sockets = FakeSockets::default();
+        let _first = closing(&sockets, 4000);
+        let _second = closing(&sockets, 4004);
+        let session = session_with(&FakeHttp::always("{}"), &sockets);
+        session.set_auto_reconnect(reconnect);
+        let hook = Arc::new(Hook::default());
+        session.set_voice_hook(Some(hook.clone()));
+        let (tx, _rx) = event_channel(32);
+        assert!(session.listen(tx).await.is_err());
+        let seen = hook.0.lock().unwrap().clone();
+        let ends: Vec<&str> = seen.iter().map(String::as_str).collect();
+        if reconnect {
+            assert_eq!(ends, ["gone", "gone", "closed"]);
+        } else {
+            assert_eq!(ends, ["gone", "closed"]);
+        }
     }
 }
 
@@ -776,4 +831,91 @@ async fn a_rest_challenge_ends_the_listener_without_reconnecting() {
         Err(GatewayError::Rejected(Rejection::Verification))
     );
     assert_eq!(sockets.connects().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_normal_close_still_resumes() {
+    for code in [1000, 1001] {
+        let sockets = FakeSockets::default();
+        let _first = closing(&sockets, code);
+        let mut second = sockets.push();
+        second.feed(hello(150_000));
+        let (session, _rx, task) = listening(&sockets);
+        assert_eq!(second.expect(6).await["session_id"], "s", "{code}");
+        session.close();
+        assert_eq!(task.await.unwrap(), Ok(()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_resume_url_falls_back_to_the_default() {
+    let sockets = FakeSockets::default();
+    let _first = closing(&sockets, 4000);
+    let (session, mut rx, task) = listening(&sockets);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    while sockets.connects().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut last = sockets.push();
+    last.feed(hello(150_000));
+    assert_eq!(last.expect(6).await["session_id"], "s");
+    let urls: Vec<String> = sockets.connects().into_iter().map(|c| c.0).collect();
+    let resume = "wss://gateway-us-east1-b.discord.gg/?v=9&encoding=json";
+    assert_eq!(urls[1..3], [resume, resume]);
+    assert_eq!(urls[3], DEFAULT_GATEWAY);
+    session.close();
+    assert_eq!(task.await.unwrap(), Ok(()));
+}
+
+/// Frames that reached the socket while we could not run: nothing wakes for them, and
+/// they are there once read after `after`.
+struct Buffered {
+    live: Box<dyn SocketReceiver>,
+    after: Instant,
+    frames: VecDeque<Frame>,
+}
+
+impl SocketReceiver for Buffered {
+    fn receive(&mut self) -> BoxFuture<'_, Result<Frame, TransportError>> {
+        Box::pin(std::future::poll_fn(|cx| {
+            if Instant::now() >= self.after
+                && let Some(frame) = self.frames.pop_front()
+            {
+                return Poll::Ready(Ok(frame));
+            }
+            self.live.receive().as_mut().poll(cx)
+        }))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ack_already_received_is_not_a_missed_heartbeat() {
+    let session = session_with(&FakeHttp::always("{}"), &FakeSockets::default());
+    let (mut socket, mut peer) = wire();
+    let message = dispatch("TYPING_START", 2, json!({})).to_string();
+    socket.receiver = Box::new(Buffered {
+        live: socket.receiver,
+        after: Instant::now() + BEAT + Duration::from_secs(1),
+        frames: [
+            Frame::Text(message),
+            Frame::Text(json!({"op": 11}).to_string()),
+        ]
+        .into(),
+    });
+    let (tx, mut events) = event_channel(8);
+    peer.feed(hello(175_000));
+    peer.feed(ready(1));
+    let task = tokio::spawn({
+        let session = session.clone();
+        async move { session.run_gateway(socket, &tx, Some(BEAT)).await }
+    });
+    peer.expect(2).await;
+    assert_eq!(&*events.recv().await.unwrap().kind, "READY");
+    assert_eq!(peer.expect(1).await, 1);
+    // The ACK is there when the next beat is due.
+    assert_eq!(peer.expect(1).await, 2);
+    assert_eq!(&*events.recv().await.unwrap().kind, "TYPING_START");
+    assert!(!task.is_finished());
+    session.close();
+    assert_eq!(task.await.unwrap(), Ok(()));
 }

@@ -6,6 +6,7 @@ use super::{
     AudioDevices, AudioStream, CaptureSink, DeviceError, Direction, Endpoint, Lost, RenderSource,
     listing,
 };
+use aaacord_types::diag;
 use cpal::{
     BufferSize, SampleRate, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -40,10 +41,15 @@ fn config(channels: u16) -> StreamConfig {
     }
 }
 
-fn on_error(lost: Lost) -> impl FnMut(cpal::StreamError) + Send {
+fn on_error(lost: Lost, input: bool) -> impl FnMut(cpal::StreamError) + Send {
     let mut callback = Some(lost);
     move |_| {
         if let Some(callback) = callback.take() {
+            // cpal gives no system error code.
+            diag::record(diag::Event::AudioLost {
+                input,
+                os_error: None,
+            });
             callback();
         }
     }
@@ -70,7 +76,7 @@ fn open(id: &str, work: Work, lost: Lost) -> Result<Box<dyn AudioStream>, Device
             device(id, true)?.build_input_stream(
                 &config(1),
                 move |data: &[i16], _| sink(data),
-                on_error(lost),
+                on_error(lost, true),
                 None,
             ),
             true,
@@ -79,7 +85,7 @@ fn open(id: &str, work: Work, lost: Lost) -> Result<Box<dyn AudioStream>, Device
             device(id, false)?.build_output_stream(
                 &config(2),
                 move |data: &mut [i16], _| source(data),
-                on_error(lost),
+                on_error(lost, false),
                 None,
             ),
             false,

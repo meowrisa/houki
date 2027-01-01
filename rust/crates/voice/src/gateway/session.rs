@@ -2,15 +2,18 @@
 //! socket messages, datagrams and the clock; send whatever it returns.
 //!
 //! A v8 resume keeps the UDP socket, DAVE group and sequence counters. Only an
-//! established session is retried, and it never identifies again.
+//! established session is retried, and it never identifies again. What a resume
+//! cannot fix is reported by [`SessionError::loss`] so the call may join anew.
 
 use super::Credentials;
 use crate::audio::{lock, monotonic_ms};
+use crate::call::Loss;
 use crate::codec::{Mixer, SILENCE};
 use crate::dave::{self, Dave, DaveError, MediaKind, PROTOCOL_VERSION, protocol::DaveProtocol};
 use crate::packets::{self, Mode, PacketCrypto, PacketError, SsrcTable};
 use crate::stream::{Media, Net, check_codecs};
 use aaacord_types::Id;
+use aaacord_types::diag::{self, DaveFault, Event, Fault};
 use aaacord_types::json::Json;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -25,9 +28,15 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
 pub const RESUME_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 pub const RESUME_WINDOW: Duration = Duration::from_secs(60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
+/// UDP may drop the request or its answer.
+const DISCOVERY_RESEND: Duration = Duration::from_secs(1);
 const KEEPALIVE: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(20);
 const SPEAKING_HOLD: Duration = Duration::from_millis(300);
+/// A heartbeat this late means we stalled, and the ACK may be waiting unread.
+const LATE: Duration = Duration::from_secs(1);
+/// How long a late heartbeat reads before it counts the ACK as missed.
+const ACK_GRACE: Duration = Duration::from_secs(1);
 /// Five silence frames end a talk spurt, then speaking is cleared.
 const TAIL: u8 = 6;
 
@@ -76,7 +85,50 @@ pub enum SessionError {
 }
 
 impl SessionError {
-    /// Losses a resume may recover from. Everything else ends the call.
+    /// How the call may recover once this transport has given up. `None` ends it:
+    /// refusals, downgrades, being removed and device failures are final.
+    pub fn loss(&self) -> Option<Loss> {
+        match self {
+            // Removed, or the voice server changed: the main gateway may say which.
+            Self::Socket(SocketError::Closed(4014 | 4022)) => Some(Loss::Evicted),
+            // A refused resume, a session the server forgot and a group we lost.
+            Self::Resume
+            | Self::Socket(SocketError::Closed(4006 | 4009))
+            | Self::Dave(
+                DaveError::Unverified | DaveError::Transition | DaveError::Epoch | DaveError::Early,
+            ) => Some(Loss::Rejoin),
+            error => error.transient().then_some(Loss::Rejoin),
+        }
+    }
+
+    /// The kind of failure, without any server text.
+    pub fn fault(&self) -> Fault {
+        match self {
+            Self::Socket(SocketError::Closed(code)) => Fault::Closed(*code),
+            Self::Socket(SocketError::Io) => Fault::Network,
+            Self::Socket(SocketError::Timeout) | Self::Timeout => Fault::Timeout,
+            Self::Heartbeat => Fault::HeartbeatTimeout,
+            Self::Resume => Fault::ResumeRefused,
+            Self::Disconnected => Fault::Removed,
+            Self::NoDave => Fault::NoDave,
+            Self::Device => Fault::Device,
+            Self::Dave(error) => Fault::Dave(match error {
+                DaveError::Downgrade => DaveFault::Downgrade,
+                DaveError::Version | DaveError::Incompatible => DaveFault::Version,
+                DaveError::Transition | DaveError::MissingTransition => DaveFault::Transition,
+                DaveError::Epoch | DaveError::InvalidEpoch => DaveFault::Epoch,
+                DaveError::Unverified => DaveFault::Unverified,
+                DaveError::Early => DaveFault::Early,
+                _ => DaveFault::Other,
+            }),
+            Self::Hello | Self::Message | Self::Reselected | Self::Unexpected | Self::Packet(_) => {
+                Fault::Protocol
+            }
+            Self::Ended(_) => Fault::Other,
+        }
+    }
+
+    /// Losses a resume may recover from.
     pub fn transient(&self) -> bool {
         matches!(
             self,
@@ -85,7 +137,9 @@ impl SessionError {
                 | Self::Socket(
                     SocketError::Io
                         | SocketError::Timeout
-                        | SocketError::Closed(0 | 1001 | 1006 | 1011 | 1012 | 1013 | 4015)
+                        | SocketError::Closed(
+                            0 | 1000 | 1001 | 1006 | 1011 | 1012 | 1013 | 4000 | 4015
+                        )
                 )
         )
     }
@@ -167,9 +221,12 @@ pub struct VoiceSession {
     server_deafened: bool,
     handshake_deadline: Option<Instant>,
     discovery_deadline: Option<Instant>,
+    next_discovery: Instant,
     heartbeat_every: Duration,
     next_heartbeat: Option<Instant>,
     awaiting_ack: Option<i64>,
+    /// The last heartbeat's nonce; the next is larger even if the clock steps back.
+    nonce: i64,
     pulse_sent: Instant,
     latency: Option<u32>,
     next_keepalive: Option<Instant>,
@@ -235,9 +292,11 @@ impl VoiceSession {
             server_deafened: false,
             handshake_deadline: None,
             discovery_deadline: None,
+            next_discovery: now,
             heartbeat_every: Duration::from_secs(30),
             next_heartbeat: None,
             awaiting_ack: None,
+            nonce: 0,
             pulse_sent: now,
             latency: None,
             next_keepalive: None,
@@ -326,6 +385,11 @@ impl VoiceSession {
         self.phase = Phase::Closed;
         self.handshake_deadline = None;
         self.next_heartbeat = None;
+        let stream = self.media.is_some();
+        diag::record(Event::VoiceLost {
+            stream,
+            fault: error.fault(),
+        });
         if !(self.connected || self.resuming) || !self.can_resume || !error.transient() {
             return Err(error);
         }
@@ -339,6 +403,10 @@ impl VoiceSession {
         }
         let backoff = Duration::from_millis((100u64 << self.retry_attempt.min(5)).min(4000));
         self.retry_attempt += 1;
+        diag::record(Event::VoiceResume {
+            stream,
+            attempt: self.retry_attempt,
+        });
         Ok(backoff.min(deadline - now))
     }
 
@@ -355,7 +423,9 @@ impl VoiceSession {
             Phase::Closed => return Ok(()),
             Phase::AwaitHello => return self.hello(now, op, d),
             Phase::AwaitResumed if op == 9 => return self.resumed(out),
-            Phase::AwaitResumed if op != 6 => return Err(SessionError::Resume),
+            // These start a session: the resume was not taken up.
+            Phase::AwaitResumed if matches!(op, 2 | 4 | 8) => return Err(SessionError::Resume),
+            // Anything else may be a missed message, replayed before op 9.
             Phase::AwaitResumed | Phase::Running => {}
         }
         if let Some(sequence) = packet.int("seq").filter(|&n| n >= 0) {
@@ -377,7 +447,7 @@ impl VoiceSession {
                 }
             }
             6 => {
-                if let Some(ack) = d.int("t")
+                if let Some(ack) = d.as_i64().or_else(|| d.int("t"))
                     && self.awaiting_ack == Some(ack)
                 {
                     self.awaiting_ack = None;
@@ -446,8 +516,7 @@ impl VoiceSession {
         match self.phase {
             Phase::Closed => return Ok(()),
             Phase::AwaitHello => return Err(SessionError::Hello),
-            Phase::AwaitResumed => return Err(SessionError::Resume),
-            Phase::Running => {}
+            Phase::AwaitResumed | Phase::Running => {}
         }
         if message.len() < 4 {
             return Err(SessionError::Message);
@@ -490,6 +559,9 @@ impl VoiceSession {
         self.handshake_deadline = None;
         self.retry_deadline = None;
         self.retry_attempt = 0;
+        diag::record(Event::VoiceResumed {
+            stream: self.media.is_some(),
+        });
         Ok(())
     }
 
@@ -532,10 +604,15 @@ impl VoiceSession {
             .ok_or(SessionError::Message)?;
         self.discovery_deadline = Some(now + DISCOVERY_TIMEOUT);
         out.push(Output::ConnectUdp(SocketAddr::new(ip, port)));
+        self.discover(now, out);
+        Ok(())
+    }
+
+    fn discover(&mut self, now: Instant, out: &mut Vec<Output>) {
+        self.next_discovery = now + DISCOVERY_RESEND;
         out.push(Output::Datagram(
             packets::discovery_request(self.ssrc).to_vec(),
         ));
-        Ok(())
     }
 
     /// Opcode 4: the transport key. Publishes our MLS key package.
@@ -584,7 +661,10 @@ impl VoiceSession {
         out: &mut Vec<Output>,
     ) -> Result<(), SessionError> {
         if self.discovery_deadline.is_some() {
-            let address = packets::parse_discovery(self.ssrc, data)?;
+            // Anything else that reaches the port is not ours to fail on.
+            let Ok(address) = packets::parse_discovery(self.ssrc, data) else {
+                return Ok(());
+            };
             let mode = self.mode.ok_or(SessionError::Unexpected)?;
             self.discovery_deadline = None;
             let mut select = json!({
@@ -694,6 +774,7 @@ impl VoiceSession {
         [
             self.handshake_deadline,
             self.discovery_deadline,
+            self.discovery_deadline.map(|_| self.next_discovery),
             self.next_heartbeat,
             self.next_keepalive,
             (self.tail > 0).then_some(self.next_tail),
@@ -710,6 +791,9 @@ impl VoiceSession {
         if due(self.discovery_deadline) {
             self.discovery_deadline = None;
             return Err(SessionError::Timeout);
+        }
+        if self.discovery_deadline.is_some() && now >= self.next_discovery {
+            self.discover(now, out);
         }
         if due(self.handshake_deadline) {
             self.handshake_deadline = None;
@@ -742,12 +826,18 @@ impl VoiceSession {
         }
         if due(self.next_heartbeat) {
             if self.awaiting_ack.is_some() {
+                if self.next_heartbeat.is_some_and(|at| now >= at + LATE) {
+                    self.next_heartbeat = Some(now + ACK_GRACE);
+                    return Ok(());
+                }
                 self.next_heartbeat = None;
                 return Err(SessionError::Heartbeat);
             }
-            let time = SystemTime::now()
+            let wall = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(1, |d| d.as_millis() as i64);
+            let time = wall.max(self.nonce + 1);
+            self.nonce = time;
             self.pulse_sent = now;
             self.awaiting_ack = Some(time);
             self.next_heartbeat = Some(now + self.heartbeat_every);

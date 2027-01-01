@@ -16,6 +16,7 @@ use aaacord_pulse::protocol::{
     stream::{BufferAttr, StreamFlags},
 };
 use aaacord_pulse::{Client, Closer, Error, Packet, stream_props};
+use aaacord_types::diag;
 use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::sync::Arc;
@@ -380,8 +381,14 @@ pub(super) fn open(
         .name("aaacord-audio".into())
         .spawn(move || {
             // Every way out but being dropped is the device going away.
-            let _ = run(&mut open, &mut work, requested, &stopping);
+            let input = matches!(work, Work::Capture(_));
+            let ran = run(&mut open, &mut work, requested, &stopping);
             if !stopping.load(Ordering::Acquire) {
+                let os_error = match ran {
+                    Err(Error::Io(error)) => error.raw_os_error(),
+                    _ => None,
+                };
+                diag::record(diag::Event::AudioLost { input, os_error });
                 lost();
             }
         })

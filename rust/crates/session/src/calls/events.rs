@@ -8,6 +8,7 @@ use aaacord_types::{GatewayEvent, Id, Text};
 use aaacord_voice::call::CallTarget;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// Voice dispatches held while the gateway is not ready.
 const HELD: usize = 512;
@@ -23,12 +24,16 @@ impl State {
                 self.live = true;
                 self.feed(event);
                 self.release();
+                self.resync(false);
             }
             "RECONNECTING" => {
                 self.live = false;
                 self.feed(event);
             }
-            "READY_SUPPLEMENTAL" => self.supplemental(data),
+            "READY_SUPPLEMENTAL" => {
+                self.supplemental(data);
+                self.feed(event);
+            }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => self.private_channel(data),
             "CHANNEL_DELETE" => {
                 if let Some(id) = data.id("id") {
@@ -111,6 +116,7 @@ impl State {
             self.calls = new_calls(self.self_id.clone(), &self.settings);
             self.private.clear();
         }
+        self.replay_missed();
         self.members.clear();
         self.live = true;
         self.feed(event);
@@ -132,6 +138,7 @@ impl State {
             }
         }
         self.release();
+        self.resync(true);
     }
 
     fn supplemental(&mut self, data: &Value) {
@@ -260,7 +267,19 @@ impl State {
         }
         if let Some(held) = &mut self.held {
             if held.len() == HELD {
-                held.remove(0);
+                // A missed kick or move of ours must survive a busy replay.
+                let other = held.iter().position(|(kind, data)| {
+                    &**kind == "VOICE_STATE_UPDATE" && data.str_("user_id") != &*self.self_id
+                });
+                if other.is_none()
+                    && &*kind == "VOICE_STATE_UPDATE"
+                    && data.str_("user_id") != &*self.self_id
+                {
+                    return;
+                }
+                let index = other.unwrap_or(0);
+                held.remove(index);
+                self.missed -= usize::from(index < self.missed);
             }
             held.push((kind, data));
             return;
@@ -282,6 +301,28 @@ impl State {
         self.feed(&GatewayEvent { kind, data });
     }
 
+    /// Before a new session: what the old one still said about us, such as a kick. The
+    /// new one only cleans up after it.
+    fn replay_missed(&mut self) {
+        let missed = std::mem::take(&mut self.missed);
+        if !self.calls.knows_session() {
+            return;
+        }
+        let Some(mut held) = self.held.take() else {
+            return;
+        };
+        let missed = missed.min(held.len());
+        let later = held.split_off(missed);
+        let (ours, mut held): (Vec<_>, Vec<_>) = held.into_iter().partition(|(kind, data)| {
+            &**kind == "VOICE_STATE_UPDATE" && data.str_("user_id") == &*self.self_id
+        });
+        for (kind, data) in ours {
+            self.voice(kind, data);
+        }
+        held.extend(later);
+        self.held = Some(held);
+    }
+
     /// The state is seeded: apply what arrived meanwhile.
     fn release(&mut self) {
         for (kind, data) in self.held.take().unwrap_or_default() {
@@ -289,12 +330,13 @@ impl State {
         }
     }
 
-    /// The main gateway connection is gone, and any call on it.
-    pub fn disconnected(&mut self) {
+    /// The main gateway connection is gone. A call keeps its own for a while.
+    pub fn disconnected(&mut self, since: SystemTime) {
         self.live = false;
-        self.held = Some(Vec::new());
+        // A resume that broke off does not replay what it already delivered.
+        self.missed = self.held.get_or_insert_with(Vec::new).len();
         self.deleted_calls.clear();
-        let effects = self.calls.set_live(false, now());
+        let effects = self.calls.gateway_lost(since, now());
         self.apply(effects);
     }
 }

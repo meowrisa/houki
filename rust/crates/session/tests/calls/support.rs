@@ -113,6 +113,8 @@ pub struct FakeSignal {
     /// Leave stream requests unanswered.
     pub mute_streams: AtomicBool,
     joined: Mutex<Option<Id>>,
+    /// Counts new main-gateway sessions: voice states carry the session id.
+    renewed: AtomicUsize,
     /// `mute`, `deaf` and `suppress` as the server last set them.
     moderation: Mutex<serde_json::Map<String, Value>>,
 }
@@ -148,12 +150,33 @@ impl FakeSignal {
         lock(&self.hook).clone().expect("hook installed")
     }
 
+    pub fn session_id(&self) -> String {
+        match self.renewed.load(Ordering::SeqCst) {
+            0 => format!("session-{}", self.user),
+            n => format!("session-{}-{n}", self.user),
+        }
+    }
+
+    /// The main gateway identified again: nothing is joined on the new session.
+    pub fn renew_session(&self) {
+        self.renewed.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.joined) = None;
+    }
+
+    /// `VOICE_SERVER_UPDATE` for a guild with any endpoint, `null` included.
+    pub fn move_server(&self, guild: &str, endpoint: Value, token: &str) {
+        self.dispatch(
+            "VOICE_SERVER_UPDATE",
+            json!({ "guild_id": guild, "token": token, "endpoint": endpoint }),
+        );
+    }
+
     /// Our own voice state as the server echoes it, with extra flags.
     pub fn own_state(&self, guild: Option<&str>, channel: Option<&str>, extra: Value) {
         let mut state = json!({
             "user_id": self.user,
             "channel_id": channel,
-            "session_id": format!("session-{}", self.user),
+            "session_id": self.session_id(),
         });
         if let Some(guild) = guild {
             state["guild_id"] = guild.into();

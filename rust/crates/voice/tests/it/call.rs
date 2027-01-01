@@ -75,7 +75,7 @@ impl Harness {
                 Effect::Disconnect => log.disconnects += 1,
                 Effect::Event(event) => log.events.push(event),
                 Effect::Audio(gate) => log.audio = Some(gate),
-                Effect::Restrictions { .. } | Effect::StopRingSound => {}
+                Effect::Restrictions { .. } | Effect::StopRingSound | Effect::EndStreams => {}
             }
         }
     }
@@ -457,8 +457,9 @@ fn incoming_calls_wait_behind_the_current_one() {
 }
 
 #[test]
-fn gateway_loss_ends_the_call_once_without_a_leave_request() {
+fn without_reconnect_gateway_loss_ends_the_call_once_without_a_leave_request() {
     let mut h = Harness::new();
+    let _ = h.calls.set_reconnect(false, h.now);
     h.start(dm("111"), MUTED);
     h.connect("111");
     h.peer("102", Some("111"));
@@ -653,4 +654,35 @@ fn local_rehearsal_needs_no_network() {
     assert!(h.log.audio.as_ref().unwrap().speak());
     h.leave();
     assert!(h.log.states.is_empty() && h.log.disconnects == 0);
+}
+
+#[test]
+fn late_4014_does_not_replace_a_pending_new_session_join() {
+    use aaacord_types::diag::Fault;
+    use aaacord_voice::call::Loss;
+
+    let mut h = Harness::new();
+    h.start(dm("222"), StartOptions::default());
+    h.connect("222");
+    h.event("RECONNECTING", json!({}));
+    h.event("READY", json!({"session_id":"new"}));
+    let effects = h.calls.resync(h.now);
+    h.apply(effects);
+    let effects = h.calls.transport_failed(
+        Some(Loss::Evicted),
+        Fault::Closed(4014),
+        "closed".into(),
+        h.now,
+    );
+    h.apply(effects);
+    assert_eq!(h.log.states.len(), 1);
+    h.event("READY_SUPPLEMENTAL", json!({}));
+    assert_eq!(h.log.states.len(), 2);
+    assert!(h.log.states.last().unwrap().self_mute);
+    h.self_state(Some("222"), "new");
+    h.server("222");
+    h.status(true, true, false);
+    h.tick(Duration::from_secs(6));
+    assert_eq!(h.calls.phase(), Some(Phase::Ready));
+    assert!(h.calls.gate().unwrap().muted);
 }

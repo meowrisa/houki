@@ -287,6 +287,11 @@ impl Mixer {
         self.speakers.retain(|(id, _)| &**id != user);
     }
 
+    /// Forgets every stream of frames: their sequence numbers start over.
+    pub fn reset(&mut self) {
+        self.speakers.clear();
+    }
+
     /// Deafen: drops all queued audio and refuses more until resumed.
     pub fn pause(&mut self, paused: bool) {
         self.paused = paused;

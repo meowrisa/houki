@@ -9,6 +9,7 @@ use crate::dave::Dave;
 use crate::gateway::{
     Credentials, Output, SessionError, SocketError, Status, Talkers, VoiceSession,
 };
+use aaacord_types::diag;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use std::future::{Future, poll_fn};
 use std::io;
@@ -217,8 +218,10 @@ pub(crate) async fn flush<U: DatagramSocket>(
             Output::Text(text) => SignalMessage::Text(text),
             Output::Binary(data) => SignalMessage::Binary(data),
             Output::ConnectUdp(address) => {
-                udp.connect(address)
-                    .map_err(|_| SessionError::Socket(SocketError::Io))?;
+                udp.connect(address).map_err(|error| {
+                    diag::record(diag::Event::SocketFailed(diag::Fault::Io(error.kind())));
+                    SessionError::Socket(SocketError::Io)
+                })?;
                 *udp_up = true;
                 continue;
             }

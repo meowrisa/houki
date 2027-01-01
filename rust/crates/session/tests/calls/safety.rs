@@ -9,6 +9,7 @@ use aaacord_voice::audio::MicMode;
 use aaacord_voice::cues::Cue;
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 fn leaves(client: &Client) -> usize {
     client
@@ -411,15 +412,21 @@ async fn a_voice_socket_that_cannot_open_ends_the_call_without_retrying() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn losing_the_gateway_ends_the_call_without_sending_anything() {
+async fn without_reconnect_losing_the_gateway_ends_the_call_without_sending_anything() {
     let server = server();
     for reconnecting_event in [false, true] {
-        let (mut me, _peer) = pair(&server, Setup::default()).await;
+        let mut settings = settings(MicMode::VoiceActivity);
+        settings.auto_reconnect = false;
+        let setup = Setup {
+            settings,
+            ..Setup::default()
+        };
+        let (mut me, _peer) = pair(&server, setup).await;
         let sent = me.signal.log().len();
         if reconnecting_event {
             me.gateway("RECONNECTING", json!({})).await;
         } else {
-            me.signal.hook().disconnected();
+            me.signal.hook().disconnected(SystemTime::now());
             settle().await;
         }
         assert_eq!(me.phase(), None);
@@ -550,7 +557,7 @@ async fn a_rejected_session_ends_the_call_and_sends_nothing_more() {
 async fn a_refused_voice_state_stops_the_call_and_is_not_retried() {
     let server = server();
     let mut me = Client::new(&server).await;
-    *lock(&me.signal.refuse_state) = Some(Error::NotConnected);
+    *lock(&me.signal.refuse_state) = Some(Error::Invalid("refused"));
     me.join(guild_room(ROOM)).await;
     wait(60_000).await;
     assert_eq!(me.phase(), None);

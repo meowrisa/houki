@@ -15,6 +15,7 @@ use aaacord_types::Access;
 use aaacord_voice::stream::STREAM_JOIN_TIMEOUT;
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 const MY_KEY: &str = "guild:100:12345:101";
 const PEER_KEY: &str = "guild:100:12345:102";
@@ -812,10 +813,55 @@ async fn a_stream_never_outlives_its_account_or_gateway() {
     let server = crate::support::server();
     let mut me = joined(&server).await;
     me.send(go_live(1, false)).await;
-    me.signal.hook().disconnected();
+    me.signal.hook().disconnected(SystemTime::now());
+    settle().await;
+    assert!(sharing(&mut me).is_some(), "a gap alone keeps it");
+    me.signal.hook().closed();
     settle().await;
     assert_stopped(&mut me);
     assert_eq!(deletes(&me), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_share_survives_a_resume_and_a_stop_made_meanwhile_is_sent() {
+    let server = server();
+    let mut me = joined(&server).await;
+    me.send(go_live(1, false)).await;
+    me.signal.hook().disconnected(SystemTime::now());
+    settle().await;
+    me.gateway("RECONNECTING", json!({})).await;
+    me.gateway("RESUMED", json!({})).await;
+    assert!(sharing(&mut me).is_some());
+
+    me.signal.hook().disconnected(SystemTime::now());
+    settle().await;
+    me.send(CallCmd::StopStream).await;
+    assert!(sharing(&mut me).is_none());
+    assert_eq!(deletes(&me), 0);
+    me.gateway("RESUMED", json!({})).await;
+    assert_eq!(deletes(&me), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_share_ends_when_the_voice_session_is_replaced() {
+    for new_session in [true, false] {
+        let server = crate::support::server();
+        let mut me = joined(&server).await;
+        me.send(go_live(1, false)).await;
+        if new_session {
+            me.signal.hook().disconnected(SystemTime::now());
+            settle().await;
+            me.signal.renew_session();
+            me.gateway("READY", ready_payload(ME)).await;
+        } else {
+            me.signal
+                .move_server(GUILD, json!("moved.discord.media"), "second");
+        }
+        wait(1000).await;
+        assert!(me.call().is_some(), "{:?}", me.failures());
+        assert!(sharing(&mut me).is_none(), "{new_session}");
+        assert_eq!(me.failures(), ["Stream ended."]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

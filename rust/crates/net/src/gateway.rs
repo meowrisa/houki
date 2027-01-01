@@ -13,15 +13,17 @@ use crate::error::Rejection;
 use crate::identity::Properties;
 use crate::rest::{Session, lock};
 use crate::transport::{Frame, Socket, SocketReceiver, SocketSender, TransportError};
+use aaacord_types::diag::{self, Event, Fault};
 use aaacord_types::json::Json;
 use aaacord_types::{GatewayEvent, Id, MemberSubscription, UserStatus};
 use events::Push;
+use futures_util::FutureExt as _;
 use rand::Rng;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const QUERY: &str = "?v=9&encoding=json";
@@ -29,10 +31,14 @@ pub const DEFAULT_GATEWAY: &str = "wss://gateway.discord.gg/?v=9&encoding=json";
 /// Browser-client capabilities used by the official client. Not bot intents.
 pub const USER_CAPABILITIES: u64 = 1_734_653;
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(18);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(18);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_TIMEOUT: Duration = Duration::from_secs(40);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Failed attempts at the resume URL before the default one is used instead.
+const RESUME_URL_ATTEMPTS: u8 = 2;
+/// Most frames read at once while looking for a late ACK.
+const BUFFERED: usize = 1024;
 
 /// Dispatches forwarded to the consumer besides READY and RESUMED.
 const FORWARDED: &[&str] = &[
@@ -107,8 +113,13 @@ const VOICE: &[&str] = &[
 /// voice tokens and go only here.
 pub trait VoiceHook: Send + Sync {
     fn dispatch(&self, kind: &str, data: &Arc<Value>);
-    /// The gateway connection ended: any voice session on it is over.
-    fn disconnected(&self);
+    /// The gateway connection ended. A reconnect may resume the session or start a
+    /// new one; voice connections are separate and may carry on. `since` is when it was
+    /// last heard from, not counting silence while the computer was awake, so a sleep
+    /// shows as time passed.
+    fn disconnected(&self, since: SystemTime);
+    /// [`Session::listen`] is over: nothing will reconnect.
+    fn closed(&self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -178,6 +189,7 @@ struct Resume {
     session_id: String,
     sequence: Option<i64>,
     url: Option<String>,
+    url_failures: u8,
 }
 
 pub(crate) struct GatewayState {
@@ -231,6 +243,19 @@ fn transport_error(error: TransportError) -> GatewayError {
     }
 }
 
+fn logged(error: GatewayError) -> Option<Event> {
+    let fault = match error {
+        GatewayError::Closed(code) => return Some(Event::GatewayClosed { code }),
+        // Already recorded by opcode.
+        GatewayError::Reconnect => return None,
+        GatewayError::Timeout => Fault::Timeout,
+        GatewayError::Protocol => Fault::Protocol,
+        GatewayError::Connect | GatewayError::Network => Fault::Network,
+        _ => Fault::Other,
+    };
+    Some(Event::GatewayFailed(fault))
+}
+
 fn parse(frame: Frame) -> Result<Value, GatewayError> {
     match frame {
         Frame::Close(code) => Err(GatewayError::Closed(code)),
@@ -261,22 +286,32 @@ struct Connection {
 }
 
 /// Clears the live writer and tells the voice hook, however the connection ends.
-struct Teardown<'a>(&'a Session);
+struct Teardown<'a> {
+    session: &'a Session,
+    contact: (SystemTime, Instant),
+    /// The longest silence a connection in use can have.
+    quiet: Duration,
+}
 
 impl Drop for Teardown<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.gateway.live) = None;
-        if let Some(hook) = self.0.voice_hook() {
-            hook.disconnected();
+        *lock(&self.session.gateway.live) = None;
+        if let Some(hook) = self.session.voice_hook() {
+            // The cap is for Windows, where `Instant` runs on while asleep.
+            let (wall, at) = self.contact;
+            hook.disconnected(wall + at.elapsed().min(self.quiet));
         }
     }
 }
 
-struct Listening<'a>(&'a AtomicBool);
+struct Listening<'a>(&'a Session);
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.gateway.listening.store(false, Ordering::Release);
+        if let Some(hook) = self.0.voice_hook() {
+            hook.closed();
+        }
     }
 }
 
@@ -342,15 +377,30 @@ impl Session {
         if self.gateway.listening.swap(true, Ordering::AcqRel) {
             return Err(GatewayError::AlreadyListening);
         }
-        let _listening = Listening(&self.gateway.listening);
+        let _listening = Listening(self);
+        let result = self.keep_listening(events).await;
+        if result.is_err() {
+            diag::record(Event::GatewayStopped);
+        }
+        result
+    }
+
+    async fn keep_listening(&self, events: EventSender) -> Result<(), GatewayError> {
         let mut failures = 0u32;
         while !self.ended() {
             let before = self.gateway.connected.load(Ordering::Relaxed);
+            let resume_url = lock(&self.gateway.resume).url.clone();
             let error = match self.connect_once(&events).await {
                 Ok(()) => break,
                 Err(error) => error,
             };
             let connected = self.gateway.connected.load(Ordering::Relaxed);
+            if connected == before && resume_url.is_some() {
+                self.resume_url_failed();
+            }
+            if let Some(event) = logged(error) {
+                diag::record(event);
+            }
             let mut status = 0;
             match error {
                 GatewayError::Closed(code) => {
@@ -361,7 +411,8 @@ impl Session {
                     if !can_retry(code) || connected == 0 {
                         return Err(error);
                     }
-                    if matches!(code, 4003 | 4007 | 4009 | 1000 | 1001) {
+                    // A normal close may still be resumable; op 9 says when it is not.
+                    if matches!(code, 4003 | 4007 | 4009) {
                         self.forget_resume();
                     }
                 }
@@ -386,6 +437,7 @@ impl Session {
                 failures,
             );
             failures = failures.saturating_add(1);
+            diag::record(Event::GatewayBackoff { seconds });
             let mut notice = Some(GatewayEvent {
                 kind: "RECONNECTING".into(),
                 data: Arc::new(json!({"seconds": seconds})),
@@ -407,6 +459,16 @@ impl Session {
 
     fn forget_resume(&self) {
         *lock(&self.gateway.resume) = Resume::default();
+    }
+
+    /// The session can be resumed through any gateway; the saved one may be gone.
+    fn resume_url_failed(&self) {
+        let mut resume = lock(&self.gateway.resume);
+        resume.url_failures += 1;
+        if resume.url_failures >= RESUME_URL_ATTEMPTS {
+            resume.url = None;
+            resume.url_failures = 0;
+        }
     }
 
     async fn connect_once(&self, events: &EventSender) -> Result<(), GatewayError> {
@@ -432,10 +494,14 @@ impl Session {
         events: &EventSender,
         first_heartbeat: Option<Duration>,
     ) -> Result<(), GatewayError> {
-        let _teardown = Teardown(self);
+        let mut teardown = Teardown {
+            session: self,
+            contact: (SystemTime::now(), Instant::now()),
+            quiet: HELLO_TIMEOUT,
+        };
         tokio::select! {
             () = self.stop.cancelled() => Ok(()),
-            result = self.drive(socket, events, first_heartbeat) => result,
+            result = self.drive(socket, events, first_heartbeat, &mut teardown) => result,
         }
     }
 
@@ -444,6 +510,7 @@ impl Session {
         mut socket: Socket,
         events: &EventSender,
         first_heartbeat: Option<Duration>,
+        teardown: &mut Teardown<'_>,
     ) -> Result<(), GatewayError> {
         let hello = timeout(HELLO_TIMEOUT, socket.receiver.receive())
             .await
@@ -456,6 +523,7 @@ impl Session {
         let sink: Sink = Arc::new(tokio::sync::Mutex::new(socket.sender));
         write(&sink, Frame::Text(self.login().to_string())).await?;
         let interval = Duration::from_millis(interval.unsigned_abs());
+        teardown.quiet = interval * 2;
         let first =
             first_heartbeat.unwrap_or_else(|| interval.mul_f64(rand::thread_rng().r#gen::<f64>()));
         let mut link = Connection {
@@ -472,8 +540,11 @@ impl Session {
             tokio::select! {
                 biased;
                 () = sleep_until(beat) => {
+                    // After a stall or sleep the ACK may already be here, unread.
+                    let more = self.read_buffered(&mut link, events).await?;
                     // While the consumer is behind, the ACK may be sitting unread.
-                    if link.awaiting_ack && link.pending.is_none() {
+                    if link.awaiting_ack && link.pending.is_none() && !more {
+                        diag::record(Event::GatewayHeartbeatTimeout);
                         return Err(GatewayError::Timeout);
                     }
                     self.heartbeat(&link.sink).await?;
@@ -489,9 +560,31 @@ impl Session {
                 frame = link.receiver.receive(), if link.pending.is_none() => {
                     let packet = parse(frame.map_err(transport_error)?)?;
                     self.packet(packet, &mut link, events).await?;
+                    teardown.contact = (SystemTime::now(), Instant::now());
                 }
             }
         }
+    }
+
+    /// Handles what the socket already holds while an ACK is missing, without waiting.
+    /// Bounded, so a flood cannot hold up the heartbeat: `true` if it stopped there.
+    async fn read_buffered(
+        &self,
+        link: &mut Connection,
+        events: &EventSender,
+    ) -> Result<bool, GatewayError> {
+        for _ in 0..BUFFERED {
+            if !link.awaiting_ack || link.pending.is_some() {
+                return Ok(false);
+            }
+            let receive = tokio::task::unconstrained(link.receiver.receive());
+            let Some(frame) = receive.now_or_never() else {
+                return Ok(false);
+            };
+            let packet = parse(frame.map_err(transport_error)?)?;
+            self.packet(packet, link, events).await?;
+        }
+        Ok(link.awaiting_ack)
     }
 
     /// Identify, or Resume when there is a session to resume.
@@ -501,9 +594,11 @@ impl Session {
             if let Some(sequence) = resume.sequence
                 && !resume.session_id.is_empty()
             {
+                diag::record(Event::GatewayLogin { resume: true });
                 return json!({"op": 6, "d": {"token": self.token().expose(), "session_id": resume.session_id, "seq": sequence}});
             }
         }
+        diag::record(Event::GatewayLogin { resume: false });
         // Best effort: Identify never waits for it.
         if self.gateway.refresh_build_number.load(Ordering::Relaxed) {
             drop(
@@ -565,6 +660,7 @@ impl Session {
                     let mut resume = lock(&self.gateway.resume);
                     data.str_("session_id").clone_into(&mut resume.session_id);
                     resume.url = Some(resume_url(data.str_("resume_gateway_url")));
+                    resume.url_failures = 0;
                 }
                 if VOICE.contains(&kind)
                     && let Some(hook) = self.voice_hook()
@@ -573,6 +669,11 @@ impl Session {
                 }
                 let ready = matches!(kind, "READY" | "RESUMED");
                 if ready {
+                    diag::record(if kind == "READY" {
+                        Event::GatewayReady
+                    } else {
+                        Event::GatewayResumed
+                    });
                     // A resumed session may still have the previous ranges while the UI
                     // dropped its rows.
                     let range = lock(&self.gateway.member_range).take();
@@ -598,8 +699,14 @@ impl Session {
                 }
             }
             Some(1) => self.heartbeat(&link.sink).await?,
-            Some(7) => return Err(GatewayError::Reconnect),
+            Some(7) => {
+                diag::record(Event::GatewayReconnectRequested);
+                return Err(GatewayError::Reconnect);
+            }
             Some(9) => {
+                diag::record(Event::GatewayInvalidSession {
+                    resumable: data.as_bool() == Some(true),
+                });
                 if self.gateway.connected.load(Ordering::Relaxed) == 0 {
                     self.reject(Rejection::SessionExpired);
                     return Err(GatewayError::Rejected(Rejection::SessionExpired));

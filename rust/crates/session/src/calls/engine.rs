@@ -13,6 +13,7 @@ use aaacord_net::error::Rejection;
 use aaacord_net::gateway::VoiceHook;
 use aaacord_state::settings::VoiceOptions;
 use aaacord_state::{Layout, Settings};
+use aaacord_types::diag::{self, CallFault};
 use aaacord_types::{Access, GatewayEvent, Id, MAX_VOLUME, Text, UserStatus};
 use aaacord_voice::audio::{AudioEngine, AudioLink};
 use aaacord_voice::call::{CallError, CallEvent, Calls, Effect};
@@ -26,7 +27,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -99,7 +100,8 @@ enum Input {
     Command(CallCmd),
     Gateway(GatewayEvent),
     Voice { kind: Text, data: Arc<Value> },
-    Disconnected,
+    Disconnected(SystemTime),
+    Closed,
     Focus(bool),
     Settings(Box<CallSettings>),
     Access { channel: Id, access: Option<Access> },
@@ -111,15 +113,17 @@ enum Input {
 pub(super) enum Report {
     Status {
         call: u64,
+        transport: u64,
         status: Status,
     },
     Stopped {
         call: u64,
+        transport: u64,
         result: Result<(), SessionError>,
     },
     StateFailed {
         call: u64,
-        leave: bool,
+        request: VoiceStateRequest,
         error: Error,
     },
     Ring {
@@ -162,8 +166,12 @@ impl VoiceHook for Hook {
         });
     }
 
-    fn disconnected(&self) {
-        self.send(Input::Disconnected);
+    fn disconnected(&self, since: SystemTime) {
+        self.send(Input::Disconnected(since));
+    }
+
+    fn closed(&self) {
+        self.send(Input::Closed);
     }
 }
 
@@ -241,6 +249,8 @@ pub(super) struct Media {
     control: Option<mpsc::Sender<Control>>,
     /// What the current voice connection identified with; streams build on it.
     pub credentials: Option<Credentials>,
+    /// Numbers the call's transports, so a replaced one's late reports are dropped.
+    transport: u64,
     task: Option<JoinHandle<()>>,
     ring: Option<JoinHandle<()>>,
     /// Sequence numbers of the local rehearsal.
@@ -263,6 +273,8 @@ pub(super) struct State {
     pub live: bool,
     /// Voice dispatches held until `READY` or `RESUMED` has seeded the state.
     pub held: Option<Vec<(Text, Arc<Value>)>>,
+    /// How many of them, from the first, came on a connection that has ended since.
+    pub missed: usize,
     /// Registered DMs and group DMs.
     pub private: HashMap<Id, bool>,
     /// (guild or empty, user) to where they are and how.
@@ -314,6 +326,7 @@ impl CallEngine {
             self_id: "".into(),
             live: false,
             held: Some(Vec::new()),
+            missed: 0,
             private: HashMap::new(),
             members: HashMap::new(),
             deleted_calls: HashSet::new(),
@@ -363,14 +376,15 @@ impl CallEngine {
             tokio::spawn(async move {
                 while let Some(outbound) = queued.recv().await {
                     let sent = match outbound {
-                        Outbound::Voice { call, request } => {
-                            let leave = request.channel.is_none();
-                            signal
-                                .voice_state(request)
-                                .await
-                                .err()
-                                .map(|error| Report::StateFailed { call, leave, error })
-                        }
+                        Outbound::Voice { call, request } => signal
+                            .voice_state(request.clone())
+                            .await
+                            .err()
+                            .map(|error| Report::StateFailed {
+                                call,
+                                request,
+                                error,
+                            }),
                         Outbound::Stream {
                             stream,
                             purpose,
@@ -433,6 +447,7 @@ pub(super) fn new_calls(self_id: Id, settings: &CallSettings) -> Calls {
     let mut calls = Calls::new(self_id, settings.voice.clone());
     let _ = calls.set_dnd(settings.dnd, time);
     let _ = calls.set_muted_rooms(settings.muted_rooms.clone(), time);
+    let _ = calls.set_reconnect(settings.auto_reconnect, time);
     calls
 }
 
@@ -442,7 +457,8 @@ impl State {
             Input::Command(command) => self.command(command),
             Input::Gateway(event) => self.gateway(&event),
             Input::Voice { kind, data } => self.voice(kind, data),
-            Input::Disconnected => self.disconnected(),
+            Input::Disconnected(since) => self.disconnected(since),
+            Input::Closed => self.gateway_closed(),
             Input::Focus(focused) => {
                 self.focused = focused;
                 // Background push to talk keeps reading the key, so it keeps its state.
@@ -587,6 +603,7 @@ impl State {
             audio: AudioEngine::new(self.deps.devices.clone()),
             talkers: Talkers::default(),
             credentials: None,
+            transport: 0,
             control: None,
             task: None,
             ring: None,
@@ -647,6 +664,10 @@ impl State {
         }
         if previous.auto_reconnect != self.settings.auto_reconnect {
             self.control(Control::CanResume(self.settings.auto_reconnect));
+            let effects = self
+                .calls
+                .set_reconnect(self.settings.auto_reconnect, now());
+            self.apply(effects);
         }
         for user in previous.volumes.keys() {
             if !self.settings.volumes.contains_key(user) {
@@ -671,6 +692,7 @@ impl State {
                 if access.join && (access.speak || server_muted) {
                     return;
                 }
+                diag::record(diag::Event::CallFault(CallFault::Permissions));
                 self.calls
                     .failed("Voice permissions changed. Audio stopped.".into(), now())
             }
@@ -689,6 +711,7 @@ impl State {
                     if let Err(error) = media.audio.configure(gate)
                         && self.calls.target().is_some()
                     {
+                        diag::record(diag::Event::CallFault(CallFault::Device));
                         // The rest of this batch belongs to a call that just failed.
                         return self.failed(error.to_string());
                     }
@@ -699,15 +722,12 @@ impl State {
                 }
                 Effect::Connect(credentials) => {
                     if let Err(reason) = self.connect(credentials) {
+                        diag::record(diag::Event::CallFault(CallFault::Setup));
                         return self.failed(reason);
                     }
                 }
-                // Closing the control channel ends the transport.
-                Effect::Disconnect => {
-                    if let Some(media) = &mut self.media {
-                        media.control = None;
-                    }
-                }
+                Effect::Disconnect => self.stop_transport(),
+                Effect::EndStreams => self.replace_streams(),
                 Effect::Restrictions { muted, deafened } => {
                     self.control(Control::Restrictions { muted, deafened });
                 }
@@ -754,6 +774,7 @@ impl State {
             && let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(control)
         {
             // A restriction that cannot be delivered must not be ignored.
+            diag::record(diag::Event::CallFault(CallFault::ControlLost));
             self.failed("Lost the voice server connection. Rejoin to retry.".into());
         }
     }
@@ -768,6 +789,8 @@ impl State {
             return Ok(());
         };
         media.credentials = Some(credentials.clone());
+        media.transport += 1;
+        let transport = media.transport;
         let (control, commands) = mpsc::channel(64);
         // The channel is empty, so this cannot fail.
         let _ = control.try_send(Control::CanResume(resume));
@@ -783,7 +806,11 @@ impl State {
         let link = media.audio.link();
         media.task = Some(tokio::spawn(async move {
             let changed = |status| {
-                let _ = report.send(Report::Status { call, status });
+                let _ = report.send(Report::Status {
+                    call,
+                    transport,
+                    status,
+                });
             };
             let result = supervise::run(
                 credentials,
@@ -795,9 +822,33 @@ impl State {
                 changed,
             )
             .await;
-            let _ = report.send(Report::Stopped { call, result });
+            let _ = report.send(Report::Stopped {
+                call,
+                transport,
+                result,
+            });
         }));
         Ok(())
+    }
+
+    /// Stops the call's transport at once: nothing of it may reach the mixer or us.
+    fn stop_transport(&mut self) {
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        media.control = None;
+        media.credentials = None;
+        media.transport += 1;
+        media
+            .audio
+            .mixer()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reset();
+        if let Some(task) = media.task.take() {
+            task.abort();
+            self.track(task);
+        }
     }
 
     fn announce(&mut self, event: CallEvent) {
@@ -859,21 +910,33 @@ impl State {
 
     fn report(&mut self, report: Report) {
         let current = |call: u64| self.media.as_ref().is_some_and(|m| m.call == call);
+        let live = |call: u64, transport: u64| {
+            let media = self.media.as_ref();
+            media.is_some_and(|m| m.call == call && m.transport == transport)
+        };
         match report {
-            Report::Status { call, status } if current(call) => {
+            Report::Status {
+                call,
+                transport,
+                status,
+            } if live(call, transport) => {
                 let effects = self.calls.transport(status, now());
                 self.apply(effects);
             }
             Report::Stopped {
                 call,
+                transport,
                 result: Err(error),
-            } if current(call) => {
-                self.failed(match error {
+            } if live(call, transport) => {
+                let (loss, fault) = (error.loss(), error.fault());
+                let reason = match error {
                     SessionError::Socket(SocketError::Closed(4017)) => {
                         "Discord rejected this voice encryption version.".into()
                     }
                     other => other.to_string(),
-                });
+                };
+                let effects = self.calls.transport_failed(loss, fault, reason, now());
+                self.apply(effects);
             }
             Report::StateFailed {
                 error: Error::SessionRejected(why),
@@ -884,10 +947,23 @@ impl State {
                 ..
             }
             | Report::Declined(Err(Error::SessionRejected(why))) => self.rejected(why),
-            // A refused leave has nothing left to stop.
+            // The connection broke under the write: the resume publishes the latest.
             Report::StateFailed {
-                call, leave: false, ..
-            } if current(call) => self.failed(STATE_FAILED.into()),
+                call,
+                request,
+                error: Error::NotConnected | Error::Uncertain(_),
+            } if self.settings.auto_reconnect && call == self.call => {
+                if request.channel.is_none() {
+                    self.calls.leave_unsent(request);
+                }
+            }
+            // A refused leave has nothing left to stop.
+            Report::StateFailed { call, request, .. }
+                if current(call) && request.channel.is_some() =>
+            {
+                diag::record(diag::Event::CallFault(CallFault::StateRefused));
+                self.failed(STATE_FAILED.into());
+            }
             Report::Ring {
                 call,
                 result: Err(_),
@@ -913,7 +989,21 @@ impl State {
         self.test = None;
         self.stop_memo();
         self.failed(why.reason().into());
-        self.disconnected();
+        self.disconnected(SystemTime::now());
+    }
+
+    /// The gateway task ended for good.
+    fn gateway_closed(&mut self) {
+        self.disconnected(SystemTime::now());
+        let effects = self.calls.gateway_closed(now());
+        self.apply(effects);
+    }
+
+    /// The gateway is ready and the held dispatches have been applied.
+    pub fn resync(&mut self, new_session: bool) {
+        self.resume_streams(new_session);
+        let effects = self.calls.resync(now());
+        self.apply(effects);
     }
 
     /// When the engine next has to act on its own.
@@ -1019,5 +1109,86 @@ async fn finish(mut task: JoinHandle<()>) {
     {
         task.abort();
         let _ = task.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calls::{CallSignal, CuePlayer, GlobalKeys, SignalFuture};
+    use crate::transport::TransportGuard;
+    use aaacord_voice::cues::Sound;
+    use aaacord_voice::devices::fake::FakeDevices;
+
+    /// Nothing here is reached: the call has no transport of its own.
+    struct Inert;
+
+    impl CallSignal for Inert {
+        fn voice_state(&self, _: VoiceStateRequest) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn ring(&self, _: Id) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop_ringing(&self, _: Id) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn stream(&self, _: StreamRequest) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl CuePlayer for Inert {
+        fn play(&mut self, _: Sound, _: bool) {}
+        fn stop_ring(&mut self) {}
+    }
+
+    #[test]
+    // The codecs are a unit struct on Linux only.
+    #[cfg_attr(target_os = "linux", allow(clippy::default_constructed_unit_structs))]
+    fn a_replaced_transport_cannot_report_on_the_same_call() {
+        let devices = Arc::new(FakeDevices::new());
+        let deps = CallDeps {
+            guard: Arc::new(TransportGuard::offline()),
+            connector: Box::new(|| unreachable!()),
+            datagrams: Box::new(|| unreachable!()),
+            devices: devices.clone(),
+            dave: Box::new(|| unreachable!()),
+            keys: Box::new(GlobalKeys),
+            cues: Box::new(Inert),
+            capture: Arc::new(aaacord_video::FakeCapture::default()),
+            codecs: Arc::new(aaacord_video::SystemCodecs::default()),
+            signal: Arc::new(Inert),
+        };
+        let (mut engine, _handle, _updates) = CallEngine::new(deps, CallSettings::default());
+        let state = &mut engine.state;
+        let room = CallTarget::Guild {
+            guild: "1".into(),
+            channel: "2".into(),
+        };
+        let _ = state.calls.set_live(true, now());
+        let _ = state.calls.start(room, Default::default(), now());
+        state.call = 1;
+        state.media = Some(Media {
+            call: 1,
+            audio: AudioEngine::new(devices),
+            talkers: Talkers::default(),
+            control: None,
+            credentials: None,
+            transport: 3,
+            task: None,
+            ring: None,
+            echo: 0,
+        });
+        let stopped = |transport| Report::Stopped {
+            call: 1,
+            transport,
+            result: Err(SessionError::Timeout),
+        };
+
+        state.report(stopped(1));
+        assert!(state.calls.target().is_some());
+        state.report(stopped(3));
+        assert!(state.calls.target().is_none());
     }
 }
