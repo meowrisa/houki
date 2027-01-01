@@ -18,8 +18,8 @@
 
 - Tabs, split panes, server groups, and favorites
 - Markdown, threads, forums, pins, and search
-- Attachments, slash commands, emoji, GIFs, and stickers
-- End-to-end encrypted voice, with push to talk, noise reduction, a mixer, and voice memos
+- Attachments, voice memos, slash commands, emoji, GIFs, and stickers
+- End-to-end encrypted voice, with push to talk, noise reduction, and a mixer
 - Go Live: share a screen or window with sound, or watch a stream
 - Multiple accounts, friends, and profiles
 - Light and dark palettes, custom shortcuts, and notification sounds
