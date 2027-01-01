@@ -41,6 +41,7 @@ zbus = "6"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "test-util", "net", "io-util"] }
+aaacord-video = { workspace = true, features = ["fake"] }
 # A local DAVE external sender and a loopback voice server.
 p256 = { version = "0.13", features = ["ecdsa"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }

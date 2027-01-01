@@ -1108,3 +1108,84 @@ async fn finish(mut task: JoinHandle<()>) {
         let _ = task.await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calls::{CallSignal, CuePlayer, GlobalKeys, SignalFuture};
+    use crate::transport::TransportGuard;
+    use aaacord_voice::cues::Sound;
+    use aaacord_voice::devices::fake::FakeDevices;
+
+    /// Nothing here is reached: the call has no transport of its own.
+    struct Inert;
+
+    impl CallSignal for Inert {
+        fn voice_state(&self, _: VoiceStateRequest) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn ring(&self, _: Id) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop_ringing(&self, _: Id) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn stream(&self, _: StreamRequest) -> SignalFuture {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl CuePlayer for Inert {
+        fn play(&mut self, _: Sound, _: bool) {}
+        fn stop_ring(&mut self) {}
+    }
+
+    #[test]
+    // The codecs are a unit struct on Linux only.
+    #[cfg_attr(target_os = "linux", allow(clippy::default_constructed_unit_structs))]
+    fn a_replaced_transport_cannot_report_on_the_same_call() {
+        let devices = Arc::new(FakeDevices::new());
+        let deps = CallDeps {
+            guard: Arc::new(TransportGuard::offline()),
+            connector: Box::new(|| unreachable!()),
+            datagrams: Box::new(|| unreachable!()),
+            devices: devices.clone(),
+            dave: Box::new(|| unreachable!()),
+            keys: Box::new(GlobalKeys),
+            cues: Box::new(Inert),
+            capture: Arc::new(aaacord_video::FakeCapture::default()),
+            codecs: Arc::new(aaacord_video::SystemCodecs::default()),
+            signal: Arc::new(Inert),
+        };
+        let (mut engine, _handle, _updates) = CallEngine::new(deps, CallSettings::default());
+        let state = &mut engine.state;
+        let room = CallTarget::Guild {
+            guild: "1".into(),
+            channel: "2".into(),
+        };
+        let _ = state.calls.set_live(true, now());
+        let _ = state.calls.start(room, Default::default(), now());
+        state.call = 1;
+        state.media = Some(Media {
+            call: 1,
+            audio: AudioEngine::new(devices),
+            talkers: Talkers::default(),
+            control: None,
+            credentials: None,
+            transport: 3,
+            task: None,
+            ring: None,
+            echo: 0,
+        });
+        let stopped = |transport| Report::Stopped {
+            call: 1,
+            transport,
+            result: Err(SessionError::Timeout),
+        };
+
+        state.report(stopped(1));
+        assert!(state.calls.target().is_some());
+        state.report(stopped(3));
+        assert!(state.calls.target().is_none());
+    }
+}
