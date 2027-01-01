@@ -9,8 +9,8 @@ use aaacord_directory::UserCache;
 use aaacord_directory::relationships::{parse_relationship, parse_user};
 use aaacord_directory::threads::{ThreadMember, parse_thread, parse_thread_member};
 use aaacord_net::api::{
-    CommandRef, CommandValue, FavoriteGif, HISTORY_PAGE_SIZE, InviteInfo, Mention, ModalSubmit,
-    PathOption, PinsPage, Target,
+    CommandRef, CommandValue, FrecencySettings, HISTORY_PAGE_SIZE, InviteInfo, Mention,
+    ModalSubmit, PathOption, PinsPage, Target,
 };
 use aaacord_net::error::Error;
 use aaacord_net::rest::Session;
@@ -454,8 +454,8 @@ pub async fn trending_gifs(session: &Session, limit: u32) -> Result<Value, Error
     guard_rejection(session, session.gif_trending(limit).await)
 }
 
-pub async fn load_favorite_gifs(session: &Session) -> Result<Vec<FavoriteGif>, Error> {
-    guard_rejection(session, session.favorite_gifs().await)
+pub async fn load_frecency_settings(session: &Session) -> Result<FrecencySettings, Error> {
+    guard_rejection(session, session.frecency_settings().await)
 }
 
 // Server join, create, leave & invites.

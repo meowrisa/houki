@@ -71,6 +71,7 @@ Archive contents:
 - `licenses\mlspp.txt`
 - `licenses\nlohmann-json.txt`
 - `licenses\twemoji.txt`
+- `licenses\discord-emoji.txt`
 
 ## Build (Linux)
 

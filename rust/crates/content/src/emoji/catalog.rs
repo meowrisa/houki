@@ -3,7 +3,7 @@
 use super::{custom_token, parse_custom};
 use crate::text::contains_ignore_case;
 use aaacord_types::CustomEmoji;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 /// Unicode emoji offered by the picker, in display order.
 #[rustfmt::skip]
@@ -52,6 +52,94 @@ static NAMES: &[&str] = &[
     "house", "garden", "office", "cityscape", "night", "bridge", "map", "compass", "alarm", "hourglass", "calendar", "memo", "books", "bulb", "search", "magnet",
     "paw prints", "worm", "rainbow flag", "heart on fire", "keycap 1", "woman technologist"
 ];
+
+/// One emoji per line followed by Discord's names for it, the preferred one first.
+static SHORTCODE_LINES: &str = include_str!("discord_shortcodes.txt");
+
+/// Every name Discord knows an emoji by, without skin tones, and that emoji.
+pub fn discord_shortcodes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SHORTCODE_LINES.lines().flat_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let emoji = words.next().unwrap_or_default();
+        words.map(move |name| (name, emoji))
+    })
+}
+
+static BY_NAME: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| discord_shortcodes().collect());
+
+/// The preferred name of each emoji, without variation selectors.
+static BY_EMOJI: LazyLock<HashMap<String, &str>> = LazyLock::new(|| {
+    let mut names = HashMap::new();
+    for (name, emoji) in discord_shortcodes() {
+        names.entry(emoji.replace('\u{fe0f}', "")).or_insert(name);
+    }
+    names
+});
+
+/// The tone goes behind the first person, and behind the second of a pair.
+fn with_tone(emoji: &str, tone: char) -> String {
+    let mut rest = emoji.chars();
+    let mut toned: String = rest.next().into_iter().chain([tone]).collect();
+    toned.push_str(rest.as_str().trim_start_matches('\u{fe0f}'));
+    if ["\u{200d}👨", "\u{200d}👩", "\u{200d}🧑"]
+        .iter()
+        .any(|person| emoji.ends_with(person))
+    {
+        toned.push(tone);
+    }
+    toned
+}
+
+/// Resolve a Unicode settings key. Guild snowflakes need a workspace lookup.
+pub fn resolve_discord_emoji_key(key: &str) -> Option<String> {
+    let key = key.trim();
+    let key = key
+        .strip_prefix(':')
+        .and_then(|s| s.strip_suffix(':'))
+        .unwrap_or(key);
+    if super::read_emoji(key, 0) == Some(key.len()) {
+        return Some(key.to_owned());
+    }
+    let key = key.to_ascii_lowercase();
+    let (base, tone) = match key
+        .split_once("::skin-tone-")
+        .or_else(|| key.rsplit_once("_tone"))
+    {
+        Some((base, tone)) => {
+            let [digit @ b'1'..=b'5'] = *tone.as_bytes() else {
+                return None;
+            };
+            (base, char::from_u32(0x1f3fb + u32::from(digit - b'1')))
+        }
+        None => (key.as_str(), None),
+    };
+    // A toned "kiss" is the couple, as the lips have no tones.
+    let base = if tone.is_some() && base == "kiss" {
+        "couplekiss"
+    } else {
+        base
+    };
+    let token = *BY_NAME.get(base)?;
+    let Some(tone) = tone else {
+        return Some(token.to_owned());
+    };
+    let toned = with_tone(token, tone);
+    (super::read_emoji(&toned, 0) == Some(toned.len())).then_some(toned)
+}
+
+pub fn discord_shortcode(token: &str) -> Option<String> {
+    if let Some(emoji) = parse_custom(token) {
+        return Some(emoji.name.to_string());
+    }
+    let bare = token.replace('\u{fe0f}', "");
+    if let Some(&name) = BY_EMOJI.get(&bare) {
+        return Some(name.to_owned());
+    }
+    let tones = '\u{1f3fb}'..='\u{1f3ff}';
+    let tone = bare.chars().find(|c| tones.contains(c))?;
+    let name = BY_EMOJI.get(&bare.replace(|c| tones.contains(&c), ""))?;
+    Some(format!("{name}::skin-tone-{}", u32::from(tone) - 0x1f3fa))
+}
 
 /// One pickable emoji.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2,6 +2,7 @@
 
 use super::{parts::Part, *};
 use crate::{chat_list::ChatList, media};
+use aaacord_net::api::EmojiFrecencyEntry;
 use aaacord_state::Settings;
 use aaacord_types::{Attachment, Component, Embed, Media, Post, Sticker};
 use chrono::{DateTime, TimeZone};
@@ -749,4 +750,271 @@ fn social_updates_do_not_rebuild_rooms_without_invites(cx: &mut TestAppContext) 
         before, after,
         "rooms without invite messages must not rebuild on Social events"
     );
+}
+
+fn quick_tokens(store: &Store) -> Vec<String> {
+    let ranked = store.quick_react_emojis(None, 16);
+    ranked.into_iter().map(|entry| entry.token).collect()
+}
+
+#[gpui::test]
+fn reaction_menu_ranks_favorites_then_reactions_then_filler(cx: &mut TestAppContext) {
+    let message = post("100", "hello");
+    let fixture = open(vec![message.clone()], cx);
+    fixture.store.read_with(fixture.cx, |s, _| {
+        assert_eq!(
+            quick_tokens(s),
+            ["💯", "👍", "👎", "❤️", "☝️", "👀", "😩", "😆", "✅", "❌"]
+        );
+    });
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let used = |key: &str, total_uses, days_ago: u64| EmojiFrecencyEntry {
+        key: key.into(),
+        total_uses,
+        recent_uses: vec![now - days_ago * 86_400_000],
+        ..Default::default()
+    };
+    fixture.store.update(fixture.cx, |store, cx| {
+        let synced = &mut store.live_mut().emoji_frecency;
+        synced.favorite_emojis = vec!["sparkles".into(), "wink".into()];
+        synced.reaction_frecency = vec![
+            used("eyes", 10, 0),
+            used("slight_smile", 90, 0),
+            used("sob", 100, 100),
+            EmojiFrecencyEntry {
+                key: "tada".into(),
+                total_uses: 50,
+                ..Default::default()
+            },
+        ];
+        synced.emoji_frecency = vec![used("fire", 3, 0), used("stuck_out_tongue", 9, 0)];
+        store.configure(cx, |s| {
+            s.emoji_usage.extend([
+                ("💜".into(), 8),
+                ("💀".into(), 12),
+                ("😭".into(), 10),
+                ("😄".into(), 50),
+                ("😦".into(), 40),
+            ]);
+            s.emoji_favorites = vec!["🐱".into()];
+        });
+    });
+    let entries = fixture
+        .cx
+        .read(|cx| fixture.view.read(cx).menu_entries(&message, cx));
+    let [
+        MenuEntry::QuickBar(buttons),
+        MenuEntry::Item(add),
+        MenuEntry::Item(reply),
+        ..,
+    ] = entries.as_slice()
+    else {
+        panic!("missing reaction menu")
+    };
+    assert_eq!(
+        buttons.iter().map(|b| b.label.as_ref()).collect::<Vec<_>>(),
+        [":sparkles:", ":cat:", ":sob:", ":eyes:"]
+    );
+    assert_eq!(buttons[0].id, "react:✨");
+    assert_eq!(add.label, "Add Reaction");
+    assert_eq!(add.glyph, Some(glyph::EMOJI));
+    assert!(add.enabled && add.activate_on_click);
+    assert_eq!(reply.label, "Reply");
+    assert_eq!(add.submenu.len(), 14);
+    let more: Vec<_> = add.submenu[..12]
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item(item) if item.icon.is_some() => item.id.as_ref(),
+            _ => panic!("not an emoji row"),
+        })
+        .collect();
+    assert_eq!(
+        more,
+        [
+            "🔥", "💀", "💜", "💯", "👍", "👎", "❤️", "☝️", "😩", "😆", "✅", "❌"
+        ]
+        .map(|token| format!("react:{token}"))
+    );
+    assert!(matches!(add.submenu[12], MenuEntry::Separator));
+    assert!(
+        matches!(&add.submenu[13], MenuEntry::Item(item) if item.id=="emoji" && item.label=="View More")
+    );
+
+    // This session's reactions count as uses: 👀 passes 😭, and 🎉 joins behind it.
+    fixture.store.update(fixture.cx, |s, cx| {
+        s.record_reaction_use("👀", false, cx);
+        assert_eq!(quick_tokens(s)[..4], ["✨", "🐱", "😭", "👀"]);
+        s.record_reaction_use("👀", false, cx);
+        s.record_reaction_use("🎉", false, cx);
+        assert_eq!(quick_tokens(s)[..6], ["✨", "🐱", "👀", "😭", "🎉", "🔥"]);
+    });
+
+    fixture.store.update(fixture.cx, |s, cx| {
+        s.edit([], cx, |space, _| {
+            space.room_mut(ROOM).unwrap().channel.access.react = false;
+        })
+    });
+    let entries = fixture
+        .cx
+        .read(|cx| fixture.view.read(cx).menu_entries(&message, cx));
+    assert!(
+        matches!(&entries[0],MenuEntry::Item(item) if item.label=="Add Reaction" && !item.enabled)
+    );
+    assert!(!entries.iter().any(|e| matches!(e, MenuEntry::QuickBar(_))));
+}
+
+#[gpui::test]
+fn quick_reaction_clicks_toggle_and_add_reaction_opens_the_picker(cx: &mut TestAppContext) {
+    let mut fixture = open(vec![post("100", "hello")], cx);
+    let click = |fixture: &mut Fixture, y| {
+        fixture.cx.update(|window, cx| {
+            fixture.view.update(cx, |view, cx| {
+                view.open_menu_for("100", gpui::point(px(10.), px(10.)), window, cx);
+            })
+        });
+        draw(fixture.cx);
+        fixture
+            .cx
+            .simulate_click(gpui::point(px(38.), px(y)), gpui::Modifiers::none());
+        draw(fixture.cx);
+    };
+    click(&mut fixture, 38.);
+    assert_eq!(&*fixture.row("100").reactions[0].emoji, "💯");
+    click(&mut fixture, 38.);
+    assert!(fixture.row("100").reactions.is_empty());
+    fixture.store.read_with(fixture.cx, |s, _| {
+        assert_eq!(s.settings().emoji_usage["💯"], 1);
+        assert_eq!(s.live().local_reactions["💯"].len(), 1);
+    });
+    click(&mut fixture, 72.);
+    assert!(
+        fixture
+            .view
+            .read_with(fixture.cx, |v, _| v.picker.is_some() && v.menu.is_none())
+    );
+}
+
+#[gpui::test]
+fn custom_quick_reactions_use_the_guild_name_and_animation(cx: &mut TestAppContext) {
+    let mut fixture = open(vec![post("100", "hello")], cx);
+    fixture.store.update(fixture.cx, |s, cx| {
+        s.edit([], cx, |space, _| {
+            let group = space.room(ROOM).unwrap().group_id.clone();
+            space
+                .group_mut(&group)
+                .unwrap()
+                .emojis
+                .push(aaacord_types::CustomEmoji {
+                    id: "234567890123456789".into(),
+                    name: "party".into(),
+                    animated: true,
+                });
+        });
+        s.configure(cx, |s| {
+            s.emoji_favorites = vec!["<:old:234567890123456789>".into(), "<:still:123>".into()]
+        });
+    });
+    let entries = fixture.cx.read(|cx| {
+        fixture
+            .view
+            .read(cx)
+            .menu_entries(&post("100", "hello"), cx)
+    });
+    let MenuEntry::QuickBar(buttons) = &entries[0] else {
+        panic!("missing buttons")
+    };
+    assert_eq!(buttons[0].id, "react:<a:party:234567890123456789>");
+    assert!(matches!(&buttons[0].icon,MenuIcon::CustomEmoji(custom) if custom.animated));
+    fixture.act("100", &buttons[1].id);
+    fixture.act("100", "react:<:party:234567890123456789>");
+    fixture.store.read_with(fixture.cx, |s, _| {
+        let message = s.room(ROOM).unwrap().message("100").unwrap();
+        assert_eq!(message.reactions[0].id.as_deref(), Some("123"));
+        assert!(!message.reactions[0].animated);
+        assert!(message.reactions[1].animated);
+        assert_eq!(s.settings().emoji_usage["<a:party:234567890123456789>"], 1);
+    });
+    fixture.act("100", &buttons[0].id);
+    assert_eq!(fixture.row("100").reactions.len(), 1);
+}
+
+#[gpui::test]
+fn discords_numeric_names_are_emoji_not_server_ids(cx: &mut TestAppContext) {
+    let fixture = open(Vec::new(), cx);
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let used = |key: &str, total_uses| EmojiFrecencyEntry {
+        key: key.into(),
+        total_uses,
+        recent_uses: vec![now; 2],
+        ..Default::default()
+    };
+    fixture.store.update(fixture.cx, |s, cx| {
+        s.live_mut().emoji_frecency.favorite_emojis = vec!["100".into(), "1234".into()];
+        assert_eq!(quick_tokens(s)[..2], ["💯", "🔢"]);
+
+        let synced = &mut s.live_mut().emoji_frecency;
+        synced.favorite_emojis.clear();
+        synced.reaction_frecency = vec![used("eyes", 5), used("100", 4)];
+        assert_eq!(quick_tokens(s)[..2], ["👀", "💯"]);
+        // One use here only passes 👀 when added to the synced ones.
+        s.record_reaction_use("💯", false, cx);
+        assert_eq!(quick_tokens(s)[..2], ["💯", "👀"]);
+    });
+}
+
+#[gpui::test]
+fn reacting_goes_by_what_the_message_already_has(cx: &mut TestAppContext) {
+    let mut message = post("100", "hello");
+    message.reactions = vec![Reaction {
+        name: "❤".into(),
+        id: None,
+        animated: false,
+        count: 1,
+        mine: false,
+    }];
+    let mut gone = post("200", "gone");
+    gone.deleted = true;
+    let mut fixture = open(vec![message, gone], cx);
+    let heart = |fixture: &mut Fixture| {
+        fixture.store.read_with(fixture.cx, |s, _| {
+            let message = s.room(ROOM).unwrap().message("100").unwrap();
+            let [reaction] = message.reactions.as_slice() else {
+                panic!("one reaction")
+            };
+            assert_eq!(&*reaction.name, "❤");
+            (reaction.count, reaction.mine)
+        })
+    };
+
+    // Clicking what is there counts for this session, not as Frequently Used.
+    fixture.cx.update(|window, cx| {
+        fixture.view.update(cx, |view, cx| {
+            let list = view.list().clone();
+            let event = ChatEvent::ToggleReaction {
+                id: "100".into(),
+                index: 0,
+            };
+            view.list_event(&list, &event, window, cx);
+        })
+    });
+    assert_eq!(heart(&mut fixture), (2, true));
+    fixture.store.read_with(fixture.cx, |s, _| {
+        assert!(s.settings().emoji_usage.is_empty());
+        assert_eq!(s.live().local_reactions["❤"].len(), 1);
+    });
+
+    // The menu spells it with a variation selector.
+    fixture.act("100", "react:❤️");
+    assert_eq!(heart(&mut fixture), (1, false));
+    fixture.act("100", "react:❤️");
+    assert_eq!(heart(&mut fixture), (2, true));
+
+    fixture.act("200", "react:🔥");
+    fixture.store.read_with(fixture.cx, |s, _| {
+        assert_eq!(s.settings().emoji_usage.len(), 1);
+        assert_eq!(s.settings().emoji_usage["❤️"], 1);
+        let message = s.room(ROOM).unwrap().message("200").unwrap();
+        assert!(message.reactions.is_empty());
+        assert!(!s.live().local_reactions.contains_key("🔥"));
+    });
 }

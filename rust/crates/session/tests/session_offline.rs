@@ -1586,7 +1586,9 @@ async fn actions_history_bookmarks_friends_threads_and_servers() {
         .expect("create server");
     assert_eq!(guild["id"], json!(GUILD_ID));
 
-    let favs = actions::load_favorite_gifs(&session).await.expect("favs");
+    let favs = actions::load_frecency_settings(&session)
+        .await
+        .expect("favs");
     assert!(favs.is_empty());
 
     let mut ws = Workspace::new(SELF_ID, "Alice");
@@ -2914,4 +2916,32 @@ fn only_news_to_discord_is_reported() {
         "told once"
     );
     assert_eq!(read(&mut workspace, &mut directory, false), None);
+}
+
+#[tokio::test]
+async fn frecency_updates_and_initial_load_agree() {
+    // Field 5 favorites [cat], field 13 reaction frecency {sob: 42}.
+    let proto = "KgUKA2NhdGoLCgkKA3NvYhICGCo=";
+    let http = FakeHttp::always_json(json!({"settings":proto}));
+    let session = test_session(http, FakeSockets::new());
+    let loaded = actions::load_frecency_settings(&session).await.unwrap();
+    assert_eq!(loaded.favorite_emojis.as_ref().unwrap(), &["cat"]);
+    let reaction = &loaded.emoji_reaction_frecency.as_ref().unwrap()[0];
+    assert_eq!((&*reaction.key, reaction.frecency), ("sob", 42));
+
+    let settings = Settings::default();
+    let mut reducer = SessionReducer::new(SELF_ID);
+    let mut apply = |encoded: &str| {
+        reducer.apply(
+            "USER_SETTINGS_PROTO_UPDATE",
+            &json!({"settings":{"type":2,"proto":encoded}}),
+            &mut Workspace::new(SELF_ID, "Alice"),
+            &mut Layout::default(),
+            DispatchContext::new(&settings, Utc::now(), Instant::now()),
+        )
+    };
+    assert!(
+        matches!(apply(proto).as_slice(),[SessionUpdate::FrecencySettings(value)] if value == &loaded)
+    );
+    assert!(apply("invalid!").is_empty());
 }

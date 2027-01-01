@@ -331,8 +331,8 @@ pub enum BridgeCmd {
         values: Vec<crate::tools::ModalFieldValue>,
         nonce: String,
     },
-    /// The favorites of the account, which Discord keeps for its own client.
-    LoadFavoriteGifs,
+    /// The favorites and emoji ranks which Discord keeps for its own client.
+    LoadFrecencySettings,
     /// Trending without a query.
     LoadGifs {
         query: Option<String>,
@@ -538,7 +538,7 @@ pub enum BridgeEvent {
         error: Option<String>,
     },
     /// `None` if they could not be had.
-    FavoriteGifsLoaded(Option<Vec<crate::tools::GifItem>>),
+    FrecencyLoaded(Option<aaacord_net::api::FrecencySettings>),
     GifsLoaded {
         query: Option<String>,
         result: Result<Vec<crate::tools::GifItem>, String>,
@@ -2870,16 +2870,12 @@ async fn handle_command(
             };
             let _ = event_tx.send(BridgeEvent::GifsLoaded { query, result });
         }
-        BridgeCmd::LoadFavoriteGifs => {
-            let Some(session) = controller.session().cloned() else {
-                return;
+        BridgeCmd::LoadFrecencySettings => {
+            let result = match controller.session().cloned() {
+                Some(session) => actions::load_frecency_settings(&session).await.ok(),
+                None => None,
             };
-            let result = actions::load_favorite_gifs(&session).await;
-            let _ = event_tx.send(BridgeEvent::FavoriteGifsLoaded(
-                result
-                    .map(|gifs| gifs.into_iter().map(models::synced_gif).collect())
-                    .ok(),
-            ));
+            let _ = event_tx.send(BridgeEvent::FrecencyLoaded(result));
         }
         BridgeCmd::PreviewInvite { input } => {
             let result = match controller.session().cloned() {

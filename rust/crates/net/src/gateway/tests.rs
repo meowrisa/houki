@@ -153,6 +153,7 @@ async fn events_keep_socket_order_and_the_allowlist() {
         "VOICE_SERVER_UPDATE",
         "STREAM_CREATE",
         "SESSIONS_REPLACE",
+        "USER_SETTINGS_PROTO_UPDATE",
         "MESSAGE_ACK",
     ]
     .iter()
@@ -172,6 +173,7 @@ async fn events_keep_socket_order_and_the_allowlist() {
             "MESSAGE_CREATE",
             "READY",
             "GUILD_EMOJIS_UPDATE",
+            "USER_SETTINGS_PROTO_UPDATE",
             "MESSAGE_ACK"
         ]
     );

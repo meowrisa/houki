@@ -13,7 +13,7 @@ mod uploads;
 #[cfg(test)]
 mod tests;
 
-pub use picker::{Category, EmojiPicker, PickerEvent, Step, emoji_art, record_usage};
+pub use picker::{Category, EmojiPicker, PickerEvent, Step, custom_art, emoji_art, record_usage};
 pub use send::{DemoSink, SendRequest, SendSink};
 
 use crate::{
@@ -1210,7 +1210,7 @@ impl Composer {
                     // Now that its requests are heard.
                     picker.update(cx, |picker, cx| picker.refresh(cx));
                     self.store
-                        .update(cx, |store, cx| store.live_sync_favorite_gifs(cx));
+                        .update(cx, |store, cx| store.live_sync_frecency(u8::MAX, cx));
                 }
                 self.picker = Some((ActivePicker::Gifs(picker), events));
             }

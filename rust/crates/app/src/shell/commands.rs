@@ -649,7 +649,7 @@ mod tests {
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) if item.submenu.is_empty() => vec![item],
                 MenuEntry::Item(item) => items(&item.submenu),
-                MenuEntry::Separator => Vec::new(),
+                MenuEntry::Separator | MenuEntry::QuickBar(_) => Vec::new(),
             })
             .collect()
     }

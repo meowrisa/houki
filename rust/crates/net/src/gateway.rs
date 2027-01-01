@@ -88,6 +88,7 @@ const FORWARDED: &[&str] = &[
     "INTERACTION_FAILURE",
     "INTERACTION_MODAL_CREATE",
     "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE",
+    "USER_SETTINGS_PROTO_UPDATE",
 ];
 
 /// Dispatches the voice and stream code needs.

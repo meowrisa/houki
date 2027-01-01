@@ -362,8 +362,8 @@ fn gifs_and_the_favorites_of_discords_client_reach_the_picker(cx: &mut TestAppCo
     }));
     let (_shell, store, _ws, cx) = signed_in(http.clone(), |_| {}, cx);
     store.update(cx, |s, cx| {
-        s.live_sync_favorite_gifs(cx);
-        s.live_sync_favorite_gifs(cx);
+        s.live_sync_frecency(u8::MAX, cx);
+        s.live_sync_frecency(u8::MAX, cx);
         s.live_load_gifs(None, cx);
     });
     wait_until(&store, cx, |cx| {
@@ -908,4 +908,210 @@ fn voice_participants_appear_in_favorite_server_sidebar_and_lobby(cx: &mut TestA
         participant_names(cx).contains(&(TEST_OTHER_ID.to_owned(), "MikaRenamed".to_owned()))
     });
     assert!(lobby_names(cx).contains(&(TEST_OTHER_ID.to_owned(), "MikaRenamed".to_owned())));
+}
+
+#[gpui::test]
+fn ready_loads_reaction_ranks_and_partial_updates_preserve_other_settings(cx: &mut TestAppContext) {
+    // A GIF, favorites [sparkles, eyes], general [fire, white_check_mark], then
+    // reaction weights in unsorted order including a guild emoji and an unknown ID.
+    const FULL: &str = "EiUKIwohaHR0cHM6Ly9leGFtcGxlLmludmFsaWQvYnJvb20uZ2lmKhAKCHNwYXJrbGVzCgRleWVzMiQKCgoEZmlyZRICGB4KFgoQd2hpdGVfY2hlY2tfbWFyaxICGChqWwoJCgNzb2ISAhhQCgoKBGV5ZXMSAhhGChIKDHB1cnBsZV9oZWFydBICGDwKCQoDY2F0EgIYWgoYChIxMjM0NTY3ODkwMTIzNDU2NzgSAhgyCgkKAzk5ORICGGQ=";
+    // Only field 13, replacing reaction weights with tada (120) and cat (30).
+    const UPDATE: &str = "ahcKCgoEdGFkYRICGHgKCQoDY2F0EgIYHg==";
+    let http = Arc::new(FakeHttp::new(|req| {
+        if req.url.contains("settings-proto/2") {
+            (200, json!({"settings":FULL}).to_string())
+        } else if req.url.contains("/messages") {
+            (200, "[]".into())
+        } else {
+            (200, "{}".into())
+        }
+    }));
+    let (_shell, store, ws, cx) = signed_in(
+        http.clone(),
+        |ready| {
+            ready["guilds"][0]["emojis"] =
+                json!([{"id":"123456789012345678","name":"party","animated":true}]);
+        },
+        cx,
+    );
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| {
+            !s.live().emoji_frecency.reaction_frecency.is_empty()
+        })
+    });
+    let ranked = |cx: &mut VisualTestContext| {
+        store.read_with(cx, |s, _| {
+            s.quick_react_emojis(Some(&TEST_GUILD_ID.into()), 8)
+                .into_iter()
+                .map(|e| e.token)
+                .collect::<Vec<_>>()
+        })
+    };
+    // Favorites lead; none of these entries has recent uses, so saved frecency ranks them.
+    assert_eq!(
+        ranked(cx),
+        [
+            "✨",
+            "👀",
+            "🐱",
+            "😭",
+            "💜",
+            "<a:party:123456789012345678>",
+            "✅",
+            "🔥"
+        ]
+    );
+    ws.send_json(dispatch(
+        "USER_SETTINGS_PROTO_UPDATE",
+        json!({"settings":{"type":2,"proto":UPDATE}}),
+    ));
+    wait_until(&store, cx, |cx| ranked(cx)[2] == "🎉");
+    assert_eq!(&ranked(cx)[..6], ["✨", "👀", "🎉", "🐱", "✅", "🔥"]);
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.live().emoji_frecency.emoji_frecency.len(), 2);
+        assert_eq!(
+            s.live().emoji_frecency.favorite_emojis,
+            ["sparkles", "eyes"]
+        );
+        assert_eq!(s.live().synced_gifs.len(), 1);
+        assert_eq!(
+            crate::live::models::load_gif_favorites(s.settings()),
+            ["https://example.invalid/broom.gif"]
+        );
+    });
+    store.update(cx, |s, cx| {
+        s.live_sync_frecency(u8::MAX, cx);
+        s.record_reaction_use("🐱", true, cx);
+    });
+    assert_eq!(&ranked(cx)[..5], ["✨", "👀", "🐱", "🎉", "✅"]);
+    // Only the demo offers server emoji which no server of the account has.
+    store.update(cx, |s, cx| {
+        s.configure(cx, |s| {
+            s.emoji_favorites = vec![
+                "<:gone:999999999999999999>".into(),
+                "<:old:123456789012345678>".into(),
+            ];
+        })
+    });
+    assert_eq!(
+        &ranked(cx)[..4],
+        ["✨", "👀", "<a:party:123456789012345678>", "🐱"]
+    );
+    assert_eq!(
+        http.requests()
+            .iter()
+            .filter(|r| r.url.contains("settings-proto/2"))
+            .count(),
+        1
+    );
+}
+
+fn settings_asked(http: &FakeHttp) -> usize {
+    let requests = http.requests();
+    (requests.iter())
+        .filter(|r| r.url.contains("settings-proto/2"))
+        .count()
+}
+
+/// Loads the thread's history, after which anything queued before it has been handled.
+fn read_thread(store: &Entity<Store>, cx: &mut VisualTestContext) {
+    let thread = Id::from(TEST_THREAD_ID);
+    store.update(cx, |s, cx| s.live_load_history(&thread, false, cx));
+    wait_until(store, cx, |cx| {
+        store.read_with(cx, |s, _| s.room(TEST_THREAD_ID).unwrap().loaded)
+    });
+}
+
+#[gpui::test]
+fn the_synced_settings_follow_the_first_messages_and_are_asked_for_once(cx: &mut TestAppContext) {
+    let http = Arc::new(FakeHttp::new(|req| {
+        let list = req.url.contains("/messages");
+        (200, if list { "[]" } else { "{}" }.into())
+    }));
+    let (_shell, store, ws, cx) = signed_in(http.clone(), |_| {}, cx);
+    wait_until(&store, cx, |_| settings_asked(&http) == 1);
+    let requests = http.requests();
+    let first = |part: &str| requests.iter().position(|r| r.url.contains(part));
+    assert!(first("/messages").unwrap() < first("settings-proto/2").unwrap());
+
+    // The same account again, as after a reconnect.
+    let mut ready: Value = serde_json::from_str(&synthetic_ready()).expect("ready");
+    ready["d"]["guilds"][0]["properties"]["name"] = json!("Renamed Guild");
+    ws.send_json(ready.to_string());
+    wait_until(&store, cx, |cx| {
+        store.read_with(cx, |s, _| {
+            let group = s.workspace().group(&Id::from(TEST_GUILD_ID));
+            group.is_some_and(|g| g.name.as_ref() == "Renamed Guild")
+        })
+    });
+    read_thread(&store, cx);
+    store.update(cx, |s, cx| {
+        s.live_sync_frecency(2, cx);
+        s.live_sync_frecency(u8::MAX, cx);
+        assert_eq!(s.live().frecency_tries, 1);
+    });
+    assert_eq!(settings_asked(&http), 1);
+}
+
+#[gpui::test]
+fn a_failed_settings_request_is_retried_by_the_menu_only_once(cx: &mut TestAppContext) {
+    let readable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answer = readable.clone();
+    let http = Arc::new(FakeHttp::new(move |req| {
+        if req.url.contains("settings-proto/2") {
+            (404, "{}".into())
+        } else if !req.url.contains("/messages") {
+            (200, "{}".into())
+        } else if answer.load(Ordering::SeqCst) {
+            let messages = json!([message(TEST_MSG_1, TEST_CHAN_GENERAL, TEST_OTHER_ID, "hi")]);
+            (200, messages.to_string())
+        } else {
+            (404, "{}".into())
+        }
+    }));
+    let (shell, store, _ws, cx) = signed_in(http.clone(), |_| {}, cx);
+    // History that cannot be had asks for nothing.
+    wait_until(&store, cx, |cx| {
+        notice(&store, cx).contains("load messages")
+    });
+    store.read_with(cx, |s, _| assert_eq!(s.live().frecency_tries, 0));
+
+    readable.store(true, Ordering::SeqCst);
+    let general = Id::from(TEST_CHAN_GENERAL);
+    store.update(cx, |s, cx| s.live_load_history(&general, false, cx));
+    let failed = |tries| {
+        let store = store.clone();
+        move |cx: &mut VisualTestContext| {
+            store.read_with(cx, |s, _| {
+                s.live().frecency_tries == tries && !s.live().favorites_asked
+            })
+        }
+    };
+    wait_until(&store, cx, failed(1));
+    // Nor does any later history.
+    read_thread(&store, cx);
+    store.read_with(cx, |s, _| assert_eq!(s.live().frecency_tries, 1));
+    assert_eq!(settings_asked(&http), 1);
+
+    let conversation = shell.read_with(cx, |s, _| s.conversation().unwrap().clone());
+    let right_click = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            conversation.update(cx, |view, cx| {
+                view.open_menu_for(TEST_MSG_1, Default::default(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    right_click(cx);
+    wait_until(&store, cx, failed(2));
+    assert_eq!(settings_asked(&http), 2);
+    right_click(cx);
+    store.read_with(cx, |s, _| {
+        assert!(s.live().frecency_tries == 2 && !s.live().favorites_asked)
+    });
+
+    // Opening the GIF picker still asks.
+    store.update(cx, |s, cx| s.live_sync_frecency(u8::MAX, cx));
+    wait_until(&store, cx, failed(3));
+    assert_eq!(settings_asked(&http), 3);
 }

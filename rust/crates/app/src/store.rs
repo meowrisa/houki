@@ -11,8 +11,9 @@ use crate::live::{
     LiveBridge, RoomDelta, TypingLine,
 };
 use crate::tools::{AppCommand, CommandChoice, CommandModal, ModalFieldValue, StagedCommand};
+use aaacord_content::emoji::{self, EmojiEntry};
 use aaacord_directory::{UserCache, presence::Presence};
-use aaacord_net::api::{InviteInfo, new_interaction_nonce};
+use aaacord_net::api::{EmojiFrecencyEntry, FrecencySettings, InviteInfo, new_interaction_nonce};
 use aaacord_net::email_auth::AuthMethods;
 use aaacord_net::remote_auth::{RemoteAuthStage, RemoteAuthUpdate};
 use aaacord_net::secret::Secret;
@@ -26,7 +27,7 @@ use aaacord_state::{Layout, Room, Settings, Workspace, sample, workspace::Queued
 use aaacord_types::{Channel, Id, Post, Reaction, Relationship, User, UserStatus, compare_ids};
 use gpui::{Context, Entity, EventEmitter, Task};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -297,6 +298,20 @@ pub struct CommandState {
     pub modal: Option<CommandModal>,
 }
 
+#[derive(Default)]
+pub struct SyncedEmojiFrecency {
+    pub reaction_frecency: Vec<EmojiFrecencyEntry>,
+    pub emoji_frecency: Vec<EmojiFrecencyEntry>,
+    pub favorite_emojis: Vec<String>,
+}
+
+fn emoji_identity(entry: &EmojiEntry) -> String {
+    match &entry.custom {
+        Some(custom) => custom.id.to_string(),
+        None => entry.token.replace('\u{fe0f}', ""),
+    }
+}
+
 /// Non-workspace live state kept on the UI thread for zero-lock rendering.
 #[derive(Default)]
 pub struct LiveState {
@@ -323,9 +338,15 @@ pub struct LiveState {
     /// Answers for the server dialogs that the shell has not taken yet.
     pub server_answers: Vec<ServerAnswer>,
     pub profiles: HashMap<Id, CachedProfile>,
-    /// Favorites from Discord's own client, asked for once per sign-in.
+    /// Favorites from Discord's own client.
     pub synced_gifs: Vec<crate::tools::GifItem>,
+    /// The settings holding them and the emoji ranks are here or on the way.
     pub favorites_asked: bool,
+    /// Requests made for them for this account.
+    pub frecency_tries: u8,
+    pub emoji_frecency: SyncedEmojiFrecency,
+    /// When this session reacted with each emoji.
+    pub local_reactions: BTreeMap<String, Vec<u64>>,
     pub mentions_asked: bool,
     /// What is trending.
     pub gifs: Vec<crate::tools::GifItem>,
@@ -1243,13 +1264,184 @@ impl Store {
         });
     }
 
-    /// Brings favorites over from Discord's own client, once.
-    pub fn live_sync_favorite_gifs(&mut self, cx: &mut Context<Self>) {
-        if !self.live.favorites_asked {
-            self.live.favorites_asked = true;
-            self.start_wakeup(cx);
-            let _ = self.bridge.send(BridgeCmd::LoadFavoriteGifs);
+    /// Asks for the account's favorites and emoji ranks, unless they are here or on
+    /// the way, or `tries` requests were already made.
+    pub fn live_sync_frecency(&mut self, tries: u8, cx: &mut Context<Self>) {
+        if self.bridge.is_offline()
+            || self.workspace.is_demo()
+            || self.live.favorites_asked
+            || self.live.frecency_tries >= tries
+        {
+            return;
         }
+        self.live.favorites_asked = true;
+        self.live.frecency_tries = self.live.frecency_tries.saturating_add(1);
+        self.start_wakeup(cx);
+        let _ = self.bridge.send(BridgeCmd::LoadFrecencySettings);
+    }
+
+    fn apply_frecency(&mut self, frecency: FrecencySettings, cx: &mut Context<Self>) {
+        if let Some(gifs) = frecency.favorite_gifs {
+            let gifs: Vec<_> = gifs
+                .into_iter()
+                .map(crate::live::models::synced_gif)
+                .collect();
+            self.live.synced_gifs = gifs;
+            cx.emit(StoreEvent::GifsReady);
+        }
+        let synced = &mut self.live.emoji_frecency;
+        if let Some(keys) = frecency.favorite_emojis {
+            synced.favorite_emojis = keys;
+        }
+        if let Some(entries) = frecency.emoji_frecency {
+            synced.emoji_frecency = entries;
+        }
+        if let Some(entries) = frecency.emoji_reaction_frecency {
+            synced.reaction_frecency = entries;
+        }
+    }
+
+    pub fn record_reaction_use(
+        &mut self,
+        token: &str,
+        also_record_emoji_usage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.live
+            .local_reactions
+            .entry(token.to_owned())
+            .or_default()
+            .push(chrono::Utc::now().timestamp_millis() as u64);
+        if also_record_emoji_usage {
+            self.configure(cx, |s| {
+                crate::composer::record_usage(&mut s.emoji_usage, token)
+            });
+        }
+    }
+
+    pub(crate) fn guild_emoji(
+        &self,
+        group: Option<&Id>,
+        id: &str,
+    ) -> Option<&aaacord_types::CustomEmoji> {
+        let preferred = group.and_then(|id| self.workspace.group(id));
+        preferred
+            .into_iter()
+            .chain(self.workspace.groups())
+            .flat_map(|g| &g.emojis)
+            .find(|emoji| emoji.id.as_ref() == id)
+    }
+
+    fn synced_emoji(&self, group: Option<&Id>, key: &str) -> Option<EmojiEntry> {
+        // Names first: Discord calls 💯 and 🔢 "100" and "1234", which look like ids.
+        let token = emoji::resolve_discord_emoji_key(key)
+            .or_else(|| self.guild_emoji(group, key).map(emoji::custom_token))?;
+        Some(emoji::entry_for(&token))
+    }
+
+    fn local_emoji(&self, group: Option<&Id>, token: &str) -> Option<EmojiEntry> {
+        if let Some(custom) = emoji::parse_custom(token) {
+            // Outside the demo the account can only use what its servers have.
+            let known = self
+                .guild_emoji(group, &custom.id)
+                .or_else(|| self.workspace.is_demo().then_some(&custom))?;
+            return Some(emoji::entry_for(&emoji::custom_token(known)));
+        }
+        (emoji::read_emoji(token, 0) == Some(token.len())).then(|| emoji::entry_for(token))
+    }
+
+    /// Favorites, then the reactions used most, then whatever else fills the menu.
+    pub fn quick_react_emojis(&self, group: Option<&Id>, limit: usize) -> Vec<EmojiEntry> {
+        use std::cmp::Reverse;
+        const DEFAULTS: [&str; 10] = ["💯", "👍", "👎", "❤️", "☝️", "👀", "😩", "😆", "✅", "❌"];
+        // Discord never offers these as quick reactions.
+        const HIDDEN: [&str; 5] = ["🙂", "😦", "😄", "😛", "😉"];
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let synced = &self.live.emoji_frecency;
+
+        let bare = |token: &str| token.replace('\u{fe0f}', "");
+        // Server emoji go by their id, so that the servers are only searched for those
+        // which make the cut.
+        let mut reactions: Vec<_> = synced
+            .reaction_frecency
+            .iter()
+            .map(|item| {
+                let identity = emoji::resolve_discord_emoji_key(&item.key)
+                    .map_or_else(|| item.key.clone(), |token| bare(&token));
+                (identity, Some(item.key.as_str()), None, item.clone())
+            })
+            .collect();
+        for (token, uses) in &self.live.local_reactions {
+            let identity = emoji::parse_custom(token)
+                .map_or_else(|| bare(token), |custom| custom.id.to_string());
+            let at = reactions
+                .iter()
+                .position(|(known, ..)| *known == identity)
+                .unwrap_or_else(|| {
+                    reactions.push((identity, None, None, EmojiFrecencyEntry::default()));
+                    reactions.len() - 1
+                });
+            let (_, _, local, item) = &mut reactions[at];
+            local.get_or_insert(token.as_str());
+            item.total_uses = item.total_uses.saturating_add(uses.len() as u32);
+            item.recent_uses.extend(uses);
+        }
+        let max_total = reactions
+            .iter()
+            .map(|(.., item)| item.total_uses)
+            .max()
+            .unwrap_or_default();
+        let mut reactions: Vec<_> = reactions
+            .into_iter()
+            .filter_map(|(_, key, local, item)| {
+                Some((item.reaction_frecency(now, max_total)?, key, local))
+            })
+            .collect();
+        reactions.sort_by_key(|&(frecency, ..)| Reverse(frecency));
+
+        let mut general: Vec<_> = synced
+            .emoji_frecency
+            .iter()
+            .filter_map(|item| Some((item.general_frecency(now)?, &item.key)))
+            .collect();
+        general.sort_by_key(|&(frecency, _)| Reverse(frecency));
+        let mut usage: Vec<_> = self
+            .settings
+            .emoji_usage
+            .iter()
+            .filter(|&(_, count)| *count > 0)
+            .collect();
+        usage.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+
+        let mut seen: HashSet<String> = HIDDEN.map(str::to_owned).into();
+        synced
+            .favorite_emojis
+            .iter()
+            .filter_map(|key| self.synced_emoji(group, key))
+            .chain(
+                self.settings
+                    .emoji_favorites
+                    .iter()
+                    .filter_map(|token| self.local_emoji(group, token)),
+            )
+            .chain(reactions.into_iter().filter_map(|(_, key, local)| {
+                key.and_then(|key| self.synced_emoji(group, key))
+                    .or_else(|| local.and_then(|token| self.local_emoji(group, token)))
+            }))
+            .chain(
+                general
+                    .into_iter()
+                    .filter_map(|(_, key)| self.synced_emoji(group, key)),
+            )
+            .chain(
+                usage
+                    .into_iter()
+                    .filter_map(|(token, _)| self.local_emoji(group, token)),
+            )
+            .chain(DEFAULTS.into_iter().map(emoji::entry_for))
+            .filter(|entry| seen.insert(emoji_identity(entry)))
+            .take(limit)
+            .collect()
     }
 
     /// Asks for trending GIFs, or for those a search finds.
@@ -1723,7 +1915,10 @@ impl Store {
                 if known.is_none() {
                     self.live.profiles.clear();
                     self.live.synced_gifs.clear();
+                    self.live.emoji_frecency = SyncedEmojiFrecency::default();
+                    self.live.local_reactions.clear();
                     self.live.favorites_asked = false;
+                    self.live.frecency_tries = 0;
                     self.live.commands = CommandState::default();
                 }
                 fold_new_servers(new, self.settings.profile_mut(&self_id));
@@ -1820,6 +2015,9 @@ impl Store {
                 let mut fresh_dms: Vec<Id> = Vec::new();
                 for update in updates {
                     match update {
+                        SessionUpdate::FrecencySettings(settings) => {
+                            self.apply_frecency(settings, cx)
+                        }
                         SessionUpdate::DirectPromoted(ids) => {
                             fresh_dms.splice(0..0, ids);
                         }
@@ -1911,6 +2109,7 @@ impl Store {
                 end_reached: _,
             } => {
                 let id = room.id.clone();
+                let read = room.loaded;
                 let change = self.apply_room_delta(*room, cx).unwrap_or(if older {
                     MessageChange::Prepended
                 } else {
@@ -1921,6 +2120,10 @@ impl Store {
                     change,
                 });
                 self.continue_jump(&id, cx);
+                // Only now, so that the request never holds up the first messages.
+                if read {
+                    self.live_sync_frecency(1, cx);
+                }
             }
             BridgeEvent::AroundLoaded {
                 room,
@@ -2221,15 +2424,16 @@ impl Store {
                 }
                 cx.emit(StoreEvent::ModalSent { nonce, error });
             }
-            BridgeEvent::FavoriteGifsLoaded(gifs) => {
-                self.live.favorites_asked = gifs.is_some();
-                if let Some(gifs) = gifs {
+            BridgeEvent::FrecencyLoaded(settings) => {
+                self.live.favorites_asked = settings.is_some();
+                if let Some(frecency) = settings {
+                    self.apply_frecency(frecency, cx);
+                    // Not on later updates, which would bring back what was removed here.
                     let mut settings = self.settings.clone();
-                    if crate::live::models::merge_gif_favorites(&mut settings, &gifs) {
+                    let gifs = &self.live.synced_gifs;
+                    if crate::live::models::merge_gif_favorites(&mut settings, gifs) {
                         self.configure(cx, |s| s.gifs = settings.gifs);
                     }
-                    self.live.synced_gifs = gifs;
-                    cx.emit(StoreEvent::GifsReady);
                 }
             }
             BridgeEvent::GifsLoaded { query, result } => {

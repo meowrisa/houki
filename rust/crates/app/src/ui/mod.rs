@@ -26,8 +26,8 @@ pub use dialog::{Dialog, DialogButton, DialogEvent, open_url_dialog};
 pub use dropdown::{Dropdown, DropdownEvent};
 pub use indicators::{Avatar, Presence, badge, progress, separator, vertical_separator};
 pub use menu::{
-    MenuBar, MenuEntry, MenuEvent, MenuItem, MenuModel, MenuOutcome, MenuProvider, MenuView,
-    context_menu_layer, open_context_menu,
+    MenuBar, MenuEntry, MenuEvent, MenuIcon, MenuItem, MenuModel, MenuOutcome, MenuProvider,
+    MenuQuickButton, MenuView, context_menu_layer, open_context_menu,
 };
 pub use popover::{popover, tooltip};
 pub use rows::{DisclosureRow, Tab, disclosure_row, tab};

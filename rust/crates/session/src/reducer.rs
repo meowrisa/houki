@@ -12,7 +12,7 @@ use aaacord_directory::dms;
 use aaacord_directory::roster::{MemberPanel, RosterChange};
 use aaacord_directory::typing::{Typing, typing_name};
 use aaacord_directory::updates::{Change, Directory};
-use aaacord_net::api::{CustomStatus, decode_custom_status};
+use aaacord_net::api::{CustomStatus, FrecencySettings, decode_custom_status};
 use aaacord_state::alerts::{AlertContext, Ping, should_alert};
 use aaacord_state::settings::FollowNew;
 use aaacord_state::workspace::{DM_GROUP_ID, Group};
@@ -194,6 +194,7 @@ pub enum SessionUpdate {
     PresenceUpdated(Id),
     /// This account's custom status, as saved in its settings.
     CustomStatus(CustomStatus),
+    FrecencySettings(FrecencySettings),
     DirectRoomsUpdated,
     DirectPromoted(Vec<Id>),
     DirectRemoved(Id),
@@ -403,9 +404,16 @@ impl SessionReducer {
             }
             "USER_SETTINGS_PROTO_UPDATE" => {
                 let settings = data.field("settings");
-                // Type 1 holds the status; a partial update leaves out what stayed the same.
-                if settings.int("type") == Some(1) {
-                    updates.extend(custom_status(settings.str_("proto")));
+                let proto = settings.str_("proto");
+                match settings.int("type") {
+                    Some(1) => updates.extend(custom_status(proto)),
+                    Some(2) => {
+                        let decoded = FrecencySettings::from_base64(proto);
+                        if !decoded.is_empty() {
+                            updates.push(SessionUpdate::FrecencySettings(decoded));
+                        }
+                    }
+                    _ => {}
                 }
                 return updates;
             }

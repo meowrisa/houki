@@ -17,10 +17,48 @@ use gpui::{
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Debug)]
+pub enum MenuIcon {
+    Emoji(SharedString),
+    CustomEmoji(aaacord_types::CustomEmoji),
+}
+
+impl MenuIcon {
+    fn render(&self, size: Pixels, cx: &mut App) -> AnyElement {
+        match self {
+            Self::Emoji(token) => crate::composer::emoji_art(token, size, cx),
+            Self::CustomEmoji(custom) => crate::composer::custom_art(custom, size, cx),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuQuickButton {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub icon: MenuIcon,
+}
+
+impl MenuQuickButton {
+    pub fn new(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        icon: MenuIcon,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct MenuItem {
     pub id: SharedString,
     pub label: SharedString,
     pub glyph: Option<&'static str>,
+    pub icon: Option<MenuIcon>,
+    pub activate_on_click: bool,
     pub shortcut: SharedString,
     pub checked: Option<bool>,
     pub enabled: bool,
@@ -33,6 +71,8 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             glyph: None,
+            icon: None,
+            activate_on_click: false,
             shortcut: SharedString::default(),
             checked: None,
             enabled: true,
@@ -41,6 +81,14 @@ impl MenuItem {
     }
     pub fn glyph(mut self, glyph: &'static str) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+    pub fn icon(mut self, icon: MenuIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    pub fn activate_on_click(mut self, activate: bool) -> Self {
+        self.activate_on_click = activate;
         self
     }
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
@@ -64,6 +112,7 @@ impl MenuItem {
 #[derive(Clone, Debug)]
 pub enum MenuEntry {
     Item(MenuItem),
+    QuickBar(Vec<MenuQuickButton>),
     Separator,
 }
 
@@ -94,6 +143,7 @@ pub struct MenuModel {
     path: Vec<usize>,
     /// Highlighted row per open level; always `path.len() + 1` long.
     highlight: Vec<Option<usize>>,
+    highlight_col: Vec<usize>,
 }
 
 impl MenuModel {
@@ -102,6 +152,7 @@ impl MenuModel {
             entries,
             path: Vec::new(),
             highlight: vec![None],
+            highlight_col: vec![0],
         }
     }
 
@@ -135,9 +186,31 @@ impl MenuModel {
         }
     }
 
+    fn buttons(&self, level: usize, row: usize) -> Option<&[MenuQuickButton]> {
+        match self.level(level).get(row)? {
+            MenuEntry::QuickBar(buttons) if level <= self.depth() => Some(buttons),
+            _ => None,
+        }
+    }
+
+    pub fn highlighted_button(&self, level: usize) -> Option<(usize, usize)> {
+        let row = self.highlighted(level)?;
+        let col = self.highlight_col[level];
+        self.buttons(level, row)?.get(col).map(|_| (row, col))
+    }
+
+    fn highlight_row(&mut self, level: usize, row: Option<usize>) {
+        self.highlight[level] = row;
+        self.highlight_col[level] = 0;
+    }
+
     fn selectable(&self, level: usize) -> Vec<usize> {
         (0..self.level(level).len())
-            .filter(|&index| self.item(level, index).is_some_and(|item| item.enabled))
+            .filter(|&index| match &self.level(level)[index] {
+                MenuEntry::Item(item) => item.enabled,
+                MenuEntry::QuickBar(buttons) => !buttons.is_empty(),
+                MenuEntry::Separator => false,
+            })
             .collect()
     }
 
@@ -157,12 +230,12 @@ impl MenuModel {
             None if delta > 0 => 0,
             None => count - 1,
         };
-        self.highlight[level] = Some(rows[next as usize]);
+        self.highlight_row(level, Some(rows[next as usize]));
     }
 
     pub fn highlight_first(&mut self) {
         let level = self.depth();
-        self.highlight[level] = self.selectable(level).first().copied();
+        self.highlight_row(level, self.selectable(level).first().copied());
     }
 
     fn open_submenu(&mut self) -> bool {
@@ -178,6 +251,7 @@ impl MenuModel {
         }
         self.path.push(index);
         self.highlight.push(None);
+        self.highlight_col.push(0);
         self.highlight_first();
         true
     }
@@ -187,7 +261,38 @@ impl MenuModel {
             return false;
         }
         self.highlight.pop();
+        self.highlight_col.pop();
         true
+    }
+
+    fn truncate(&mut self, level: usize) {
+        self.path.truncate(level);
+        self.highlight.truncate(level + 1);
+        self.highlight_col.truncate(level + 1);
+    }
+
+    pub fn hover_button(&mut self, level: usize, index: usize, col: usize) -> bool {
+        if self
+            .buttons(level, index)
+            .is_none_or(|buttons| col >= buttons.len())
+            || self.highlighted_button(level) == Some((index, col))
+        {
+            return false;
+        }
+        self.truncate(level);
+        self.highlight[level] = Some(index);
+        self.highlight_col[level] = col;
+        true
+    }
+
+    pub fn choose_button(&mut self, level: usize, index: usize, col: usize) -> MenuOutcome {
+        match self
+            .buttons(level, index)
+            .and_then(|buttons| buttons.get(col))
+        {
+            Some(button) => MenuOutcome::Activate(button.id.clone()),
+            None => MenuOutcome::Ignored,
+        }
     }
 
     /// Pointer movement over a row: highlights it and opens or closes submenus to match.
@@ -205,12 +310,12 @@ impl MenuModel {
         if same {
             return false;
         }
-        self.path.truncate(level);
-        self.highlight.truncate(level + 1);
+        self.truncate(level);
         self.highlight[level] = enabled.then_some(index);
         if opens {
             self.path.push(index);
             self.highlight.push(None);
+            self.highlight_col.push(0);
         }
         true
     }
@@ -223,24 +328,36 @@ impl MenuModel {
         if !item.enabled {
             return MenuOutcome::Ignored;
         }
-        if item.submenu.is_empty() {
+        if item.submenu.is_empty() || item.activate_on_click {
             return MenuOutcome::Activate(item.id.clone());
         }
-        self.path.truncate(level);
-        self.highlight.truncate(level + 1);
+        self.truncate(level);
         self.highlight[level] = Some(index);
         self.open_submenu();
         MenuOutcome::Changed
     }
 
     pub fn key(&mut self, key: &str) -> MenuOutcome {
+        let level = self.depth();
+        if let Some((row, col)) = self.highlighted_button(level) {
+            match key {
+                "left" | "right" => {
+                    let count = self.buttons(level, row).unwrap().len();
+                    let step = if key == "right" { 1 } else { count - 1 };
+                    self.highlight_col[level] = (col + step) % count;
+                    return MenuOutcome::Changed;
+                }
+                "enter" | "space" => return self.choose_button(level, row, col),
+                _ => {}
+            }
+        }
         match key {
             "down" => self.step(1),
             "up" => self.step(-1),
             "home" => self.highlight_first(),
             "end" => {
                 let level = self.depth();
-                self.highlight[level] = self.selectable(level).last().copied();
+                self.highlight_row(level, self.selectable(level).last().copied());
             }
             "right" => {
                 if !self.open_submenu() {
@@ -409,6 +526,74 @@ impl MenuView {
         self.apply(outcome, window, cx);
     }
 
+    fn quick_bar(
+        &self,
+        level: usize,
+        index: usize,
+        buttons: &[MenuQuickButton],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme(cx).colors;
+        let selected = self.model.highlighted_button(level);
+        let rest = crate::theme::mix(c.bar, c.hover, 0.50);
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .px(px(4.))
+            .pt(px(4.))
+            .pb(px(5.));
+        for (col, button) in buttons.iter().enumerate() {
+            let active = selected == Some((index, col));
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "menu-quick-{level}-{index}-{col}"
+                    )))
+                    .role(Role::MenuItem)
+                    .aria_label(format!("React with {}", button.label))
+                    .tooltip(crate::ui::tooltip(button.label.clone()))
+                    .size(px(38.))
+                    .rounded(px(6.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .bg(rest)
+                    .border_color(rest)
+                    .when(active, |this| {
+                        this.bg(c.hover)
+                            .border_color(crate::theme::mix(c.line, c.ink, 0.18))
+                            .aria_selected(true)
+                    })
+                    .cursor_pointer()
+                    .child(button.icon.render(px(20.), cx))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.model.hover_button(level, index, col) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let outcome = this.model.choose_button(level, index, col);
+                        this.apply(outcome, window, cx);
+                    }))
+                    .on_a11y_action(gpui::AccessibleAction::Click, {
+                        let entity = cx.entity();
+                        move |_, window, cx| {
+                            entity.update(cx, |this, cx| {
+                                let outcome = this.model.choose_button(level, index, col);
+                                this.apply(outcome, window, cx);
+                            });
+                        }
+                    }),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn panel(&self, level: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let c = theme.colors;
@@ -416,6 +601,10 @@ impl MenuView {
         let open_child = self.model.path().get(level).copied();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, entry) in self.model.level(level).iter().enumerate() {
+            if let MenuEntry::QuickBar(buttons) = entry {
+                rows.push(self.quick_bar(level, index, buttons, cx));
+                continue;
+            }
             let MenuEntry::Item(item) = entry else {
                 rows.push(
                     div()
@@ -465,9 +654,13 @@ impl MenuView {
                             this.child(vector(Vector::MenuCheck, px(11.), px(9.), c.ink))
                         })
                         .when(!checked, |this| {
-                            this.when_some(item.glyph, |this, glyph| {
-                                this.child(symbol(glyph, px(13.), cx))
-                            })
+                            if let Some(icon) = &item.icon {
+                                this.child(icon.render(px(15.), cx))
+                            } else {
+                                this.when_some(item.glyph, |this, glyph| {
+                                    this.child(symbol(glyph, px(13.), cx))
+                                })
+                            }
                         }),
                 )
                 .child(
@@ -932,5 +1125,55 @@ mod tests {
         menu.key("escape");
         assert_eq!(menu.key("d"), MenuOutcome::Activate("delete".into()));
         assert_eq!(menu.key("z"), MenuOutcome::Ignored);
+    }
+
+    fn quick_menu() -> MenuModel {
+        let button = |id| MenuQuickButton::new(id, id, MenuIcon::Emoji("x".into()));
+        MenuModel::new(vec![
+            MenuEntry::QuickBar(vec![button("cat"), button("eyes"), button("sob")]),
+            MenuEntry::QuickBar(Vec::new()),
+            MenuItem::new("emoji", "Add Reaction")
+                .activate_on_click(true)
+                .submenu(vec![MenuItem::new("more", "View More").into()])
+                .into(),
+        ])
+    }
+
+    #[test]
+    fn quick_buttons_navigate_within_their_row() {
+        let mut menu = quick_menu();
+        menu.key("down");
+        assert_eq!(menu.highlighted_button(0), Some((0, 0)));
+        assert_eq!(menu.key("left"), MenuOutcome::Changed);
+        assert_eq!(menu.key("enter"), MenuOutcome::Activate("sob".into()));
+        assert_eq!(menu.key("right"), MenuOutcome::Changed);
+        assert_eq!(menu.key("space"), MenuOutcome::Activate("cat".into()));
+        menu.key("right");
+        assert_eq!(menu.highlighted_button(0), Some((0, 1)));
+        // The empty row is passed over, and coming back starts at the left.
+        menu.key("down");
+        assert_eq!(menu.highlighted(0), Some(2));
+        menu.key("up");
+        assert_eq!(menu.highlighted_button(0), Some((0, 0)));
+        assert_eq!(menu.key("c"), MenuOutcome::Ignored);
+        assert_eq!(menu.choose_button(0, 0, 3), MenuOutcome::Ignored);
+        assert!(!menu.hover_button(0, 0, 3));
+    }
+
+    #[test]
+    fn click_activates_while_right_and_hover_open_the_submenu() {
+        let mut menu = quick_menu();
+        assert_eq!(menu.choose(0, 2), MenuOutcome::Activate("emoji".into()));
+        assert!(menu.hover(0, 2));
+        assert_eq!(menu.depth(), 1);
+        assert!(menu.hover_button(0, 0, 2));
+        assert_eq!(menu.depth(), 0);
+        assert_eq!(menu.highlighted_button(0), Some((0, 2)));
+        assert!(!menu.hover_button(0, 0, 2));
+        menu.key("down");
+        menu.key("right");
+        assert_eq!(menu.key("enter"), MenuOutcome::Activate("more".into()));
+        menu.key("left");
+        assert_eq!(menu.key("enter"), MenuOutcome::Activate("emoji".into()));
     }
 }
