@@ -75,7 +75,7 @@ impl Harness {
                 Effect::Disconnect => log.disconnects += 1,
                 Effect::Event(event) => log.events.push(event),
                 Effect::Audio(gate) => log.audio = Some(gate),
-                Effect::Restrictions { .. } | Effect::StopRingSound => {}
+                Effect::Restrictions { .. } | Effect::StopRingSound | Effect::EndStreams => {}
             }
         }
     }
@@ -457,8 +457,9 @@ fn incoming_calls_wait_behind_the_current_one() {
 }
 
 #[test]
-fn gateway_loss_ends_the_call_once_without_a_leave_request() {
+fn without_reconnect_gateway_loss_ends_the_call_once_without_a_leave_request() {
     let mut h = Harness::new();
+    let _ = h.calls.set_reconnect(false, h.now);
     h.start(dm("111"), MUTED);
     h.connect("111");
     h.peer("102", Some("111"));

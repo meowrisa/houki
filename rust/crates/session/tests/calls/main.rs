@@ -6,7 +6,9 @@
 mod cues;
 mod e2e;
 mod features;
+mod gateway;
 mod media;
+mod recovery;
 mod safety;
 mod server;
 mod streams;

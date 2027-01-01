@@ -314,6 +314,31 @@ impl VoiceHook for Hook {
     fn disconnected(&self) {
         self.0.lock().unwrap().push("gone".into());
     }
+    fn closed(&self) {
+        self.0.lock().unwrap().push("closed".into());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_voice_hook_hears_when_nothing_will_reconnect() {
+    for reconnect in [true, false] {
+        let sockets = FakeSockets::default();
+        let _first = closing(&sockets, 4000);
+        let _second = closing(&sockets, 4004);
+        let session = session_with(&FakeHttp::always("{}"), &sockets);
+        session.set_auto_reconnect(reconnect);
+        let hook = Arc::new(Hook::default());
+        session.set_voice_hook(Some(hook.clone()));
+        let (tx, _rx) = event_channel(32);
+        assert!(session.listen(tx).await.is_err());
+        let seen = hook.0.lock().unwrap().clone();
+        let ends: Vec<&str> = seen.iter().map(String::as_str).collect();
+        if reconnect {
+            assert_eq!(ends, ["gone", "gone", "closed"]);
+        } else {
+            assert_eq!(ends, ["gone", "closed"]);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

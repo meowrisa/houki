@@ -100,6 +100,7 @@ enum Input {
     Gateway(GatewayEvent),
     Voice { kind: Text, data: Arc<Value> },
     Disconnected,
+    Closed,
     Focus(bool),
     Settings(Box<CallSettings>),
     Access { channel: Id, access: Option<Access> },
@@ -111,15 +112,17 @@ enum Input {
 pub(super) enum Report {
     Status {
         call: u64,
+        transport: u64,
         status: Status,
     },
     Stopped {
         call: u64,
+        transport: u64,
         result: Result<(), SessionError>,
     },
     StateFailed {
         call: u64,
-        leave: bool,
+        request: VoiceStateRequest,
         error: Error,
     },
     Ring {
@@ -164,6 +167,10 @@ impl VoiceHook for Hook {
 
     fn disconnected(&self) {
         self.send(Input::Disconnected);
+    }
+
+    fn closed(&self) {
+        self.send(Input::Closed);
     }
 }
 
@@ -241,6 +248,8 @@ pub(super) struct Media {
     control: Option<mpsc::Sender<Control>>,
     /// What the current voice connection identified with; streams build on it.
     pub credentials: Option<Credentials>,
+    /// Numbers the call's transports, so a replaced one's late reports are dropped.
+    transport: u64,
     task: Option<JoinHandle<()>>,
     ring: Option<JoinHandle<()>>,
     /// Sequence numbers of the local rehearsal.
@@ -363,14 +372,15 @@ impl CallEngine {
             tokio::spawn(async move {
                 while let Some(outbound) = queued.recv().await {
                     let sent = match outbound {
-                        Outbound::Voice { call, request } => {
-                            let leave = request.channel.is_none();
-                            signal
-                                .voice_state(request)
-                                .await
-                                .err()
-                                .map(|error| Report::StateFailed { call, leave, error })
-                        }
+                        Outbound::Voice { call, request } => signal
+                            .voice_state(request.clone())
+                            .await
+                            .err()
+                            .map(|error| Report::StateFailed {
+                                call,
+                                request,
+                                error,
+                            }),
                         Outbound::Stream {
                             stream,
                             purpose,
@@ -433,6 +443,7 @@ pub(super) fn new_calls(self_id: Id, settings: &CallSettings) -> Calls {
     let mut calls = Calls::new(self_id, settings.voice.clone());
     let _ = calls.set_dnd(settings.dnd, time);
     let _ = calls.set_muted_rooms(settings.muted_rooms.clone(), time);
+    let _ = calls.set_reconnect(settings.auto_reconnect, time);
     calls
 }
 
@@ -443,6 +454,7 @@ impl State {
             Input::Gateway(event) => self.gateway(&event),
             Input::Voice { kind, data } => self.voice(kind, data),
             Input::Disconnected => self.disconnected(),
+            Input::Closed => self.gateway_closed(),
             Input::Focus(focused) => {
                 self.focused = focused;
                 // Background push to talk keeps reading the key, so it keeps its state.
@@ -587,6 +599,7 @@ impl State {
             audio: AudioEngine::new(self.deps.devices.clone()),
             talkers: Talkers::default(),
             credentials: None,
+            transport: 0,
             control: None,
             task: None,
             ring: None,
@@ -647,6 +660,10 @@ impl State {
         }
         if previous.auto_reconnect != self.settings.auto_reconnect {
             self.control(Control::CanResume(self.settings.auto_reconnect));
+            let effects = self
+                .calls
+                .set_reconnect(self.settings.auto_reconnect, now());
+            self.apply(effects);
         }
         for user in previous.volumes.keys() {
             if !self.settings.volumes.contains_key(user) {
@@ -702,12 +719,8 @@ impl State {
                         return self.failed(reason);
                     }
                 }
-                // Closing the control channel ends the transport.
-                Effect::Disconnect => {
-                    if let Some(media) = &mut self.media {
-                        media.control = None;
-                    }
-                }
+                Effect::Disconnect => self.stop_transport(),
+                Effect::EndStreams => self.replace_streams(),
                 Effect::Restrictions { muted, deafened } => {
                     self.control(Control::Restrictions { muted, deafened });
                 }
@@ -768,6 +781,8 @@ impl State {
             return Ok(());
         };
         media.credentials = Some(credentials.clone());
+        media.transport += 1;
+        let transport = media.transport;
         let (control, commands) = mpsc::channel(64);
         // The channel is empty, so this cannot fail.
         let _ = control.try_send(Control::CanResume(resume));
@@ -783,7 +798,11 @@ impl State {
         let link = media.audio.link();
         media.task = Some(tokio::spawn(async move {
             let changed = |status| {
-                let _ = report.send(Report::Status { call, status });
+                let _ = report.send(Report::Status {
+                    call,
+                    transport,
+                    status,
+                });
             };
             let result = supervise::run(
                 credentials,
@@ -795,9 +814,33 @@ impl State {
                 changed,
             )
             .await;
-            let _ = report.send(Report::Stopped { call, result });
+            let _ = report.send(Report::Stopped {
+                call,
+                transport,
+                result,
+            });
         }));
         Ok(())
+    }
+
+    /// Stops the call's transport at once: nothing of it may reach the mixer or us.
+    fn stop_transport(&mut self) {
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        media.control = None;
+        media.credentials = None;
+        media.transport += 1;
+        media
+            .audio
+            .mixer()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reset();
+        if let Some(task) = media.task.take() {
+            task.abort();
+            self.track(task);
+        }
     }
 
     fn announce(&mut self, event: CallEvent) {
@@ -859,15 +902,24 @@ impl State {
 
     fn report(&mut self, report: Report) {
         let current = |call: u64| self.media.as_ref().is_some_and(|m| m.call == call);
+        let live = |call: u64, transport: u64| {
+            let media = self.media.as_ref();
+            media.is_some_and(|m| m.call == call && m.transport == transport)
+        };
         match report {
-            Report::Status { call, status } if current(call) => {
+            Report::Status {
+                call,
+                transport,
+                status,
+            } if live(call, transport) => {
                 let effects = self.calls.transport(status, now());
                 self.apply(effects);
             }
             Report::Stopped {
                 call,
+                transport,
                 result: Err(error),
-            } if current(call) => {
+            } if live(call, transport) => {
                 self.failed(match error {
                     SessionError::Socket(SocketError::Closed(4017)) => {
                         "Discord rejected this voice encryption version.".into()
@@ -884,10 +936,22 @@ impl State {
                 ..
             }
             | Report::Declined(Err(Error::SessionRejected(why))) => self.rejected(why),
-            // A refused leave has nothing left to stop.
+            // The connection broke under the write: the resume publishes the latest.
             Report::StateFailed {
-                call, leave: false, ..
-            } if current(call) => self.failed(STATE_FAILED.into()),
+                request,
+                error: Error::NotConnected | Error::Uncertain(_),
+                ..
+            } if self.settings.auto_reconnect => {
+                if request.channel.is_none() {
+                    self.calls.leave_unsent(request);
+                }
+            }
+            // A refused leave has nothing left to stop.
+            Report::StateFailed { call, request, .. }
+                if current(call) && request.channel.is_some() =>
+            {
+                self.failed(STATE_FAILED.into());
+            }
             Report::Ring {
                 call,
                 result: Err(_),
@@ -914,6 +978,20 @@ impl State {
         self.stop_memo();
         self.failed(why.reason().into());
         self.disconnected();
+    }
+
+    /// The gateway task ended for good.
+    fn gateway_closed(&mut self) {
+        self.disconnected();
+        let effects = self.calls.gateway_closed(now());
+        self.apply(effects);
+    }
+
+    /// The gateway is ready and the held dispatches have been applied.
+    pub fn resync(&mut self, new_session: bool) {
+        self.resume_streams(new_session);
+        let effects = self.calls.resync(now());
+        self.apply(effects);
     }
 
     /// When the engine next has to act on its own.

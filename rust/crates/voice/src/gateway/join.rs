@@ -6,7 +6,7 @@ use aaacord_types::{Id, Text};
 use serde_json::{Value, json};
 use url::{Host, Url};
 
-const MOVED: &str = "Left or moved out of the voice channel.";
+pub(crate) const MOVED: &str = "Left or moved out of the voice channel.";
 const SERVER_CHANGED: &str = "Voice server changed. Rejoin when available.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -119,6 +119,8 @@ pub struct VoiceJoin {
     server_deafened: bool,
     release_channel: bool,
     ended: Option<&'static str>,
+    /// The voice session of a gateway session that is gone.
+    stale: Text,
 }
 
 impl VoiceJoin {
@@ -134,7 +136,15 @@ impl VoiceJoin {
             server_deafened: false,
             release_channel: false,
             ended: None,
+            stale: "".into(),
         }
+    }
+
+    /// The same channel again, on a new gateway session.
+    pub fn renewed(&self) -> Self {
+        let mut next = Self::new(self.guild.clone(), self.channel.clone(), self.user.clone());
+        next.stale = self.session_id.clone();
+        next
     }
 
     pub fn guild(&self) -> Option<&Id> {
@@ -237,6 +247,9 @@ impl VoiceJoin {
     fn own_state(&mut self, data: &Value) {
         let channel = data.str_("channel_id");
         let session = data.str_("session_id");
+        if !session.is_empty() && session == &*self.stale {
+            return;
+        }
         let ours = &*self.session_id;
         if channel != &*self.channel {
             if channel.is_empty() {

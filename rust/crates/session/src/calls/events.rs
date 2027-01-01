@@ -23,6 +23,7 @@ impl State {
                 self.live = true;
                 self.feed(event);
                 self.release();
+                self.resync(false);
             }
             "RECONNECTING" => {
                 self.live = false;
@@ -132,6 +133,7 @@ impl State {
             }
         }
         self.release();
+        self.resync(true);
     }
 
     fn supplemental(&mut self, data: &Value) {
@@ -260,7 +262,11 @@ impl State {
         }
         if let Some(held) = &mut self.held {
             if held.len() == HELD {
-                held.remove(0);
+                // A missed kick or move of ours must survive a busy replay.
+                let other = held
+                    .iter()
+                    .position(|(_, data)| data.str_("user_id") != &*self.self_id);
+                held.remove(other.unwrap_or(0));
             }
             held.push((kind, data));
             return;
@@ -289,10 +295,11 @@ impl State {
         }
     }
 
-    /// The main gateway connection is gone, and any call on it.
+    /// The main gateway connection is gone. A call keeps its own for a while.
     pub fn disconnected(&mut self) {
         self.live = false;
-        self.held = Some(Vec::new());
+        // A resume that broke off does not replay what it already delivered.
+        self.held.get_or_insert_with(Vec::new);
         self.deleted_calls.clear();
         let effects = self.calls.set_live(false, now());
         self.apply(effects);

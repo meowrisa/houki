@@ -5,6 +5,7 @@
 mod join;
 mod session;
 
+pub(crate) use join::MOVED;
 pub use join::{Credentials, EndpointError, VoiceJoin, VoiceStateRequest, voice_endpoint};
 pub use session::{
     Output, RESUME_HANDSHAKE_TIMEOUT, RESUME_WINDOW, SessionError, SocketError, Status, Talkers,

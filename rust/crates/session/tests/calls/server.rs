@@ -252,11 +252,25 @@ impl VoiceServer {
         }
     }
 
+    /// Ends a client's connection with `code`, as the server does when it will not
+    /// take it back.
+    pub fn close(&mut self, user: &str, code: u16) {
+        if let Some(i) = self.find(user)
+            && let Some(down) = self.peers[i].down.take()
+        {
+            let _ = down.send(Down::Close(code));
+            self.depart(i);
+        }
+    }
+
     /// The client closed its socket. Ignored after [`VoiceServer::interrupt`].
     pub fn closed(&mut self, index: usize) {
-        if self.peers[index].down.take().is_none() {
-            return;
+        if self.peers[index].down.take().is_some() {
+            self.depart(index);
         }
+    }
+
+    fn depart(&mut self, index: usize) {
         let user = self.peers[index].user.clone();
         self.peers[index].user.clear();
         self.peers[index].package.clear();

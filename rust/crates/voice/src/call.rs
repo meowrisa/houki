@@ -7,10 +7,12 @@
 //!   once, after connecting.
 //! - Waiting for the first encrypted peer keeps the chosen mute state. Losing a ready
 //!   call, a resume, or a lifted server mute never reopens the microphone.
+//! - Losing the main gateway keeps the voice connection, which is separate, for
+//!   [`GATEWAY_GRACE`]. [`Calls::resync`] follows the dispatches replayed since.
 
 use crate::audio::{AudioGate, MicMode, VoiceOptions};
 use crate::cues::{Cue, silenced};
-use crate::gateway::{Credentials, Status, VoiceJoin, VoiceStateRequest};
+use crate::gateway::{Credentials, MOVED, Status, VoiceJoin, VoiceStateRequest};
 use aaacord_types::json::Json;
 use aaacord_types::{GatewayEvent, Id};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +21,8 @@ use std::time::{Duration, Instant};
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 pub const RING_INTERVAL: Duration = Duration::from_secs(3);
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call outlives the main gateway connection.
+pub const GATEWAY_GRACE: Duration = Duration::from_secs(60);
 const JOIN_TIMED_OUT: &str = "Voice join timed out. Check channel permissions and availability.";
 const GATEWAY_LOST: &str = "Disconnected. Rejoin voice to continue.";
 /// The id under which private channels are muted together.
@@ -116,6 +120,8 @@ pub enum Effect {
     Connect(Credentials),
     /// Stop the transport and close audio.
     Disconnect,
+    /// The voice session is being replaced: its streams cannot follow it.
+    EndStreams,
     /// Server mute or deafen changed: forward to the transport.
     Restrictions {
         muted: bool,
@@ -163,6 +169,10 @@ struct Active {
     ring_on_join: bool,
     calling: bool,
     started_at: Option<Instant>,
+    /// Armed while the main gateway is away.
+    lost_deadline: Option<Instant>,
+    /// `READY` arrived: the gateway session this call joined on is gone.
+    new_session: bool,
 }
 
 struct Ring {
@@ -175,6 +185,10 @@ struct Ring {
 pub struct Calls {
     self_id: Id,
     live: bool,
+    /// Automatic reconnection: whether a call may outlive a lost connection.
+    reconnect: bool,
+    /// A leave the gateway could not take, with the voice session it ends.
+    owed_leave: Option<(VoiceStateRequest, String)>,
     dnd: bool,
     options: VoiceOptions,
     rooms: Vec<PrivateRoom>,
@@ -192,6 +206,8 @@ impl Calls {
         Self {
             self_id,
             live: false,
+            reconnect: true,
+            owed_leave: None,
             dnd: false,
             options,
             rooms: Vec::new(),
@@ -312,7 +328,48 @@ impl Calls {
         self.drain()
     }
 
-    /// Whether the main gateway is connected. Losing it ends the call.
+    /// With automatic reconnection off, a lost connection ends the call at once.
+    pub fn set_reconnect(&mut self, on: bool, now: Instant) -> Vec<Effect> {
+        self.reconnect = on;
+        if !on && !self.live && self.current.as_ref().is_some_and(|a| a.join.is_some()) {
+            self.stop(false, Some(GATEWAY_LOST.into()), now);
+        }
+        self.drain()
+    }
+
+    /// The main gateway is gone for good.
+    pub fn gateway_closed(&mut self, now: Instant) -> Vec<Effect> {
+        self.set_live_inner(false, now);
+        if self.current.as_ref().is_some_and(|a| a.join.is_some()) {
+            self.stop(false, Some(GATEWAY_LOST.into()), now);
+        }
+        self.owed_leave = None;
+        self.drain()
+    }
+
+    /// Call after `READY` or `RESUMED` and the dispatches held for it: publishes what
+    /// the gateway missed, or rejoins on a new session.
+    pub fn resync(&mut self, now: Instant) -> Vec<Effect> {
+        if !self.live {
+            return self.drain();
+        }
+        if let Some((leave, _)) = self.owed_leave.take() {
+            self.out.push(Effect::VoiceState(leave));
+        }
+        let Some(active) = &mut self.current else {
+            return self.drain();
+        };
+        if std::mem::take(&mut active.new_session) {
+            self.rejoin_new_session(now);
+        } else if let Some(join) = &active.join {
+            let request = join.state_request(active.gate.wire_muted(), active.gate.deafened);
+            self.out.push(Effect::VoiceState(request));
+            self.refresh(now);
+        }
+        self.drain()
+    }
+
+    /// Whether the main gateway is connected.
     pub fn set_live(&mut self, live: bool, now: Instant) -> Vec<Effect> {
         self.set_live_inner(live, now);
         self.drain()
@@ -327,8 +384,22 @@ impl Calls {
             for room in &mut self.rooms {
                 room.ringing = false;
             }
-            if self.current.as_ref().is_some_and(|a| a.join.is_some()) {
-                self.stop(false, Some(GATEWAY_LOST.into()), now);
+            let reconnect = self.reconnect;
+            if let Some(active) = &mut self.current
+                && active.join.is_some()
+            {
+                if reconnect {
+                    active.lost_deadline = Some(now + GATEWAY_GRACE);
+                    active.calling = false;
+                } else {
+                    self.stop(false, Some(GATEWAY_LOST.into()), now);
+                }
+            }
+        } else if let Some(active) = &mut self.current {
+            active.lost_deadline = None;
+            // The answer may have been waiting for the gateway.
+            if active.join_deadline.is_some() {
+                active.join_deadline = Some(now + JOIN_TIMEOUT);
             }
         }
         self.refresh_incoming(now);
@@ -343,6 +414,7 @@ impl Calls {
         self.incoming = None;
         self.stop(true, None, now);
         self.stop_ringing();
+        self.owed_leave = None;
         self.rooms.clear();
         self.guild_voice.clear();
         self.live = false;
@@ -408,6 +480,8 @@ impl Calls {
             ring_on_join,
             calling: false,
             started_at: local.then_some(now),
+            lost_deadline: None,
+            new_session: false,
         });
         match request {
             Some(request) => {
@@ -473,6 +547,13 @@ impl Calls {
     pub fn failed(&mut self, reason: String, now: Instant) -> Vec<Effect> {
         self.stop(false, Some(reason), now);
         self.drain()
+    }
+
+    /// A leave the gateway dropped, to send when it is back.
+    pub fn leave_unsent(&mut self, leave: VoiceStateRequest) {
+        if self.current.is_none() && self.reconnect {
+            self.owed_leave = Some((leave, String::new()));
+        }
     }
 
     /// The user's mute button. Plays the matching cue.
@@ -575,8 +656,12 @@ impl Calls {
         {
             join.receive(kind, data);
         }
+        if kind == "VOICE_STATE_UPDATE" {
+            self.disown_leave(data);
+        }
         match kind {
-            "READY" | "RESUMED" => self.set_live_inner(true, now),
+            "READY" => self.ready(data, now),
+            "RESUMED" => self.set_live_inner(true, now),
             "RECONNECTING" => self.set_live_inner(false, now),
             "GUILD_CREATE" => {
                 if let Some(guild) = data.id("id") {
@@ -606,13 +691,13 @@ impl Calls {
 
     /// Join timeout and ring repeats.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
-        if self
-            .current
-            .as_ref()
-            .and_then(|a| a.join_deadline)
-            .is_some_and(|at| now >= at)
-        {
-            self.stop(false, Some(JOIN_TIMED_OUT.into()), now);
+        if self.call_deadline().is_some_and(|at| now >= at) {
+            let reason = if self.live {
+                JOIN_TIMED_OUT
+            } else {
+                GATEWAY_LOST
+            };
+            self.stop(false, Some(reason.into()), now);
         }
         if let Some(ring) = &self.ring
             && now >= ring.next
@@ -642,16 +727,104 @@ impl Calls {
     }
 
     pub fn next_tick(&self) -> Option<Instant> {
-        [
-            self.current.as_ref().and_then(|a| a.join_deadline),
-            self.ring.as_ref().map(|r| r.next),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        [self.call_deadline(), self.ring.as_ref().map(|r| r.next)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     // Internals
+
+    /// Voice answers cannot arrive without the gateway, so only its own deadline
+    /// runs while it is away.
+    fn call_deadline(&self) -> Option<Instant> {
+        let active = self.current.as_ref()?;
+        if self.live {
+            active.join_deadline
+        } else {
+            active.lost_deadline
+        }
+    }
+
+    fn ready(&mut self, data: &serde_json::Value, now: Instant) {
+        let moved = self.current.as_ref().is_some_and(|a| {
+            let Some(join) = &a.join else {
+                return false;
+            };
+            let Some(guild) = join.guild() else {
+                return false;
+            };
+            // Another device joined while we were away.
+            data.list("guilds")
+                .iter()
+                .filter(|g| g.str_("id") == &**guild)
+                .flat_map(|g| g.list("voice_states"))
+                .any(|s| {
+                    let session = s.str_("session_id");
+                    s.str_("user_id") == &*self.self_id
+                        && !s.str_("channel_id").is_empty()
+                        && !session.is_empty()
+                        && !join.session_id().is_empty()
+                        && session != join.session_id()
+                })
+        });
+        if moved {
+            if let Some(join) = self.current.as_mut().and_then(|a| a.join.as_mut()) {
+                join.end(MOVED);
+            }
+            self.owed_leave = None;
+        } else if let Some(active) = &mut self.current
+            && active.join.is_some()
+        {
+            active.new_session = true;
+        }
+        self.set_live_inner(true, now);
+    }
+
+    /// Another session is in voice now: our pending leave is not ours to send.
+    fn disown_leave(&mut self, data: &serde_json::Value) {
+        if self.owed_leave.as_ref().is_some_and(|(_, session)| {
+            data.str_("user_id") == &*self.self_id
+                && !data.str_("channel_id").is_empty()
+                && data.str_("session_id") != session
+        }) {
+            self.owed_leave = None;
+        }
+    }
+
+    /// The old voice session went with the gateway session: join again, muted.
+    fn rejoin_new_session(&mut self, now: Instant) {
+        let Some(active) = &mut self.current else {
+            return;
+        };
+        let Some(join) = &active.join else {
+            return;
+        };
+        let join = join.renewed();
+        active.join = Some(join);
+        active.join_deadline = Some(now + JOIN_TIMEOUT);
+        self.replace_transport(now);
+        if let Some(active) = &self.current
+            && let Some(join) = &active.join
+        {
+            let request = join.state_request(active.gate.wire_muted(), active.gate.deafened);
+            self.out.push(Effect::VoiceState(request));
+        }
+    }
+
+    /// Drops the voice connection but keeps the call, muted as on a resume.
+    fn replace_transport(&mut self, now: Instant) {
+        let Some(active) = &mut self.current else {
+            return;
+        };
+        active.status = Status {
+            resuming: true,
+            ..Status::default()
+        };
+        self.out.push(Effect::EndStreams);
+        self.out.push(Effect::Disconnect);
+        self.refresh(now);
+    }
 
     fn drain(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.out)
@@ -801,9 +974,12 @@ impl Calls {
             active.listen_only || join.server_muted(),
             join.server_deafened(),
         );
-        let publish =
-            (next.wire_muted() != active.gate.wire_muted() && join.ended().is_none() && live)
-                .then(|| join.state_request(next.wire_muted(), next.deafened));
+        // While a join is pending, an update would be a second join.
+        let publish = (next.wire_muted() != active.gate.wire_muted()
+            && join.ended().is_none()
+            && active.join_deadline.is_none()
+            && live)
+            .then(|| join.state_request(next.wire_muted(), next.deafened));
         self.apply_gate(next);
         if let Some(request) = publish {
             self.out.push(Effect::VoiceState(request));
@@ -822,7 +998,9 @@ impl Calls {
             }
         } else if status.connected && !active.joined_announced {
             connected = true;
-            ring = std::mem::take(&mut active.ring_on_join);
+            if live {
+                ring = std::mem::take(&mut active.ring_on_join);
+            }
         }
         if connected {
             let first = !active.joined_once;
@@ -891,8 +1069,13 @@ impl Calls {
         self.out.push(Effect::Audio(active.gate));
         if let Some(join) = &active.join {
             self.out.push(Effect::Disconnect);
-            if self.live && (join.ended().is_none() || join.release_channel()) {
-                self.out.push(Effect::VoiceState(join.leave_request()));
+            if join.ended().is_none() || join.release_channel() {
+                if self.live {
+                    self.out.push(Effect::VoiceState(join.leave_request()));
+                } else if self.reconnect {
+                    let session = join.session_id().into();
+                    self.owed_leave = Some((join.leave_request(), session));
+                }
             }
         }
         self.event(CallEvent::Ended { reason });

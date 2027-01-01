@@ -106,8 +106,11 @@ const VOICE: &[&str] = &[
 /// voice tokens and go only here.
 pub trait VoiceHook: Send + Sync {
     fn dispatch(&self, kind: &str, data: &Arc<Value>);
-    /// The gateway connection ended: any voice session on it is over.
+    /// The gateway connection ended. A reconnect may resume the session or start a
+    /// new one; voice connections are separate and may carry on.
     fn disconnected(&self);
+    /// [`Session::listen`] is over: nothing will reconnect.
+    fn closed(&self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -271,11 +274,14 @@ impl Drop for Teardown<'_> {
     }
 }
 
-struct Listening<'a>(&'a AtomicBool);
+struct Listening<'a>(&'a Session);
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.gateway.listening.store(false, Ordering::Release);
+        if let Some(hook) = self.0.voice_hook() {
+            hook.closed();
+        }
     }
 }
 
@@ -341,7 +347,7 @@ impl Session {
         if self.gateway.listening.swap(true, Ordering::AcqRel) {
             return Err(GatewayError::AlreadyListening);
         }
-        let _listening = Listening(&self.gateway.listening);
+        let _listening = Listening(self);
         let mut failures = 0u32;
         while !self.ended() {
             let before = self.gateway.connected.load(Ordering::Relaxed);

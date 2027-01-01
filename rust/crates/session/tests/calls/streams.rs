@@ -814,8 +814,46 @@ async fn a_stream_never_outlives_its_account_or_gateway() {
     me.send(go_live(1, false)).await;
     me.signal.hook().disconnected();
     settle().await;
+    assert!(sharing(&mut me).is_some(), "a gap alone keeps it");
+    me.signal.hook().closed();
+    settle().await;
     assert_stopped(&mut me);
     assert_eq!(deletes(&me), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_share_survives_a_resume_and_a_stop_made_meanwhile_is_sent() {
+    let server = server();
+    let mut me = joined(&server).await;
+    me.send(go_live(1, false)).await;
+    me.signal.hook().disconnected();
+    settle().await;
+    me.gateway("RECONNECTING", json!({})).await;
+    me.gateway("RESUMED", json!({})).await;
+    assert!(sharing(&mut me).is_some());
+
+    me.signal.hook().disconnected();
+    settle().await;
+    me.send(CallCmd::StopStream).await;
+    assert!(sharing(&mut me).is_none());
+    assert_eq!(deletes(&me), 0);
+    me.gateway("RESUMED", json!({})).await;
+    assert_eq!(deletes(&me), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_share_ends_when_the_voice_session_is_replaced() {
+    let server = server();
+    let mut me = joined(&server).await;
+    me.send(go_live(1, false)).await;
+    me.signal.hook().disconnected();
+    settle().await;
+    me.signal.renew_session();
+    me.gateway("READY", ready_payload(ME)).await;
+    wait(1000).await;
+    assert!(me.call().is_some(), "{:?}", me.failures());
+    assert!(sharing(&mut me).is_none());
+    assert_eq!(me.failures(), ["Stream ended."]);
 }
 
 #[tokio::test(start_paused = true)]

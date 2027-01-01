@@ -157,6 +157,8 @@ pub(super) struct Streams {
     denied: HashSet<Id>,
     /// Streams we closed whose `STREAM_DELETE` has not arrived.
     deleting: HashSet<String>,
+    /// Streams closed while the gateway was away.
+    owed: Vec<(u64, String)>,
 }
 
 impl Streams {
@@ -600,14 +602,40 @@ impl State {
         }
     }
 
-    /// Sends opcode 19 if one is still owed and can be sent.
+    /// Sends opcode 19 if one is still owed, or keeps it until the gateway is back.
     fn say_closed(&mut self, stream: u64, join: &mut StreamJoin) {
-        if join.close().is_none() || !self.live {
+        if join.close().is_none() {
             return;
         }
         let key = join.key().to_owned();
+        if !self.live {
+            self.streams.owed.push((stream, key));
+            return;
+        }
         self.streams.deleting.insert(key.clone());
         self.stream_request(stream, Purpose::Close, StreamRequest::Delete { key });
+    }
+
+    /// The gateway is back. A resumed session is told what closed meanwhile; a new one
+    /// has no streams of ours.
+    pub fn resume_streams(&mut self, new_session: bool) {
+        let owed = std::mem::take(&mut self.streams.owed);
+        if new_session {
+            return;
+        }
+        for (stream, key) in owed {
+            self.streams.deleting.insert(key.clone());
+            self.stream_request(stream, Purpose::Close, StreamRequest::Delete { key });
+        }
+    }
+
+    /// The call's voice connection is being replaced: its streams end with it.
+    pub fn replace_streams(&mut self) {
+        let running = self.streams.share.is_some() || !self.streams.watches.is_empty();
+        self.end_streams();
+        if running {
+            self.fail(ENDED);
+        }
     }
 
     /// The call ended: no stream or preview outlives it, and nothing is sent for them.
@@ -619,6 +647,7 @@ impl State {
         self.end_watches();
         self.end_preview();
         self.streams.deleting.clear();
+        self.streams.owed.clear();
     }
 
     /// The permissions of a channel changed.
