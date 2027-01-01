@@ -9,6 +9,7 @@ pub mod alerts;
 mod background;
 mod commands;
 mod header;
+pub(crate) mod hotkeys;
 pub mod idle;
 mod keys;
 #[cfg(target_os = "linux")]
@@ -189,6 +190,11 @@ pub struct Shell {
     interactive: bool,
     tray: tray::TrayController,
     tray_task: Option<Task<()>>,
+    hotkeys: hotkeys::HotkeyController,
+    hotkey_task: Option<Task<()>>,
+    /// Presses of the shortcuts the desktop holds for us on Wayland.
+    #[cfg(target_os = "linux")]
+    portal_hotkey_task: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     desktop: linux::Desktop,
     alerts: alerts::AlertManager,
@@ -390,6 +396,10 @@ impl Shell {
             interactive: false,
             tray: tray::TrayController::new(false),
             tray_task: None,
+            hotkeys: hotkeys::HotkeyController::new(false),
+            hotkey_task: None,
+            #[cfg(target_os = "linux")]
+            portal_hotkey_task: None,
             #[cfg(target_os = "linux")]
             desktop: Default::default(),
             alerts: alerts::AlertManager::new(false),
@@ -441,11 +451,14 @@ impl Shell {
     }
 
     /// Marks this shell as an interactive desktop window (never called in tests, `--bench`,
-    /// or `--shot`). Enables system tray, desktop alerts, sounds, and `AwayAfter` polling.
+    /// or `--shot`). Enables system tray, desktop alerts, sounds, background voice shortcuts
+    /// and `AwayAfter` polling.
     pub fn set_interactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.interactive = true;
         self.tray = tray::TrayController::new(true);
         self.alerts = alerts::AlertManager::new(true);
+        self.hotkeys = hotkeys::HotkeyController::new(true);
+        self.sync_global_hotkeys(cx);
         self.sync_tray(window, cx);
         self.sync_idle_watcher(cx);
         #[cfg(target_os = "linux")]
@@ -474,6 +487,84 @@ impl Shell {
         self.tray_task = None;
         self.tray.release();
         self.toast_dismiss = None;
+    }
+
+    /// Stops listening for the voice shortcuts, on the way out.
+    pub fn release_hotkeys(&mut self) {
+        self.hotkey_task = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.portal_hotkey_task = None;
+        }
+        self.hotkeys.release();
+    }
+
+    /// Listens for Mute and Deafen while other applications have the keyboard.
+    fn sync_global_hotkeys(&mut self, cx: &mut Context<Self>) {
+        if !self.hotkeys.is_active() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.portal_hotkey_task.is_none() && aaacord_session::calls::keyboard::is_wayland() {
+            let mut actions = aaacord_session::calls::keyboard::subscribe_voice_actions();
+            self.portal_hotkey_task = Some(cx.spawn(async move |this, cx| {
+                while let Some(action) = actions.recv().await {
+                    let event = hotkeys::HotkeyEvent {
+                        action,
+                        source: hotkeys::HotkeySource::Intercepted,
+                    };
+                    let alive = this
+                        .update(cx, |shell, cx| shell.handle_global_hotkey(event, cx))
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            }));
+        }
+        // Set only when a listener is made, which keeps its sender for later bindings.
+        let mut events = None;
+        self.hotkeys
+            .configure(self.store.read(cx).settings(), |bindings| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<hotkeys::HotkeyEvent>();
+                #[cfg(windows)]
+                let backend = hotkeys::win32_backend(bindings, tx);
+                #[cfg(target_os = "linux")]
+                let backend = crate::platform::linux::hotkeys::backend(bindings, tx);
+                #[cfg(not(any(windows, target_os = "linux")))]
+                let backend: Option<Box<dyn hotkeys::HotkeyBackend>> = {
+                    let _ = (bindings, tx);
+                    None
+                };
+                events = backend.is_some().then_some(rx);
+                backend
+            });
+        if let Some(mut events) = events {
+            self.hotkey_task = Some(cx.spawn(async move |this, cx| {
+                while let Some(event) = events.recv().await {
+                    let alive = this
+                        .update(cx, |shell, cx| shell.handle_global_hotkey(event, cx))
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    pub(super) fn handle_global_hotkey(
+        &mut self,
+        event: hotkeys::HotkeyEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if hotkeys::HotkeyController::should_dispatch(
+            event,
+            self.has_focus(),
+            self.capturing_key(cx),
+        ) {
+            self.voice_action(event.action, cx);
+        }
     }
 
     pub(super) fn update_split_flag(&self) {
@@ -570,6 +661,7 @@ impl Shell {
             tray::TrayCommand::Exit => {
                 self.exiting = true;
                 self.release_tray();
+                self.release_hotkeys();
                 let main = self.voice.main;
                 cx.defer(move |cx| {
                     let _ = main.update(cx, |_, window, _| window.remove_window());
@@ -974,6 +1066,7 @@ impl Shell {
                 self.sync_idle_watcher(cx);
                 #[cfg(target_os = "linux")]
                 self.sync_background_talk(cx);
+                self.sync_global_hotkeys(cx);
                 self.sync(window, cx);
                 self.sync_notifications(cx);
                 cx.notify();

@@ -9,7 +9,10 @@ mod portal;
 mod wayland;
 mod x11;
 
-pub use portal::{Background, background, probe_background, set_background};
+pub use portal::{
+    Background, VoiceBackground, VoiceShortcuts, background, probe_background, release_shortcuts,
+    set_background, set_voice_shortcuts, subscribe_voice_actions, voice_background,
+};
 
 use std::ffi::c_void;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -43,8 +46,12 @@ pub unsafe fn use_wayland(display: *mut c_void) -> Result<(), String> {
 
 /// Lets go of the display. Every key reads as released afterwards.
 pub fn stop() {
-    set_background(None);
+    release_shortcuts();
     *source() = None;
+}
+
+pub fn is_x11() -> bool {
+    matches!(*source(), Some(Source::X11(_)))
 }
 
 /// Whether the compositor keeps other apps' keys from us.
@@ -77,6 +84,24 @@ const F13: u16 = 0x7C;
 const F24: u16 = 0x87;
 /// The evdev code of F13; the rest follow.
 const EVDEV_F13: u32 = 183;
+
+/// Reverse the same XKB names used for the portal when building the X11 keymap.
+pub fn key_for_keysym(symbol: u32) -> Option<aaacord_state::shortcuts::Key> {
+    use aaacord_state::shortcuts::Key;
+    use std::{collections::HashMap, sync::LazyLock};
+    use xkbcommon::xkb;
+    static KEYS: LazyLock<HashMap<u32, Key>> = LazyLock::new(|| {
+        (0..=0xFF)
+            .filter_map(|vk| {
+                let key = Key::from_virtual_key(vk)?;
+                let name = portal::trigger(vk)?;
+                let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_NO_FLAGS).raw();
+                (sym != 0).then_some((sym, key))
+            })
+            .collect()
+    });
+    KEYS.get(&symbol).copied()
+}
 
 /// The keysyms that mean a virtual key.
 fn keysyms(key: u16) -> &'static [u32] {

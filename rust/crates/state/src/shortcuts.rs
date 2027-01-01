@@ -322,6 +322,7 @@ impl Key {
     pub const RIGHT_SHIFT: Self = Self(117);
     pub const LEFT_CTRL: Self = Self(118);
     pub const RIGHT_CTRL: Self = Self(119);
+    pub const LEFT_ALT: Self = Self(120);
     pub const RIGHT_ALT: Self = Self(121);
     pub const OEM_1: Self = Self(140);
     pub const OEM_PLUS: Self = Self(141);
@@ -381,7 +382,38 @@ impl Key {
             .map(|(_, value)| Self(*value))
     }
 
-    /// Modifier keys never make up a chord themselves.
+    // Runs of consecutive stored codes and the virtual key at the start of each run.
+    // Both directions use the same table, including the gaps for unmapped keys.
+    const VK_RANGES: &[(i32, i32, u16)] = &[
+        (2, 3, 0x08),
+        (5, 6, 0x0C),
+        (7, 8, 0x13),
+        (13, 13, 0x1B),
+        (18, 43, 0x20),  // Space through Help, then the number row
+        (44, 72, 0x41),  // A-Z, Windows and Apps
+        (73, 113, 0x5F), // Sleep, numpad and F1-F24
+        (114, 115, 0x90),
+        (116, 139, 0xA0), // sided modifiers, browser and media keys
+        (140, 146, 0xBA),
+        (149, 153, 0xDB),
+        (154, 154, 0xE2),
+    ];
+
+    pub fn virtual_key(self) -> Option<u16> {
+        Self::VK_RANGES.iter().find_map(|&(first, last, vk)| {
+            (first..=last)
+                .contains(&self.0)
+                .then(|| vk + (self.0 - first) as u16)
+        })
+    }
+
+    pub fn from_virtual_key(vk: u16) -> Option<Self> {
+        Self::VK_RANGES.iter().find_map(|&(first, last, base)| {
+            let offset = i32::from(vk.checked_sub(base)?);
+            (offset <= last - first).then_some(Key(first + offset))
+        })
+    }
+
     /// The Windows virtual-key code of a push-to-talk key, for polling its state. Stored keys
     /// use the legacy numeric key encoding, which differs from virtual-key codes.
     pub fn talk_virtual_key(self) -> Option<u16> {
@@ -403,6 +435,7 @@ impl Key {
         })
     }
 
+    /// Modifier keys never make up a chord themselves.
     pub fn is_modifier(self) -> bool {
         matches!(self.0, 70 | 71 | 116..=121)
     }

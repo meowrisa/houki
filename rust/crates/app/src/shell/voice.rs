@@ -964,10 +964,7 @@ impl Shell {
         let call = center.snapshot().call.as_ref()?;
         let audio = &self.store.read(cx).settings().audio;
         // A key being chosen in Preferences is not speech.
-        let choosing = self
-            .preferences
-            .view()
-            .is_some_and(|view| view.read(cx).capturing_key(cx));
+        let choosing = self.capturing_key(cx);
         (center.available() && !call.muted && audio.mode == MicMode::PushToTalk && !choosing)
             .then_some(audio.talk_key)
     }
@@ -976,7 +973,8 @@ impl Shell {
     /// shortcut the desktop holds for us. Does nothing elsewhere.
     #[cfg(target_os = "linux")]
     pub(super) fn sync_background_talk(&self, cx: &App) {
-        if !self.interactive {
+        // Not on the way out either.
+        if !self.hotkeys.is_active() {
             return;
         }
         let audio = &self.store.read(cx).settings().audio;
@@ -1138,9 +1136,15 @@ impl Shell {
             .update(cx, |store, _| store.set_call_focus(focused));
     }
 
-    #[cfg(test)]
     pub(super) fn has_focus(&self) -> bool {
         !self.voice.focused.is_empty()
+    }
+
+    /// Whether Preferences is waiting for a key or shortcut to be chosen.
+    pub(super) fn capturing_key(&self, cx: &App) -> bool {
+        self.preferences
+            .view()
+            .is_some_and(|view| view.read(cx).capturing_key(cx))
     }
 
     // Main window.

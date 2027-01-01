@@ -229,3 +229,40 @@ fn every_talk_key_has_its_virtual_key_code() {
     assert_eq!(Key::F24.talk_virtual_key(), Some(0x87));
     assert_eq!(Key::ESCAPE.talk_virtual_key(), None);
 }
+
+#[test]
+fn virtual_keys_are_bijective_and_agree_with_talk_keys() {
+    for key in (0..=172).map(Key) {
+        let vk = key.virtual_key();
+        if key.token().is_some()
+            || key.is_modifier()
+            || VoiceOptions::allowed_key(key)
+            || matches!(key.0, 5 | 18..=146 | 149..=154)
+        {
+            assert_eq!(Key::from_virtual_key(vk.unwrap()), Some(key));
+        }
+        if VoiceOptions::allowed_key(key) {
+            assert_eq!(key.talk_virtual_key(), vk, "{key:?}");
+        }
+    }
+    for vk in 0..=u16::MAX {
+        if let Some(key) = Key::from_virtual_key(vk) {
+            assert_eq!(key.virtual_key(), Some(vk));
+        }
+    }
+    for (key, vk) in [
+        (Key::ESCAPE, 0x1B),
+        (Key::D9, 0x39),
+        (Key(71), 0x5C),
+        (Key(83), 0x69),
+        (Key::F24, 0x87),
+        (Key::LEFT_ALT, 0xA4),
+        (Key(135), 0xB3),
+        (Key::OEM_QUOTES, 0xDE),
+        (Key(154), 0xE2),
+    ] {
+        assert_eq!(key.virtual_key(), Some(vk));
+    }
+    assert_eq!(Key::NONE.virtual_key(), None);
+    assert_eq!(Key::from_virtual_key(0x10), None);
+}
