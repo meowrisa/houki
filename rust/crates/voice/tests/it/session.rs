@@ -356,6 +356,129 @@ fn a_late_heartbeat_reads_what_arrived_before_giving_up() {
     }
 }
 
+/// A server message carrying a sequence number.
+fn numbered(rig: &mut Rig, sequence: u32, op: u8, d: Value) -> Result<(), SessionError> {
+    rig.out.clear();
+    let message = json!({ "op": op, "d": d, "seq": sequence }).to_string();
+    rig.session.text(rig.now, &message, &mut rig.out)
+}
+
+/// Established, dropped and reconnected up to the server's hello.
+fn resuming() -> Rig {
+    let mut rig = Rig::new();
+    rig.establish();
+    rig.session.socket_lost(rig.now, closed(1006)).unwrap();
+    rig.hello();
+    rig
+}
+
+#[test]
+fn missed_messages_replayed_during_a_resume_are_handled() {
+    let mut rig = resuming();
+    numbered(
+        &mut rig,
+        5,
+        5,
+        json!({ "user_id": "102", "ssrc": REMOTE_SSRC, "speaking": 1 }),
+    )
+    .unwrap();
+    numbered(&mut rig, 6, 11, json!({ "user_ids": ["102"] })).unwrap();
+    numbered(
+        &mut rig,
+        7,
+        21,
+        json!({ "protocol_version": 1, "transition_id": 9 }),
+    )
+    .unwrap();
+    assert_eq!(texts(&rig.out)[0]["op"], 23, "answered before op 9");
+    numbered(&mut rig, 8, 22, json!({ "transition_id": 9 })).unwrap();
+    let external = rig.remote.server.external();
+    rig.binary(9, 25, &external).unwrap();
+    assert!(!rig.session.status().connected && !rig.session.ready());
+    let mut packet = Vec::new();
+    assert_eq!(
+        rig.session.speak(&SILENCE, &mut rig.out, &mut packet),
+        Ok(false)
+    );
+    rig.session.socket_lost(rig.now, closed(1006)).unwrap();
+    rig.open();
+    assert_eq!(texts(&rig.out)[0]["d"]["seq_ack"], 9);
+    rig.text(8, json!({ "heartbeat_interval": 30_000 }))
+        .unwrap();
+    rig.text(9, Value::Null).unwrap();
+    assert!(rig.session.status().connected && rig.session.ready());
+
+    // Only a message that starts a new session refuses the resume.
+    for (op, d) in [
+        (2, select(55_555)),
+        (4, description(&[0; 32], 1)),
+        (8, json!({ "heartbeat_interval": 30_000 })),
+    ] {
+        let mut rig = resuming();
+        assert_eq!(rig.text(op, d), Err(SessionError::Resume), "{op}");
+    }
+}
+
+#[test]
+fn a_normal_or_unknown_error_close_resumes() {
+    for code in [1000, 4000] {
+        let mut rig = Rig::new();
+        rig.establish();
+        assert!(
+            rig.session.socket_lost(rig.now, closed(code)).is_ok(),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_bare_integer_acknowledges_a_heartbeat() {
+    let mut rig = Rig::new();
+    rig.establish();
+    rig.tick(Duration::from_secs(30)).unwrap();
+    let nonce = texts(&rig.out).remove(0)["d"]["t"].clone();
+    rig.now += Duration::from_millis(7);
+    rig.text(6, nonce).unwrap();
+    assert_eq!(rig.session.status().latency_ms, Some(7));
+    rig.tick(Duration::from_secs(30) - Duration::from_millis(7))
+        .unwrap();
+}
+
+#[test]
+fn heartbeat_nonces_never_repeat() {
+    let mut rig = Rig::new();
+    rig.establish();
+    let mut last = 0;
+    for _ in 0..50 {
+        rig.tick(Duration::from_secs(30)).unwrap();
+        let nonce = texts(&rig.out).remove(0)["d"]["t"].as_i64().unwrap();
+        assert!(nonce > last, "{nonce} after {last}");
+        last = nonce;
+        rig.text(6, json!({ "t": nonce })).unwrap();
+    }
+}
+
+#[test]
+fn discovery_ignores_strays_and_is_sent_again() {
+    let mut rig = Rig::new();
+    rig.hello();
+    rig.text(2, select(55_555)).unwrap();
+    let request = datagrams(&rig.out)[0].to_vec();
+    rig.datagram(&[1, 2, 3]).unwrap();
+    let mut stray = discovery_reply(&request, 55_555);
+    stray[7] ^= 1;
+    rig.datagram(&stray).unwrap();
+    assert!(rig.out.is_empty());
+    for _ in 0..3 {
+        rig.tick(SECOND).unwrap();
+        assert_eq!(datagrams(&rig.out), [&request[..]]);
+    }
+    rig.datagram(&discovery_reply(&request, 55_555)).unwrap();
+    assert_eq!(texts(&rig.out)[0]["op"], 1);
+    rig.tick(SECOND).unwrap();
+    assert!(datagrams(&rig.out).is_empty());
+}
+
 #[test]
 fn handshake_and_discovery_time_out() {
     let mut rig = Rig::new();
