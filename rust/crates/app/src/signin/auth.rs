@@ -173,9 +173,7 @@ impl SignInModel {
         if secs == 0 {
             return None;
         }
-        Some(format!(
-            "Too many attempts. Wait {secs}s before trying again."
-        ))
+        Some(format!("Too many attempts. Try again in {secs}s."))
     }
 
     /// Whether email / MFA submission is blocked by in-flight work or cooldown.

@@ -120,7 +120,7 @@ fn demo_settings(path: Option<PathBuf>) -> (Settings, Option<PathBuf>) {
     match Settings::read(&path) {
         Ok(settings) => (settings, Some(path)),
         Err(error) => {
-            eprintln!("houki: settings could not be read and will not be saved: {error}");
+            eprintln!("houki: couldn’t read settings. Changes won’t be saved: {error}");
             (Settings::default(), None)
         }
     }

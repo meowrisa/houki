@@ -370,7 +370,7 @@ async fn a_memo_records_finishes_and_cancels() {
     }
     assert!(
         me.failures()
-            .contains(&"Could not prepare a memo. Record at least 0.2 seconds.".into())
+            .contains(&"Couldn’t prepare the memo. Record at least 0.2 seconds.".into())
     );
 }
 
@@ -408,7 +408,7 @@ async fn memos_and_calls_exclude_each_other() {
     assert_eq!(me.devices.captures(), captures);
     assert!(
         me.failures()
-            .contains(&"Leave voice before recording a separate memo.".into())
+            .contains(&"Leave voice before recording a memo.".into())
     );
 }
 
@@ -837,7 +837,7 @@ async fn memo_playback_gives_way_and_reports_failures() {
     assert_eq!(me.failures()[1], "Finish or cancel the voice memo first.");
     me.send(CallCmd::CancelMemo).await;
 
-    let failed = "Could not play this recording. Check the audio and output device.";
+    let failed = "Couldn’t play the recording. Check the audio and output device.";
     playing(&mut me, data.clone()).await;
     me.devices.disconnect();
     settle().await;

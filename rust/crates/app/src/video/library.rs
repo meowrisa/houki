@@ -484,7 +484,7 @@ impl MediaLibrary {
         .size_full();
         // What a screen reader hears: nothing about a covered entry.
         let named: SharedString = if covered {
-            "Hidden spoiler, press to reveal".into()
+            "Hidden spoiler. Press to reveal.".into()
         } else if favorite {
             format!("{}, favorite", entry.title).into()
         } else {

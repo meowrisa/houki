@@ -7,7 +7,7 @@ use aaacord_voice::devices::Direction;
 use aaacord_voice::memo::{Memo, MemoError, MemoRecorder};
 use std::time::Instant;
 
-const TEST_FAILED: &str = "Test failed. Check device selection and microphone access.";
+const TEST_FAILED: &str = "Test failed. Check your devices and mic permissions.";
 
 /// The microphone looped back to the speakers, outside any call. Nothing is sent.
 pub(super) struct MicTest {
@@ -114,7 +114,7 @@ impl State {
     /// Refused during a call, as the C# client does.
     pub fn record_memo(&mut self) {
         if self.calls.target().is_some() {
-            return self.fail("Leave voice before recording a separate memo.");
+            return self.fail("Leave voice before recording a memo.");
         }
         if self.memos.recording() {
             return;
@@ -128,9 +128,9 @@ impl State {
                 self.memos.since = Some(now());
             }
             Err(_) => self.fail(if cfg!(windows) {
-                "Could not start recording. Check the selected device and Windows microphone privacy."
+                "Couldn’t record. Check your microphone and Windows privacy settings."
             } else {
-                "Could not start recording. Check the selected device."
+                "Couldn’t record. Check your microphone."
             }),
         }
     }
@@ -168,7 +168,7 @@ impl State {
                 seconds: memo.seconds,
                 waveform: memo.waveform.into(),
             }),
-            Err(_) => self.fail("Could not prepare a memo. Record at least 0.2 seconds."),
+            Err(_) => self.fail("Couldn’t prepare the memo. Record at least 0.2 seconds."),
         }
     }
 }

@@ -23,7 +23,7 @@ pub enum MemoError {
     Unsupported,
     #[error("Empty recording.")]
     Empty,
-    #[error("Could not encode the recording.")]
+    #[error("Couldn’t encode the recording.")]
     Encode,
 }
 

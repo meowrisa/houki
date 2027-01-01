@@ -8,9 +8,8 @@ use aaacord_state::{
 use gpui::{Image, ImageFormat};
 use std::path::{Path, PathBuf};
 
-pub const REFUSED: &str = "Choose up to 10 nonempty files, 20 MiB each and 24 MiB total.";
-pub const BAD_CLIPBOARD: &str =
-    "Could not attach clipboard image. Choose a smaller image or use Attach.";
+pub const REFUSED: &str = "Choose up to 10 non-empty files (20 MiB each, 24 MiB total).";
+pub const BAD_CLIPBOARD: &str = "Couldn’t paste the image. Try a smaller one or use Attach files.";
 pub const UNAVAILABLE: &str = "Attachments are unavailable here.";
 /// The largest pasted picture that is re-encoded.
 const MAX_PIXELS: u64 = 32_000_000;

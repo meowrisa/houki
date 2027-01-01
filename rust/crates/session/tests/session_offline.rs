@@ -1958,7 +1958,7 @@ async fn convert_upload_disk_file_and_modified_file_rejection() {
     assert!(matches!(
         convert_upload(&stale_upload),
         Err(aaacord_net::error::Error::Invalid(
-            "An attachment changed. Remove it and select it again."
+            "An attachment changed. Remove it and choose it again."
         ))
     ));
 }

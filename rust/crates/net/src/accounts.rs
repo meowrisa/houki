@@ -36,18 +36,18 @@ impl std::fmt::Debug for StoredAccount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccountError {
-    #[error("Couldn’t read the saved accounts.")]
+    #[error("Couldn’t read saved accounts.")]
     Read,
-    #[error("Couldn’t write the saved accounts.")]
+    #[error("Couldn’t save accounts.")]
     Write,
-    #[error("Another instance is writing the saved accounts.")]
+    #[error("Another copy of Houki is saving accounts.")]
     Busy,
     /// Linux only, as are the two below.
-    #[error("Couldn’t reach a keyring (Secret Service).")]
+    #[error("Couldn’t reach the keyring (Secret Service).")]
     NoKeyring,
     #[error("The keyring is locked.")]
     Locked,
-    #[error("The saved accounts’ key is no longer in the keyring.")]
+    #[error("The key for saved accounts is missing from the keyring.")]
     NoKey,
 }
 

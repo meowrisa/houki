@@ -213,7 +213,7 @@ async fn out_of_order_and_bad_packets_fail() {
     )
     .error()
     .await;
-    assert_eq!(error.message, "QR sign-in could not start.");
+    assert_eq!(error.message, "Couldn’t start QR sign-in.");
 }
 
 #[tokio::test(start_paused = true)]
@@ -255,7 +255,7 @@ async fn cancel_from_the_window_or_the_phone() {
     let error = run.error().await;
     assert_eq!(
         (error.stage, error.message.as_str()),
-        (RemoteAuthStage::Canceled, "Sign-in canceled on the phone.")
+        (RemoteAuthStage::Canceled, "Sign-in canceled on your phone.")
     );
 }
 
@@ -413,7 +413,7 @@ async fn refused_or_unusable_exchange() {
     peer.feed(json!({"op": "pending_login", "ticket": "t"}));
     assert_eq!(
         run.error().await.message,
-        "Discord did not approve the sign-in."
+        "Discord didn’t approve the sign-in."
     );
 }
 

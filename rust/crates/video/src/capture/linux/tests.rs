@@ -1396,7 +1396,7 @@ mod on_wayland {
         let became = ready(&mut running).unwrap();
         assert_eq!(
             running.ended.recv_timeout(WAIT).unwrap().to_string(),
-            "Nothing was chosen to share."
+            "Nothing selected to share."
         );
         drop(running);
         assert!(became.recv_timeout(WAIT).is_err(), "never ready");
@@ -1432,7 +1432,7 @@ mod on_wayland {
         fake.stop_sharing();
         assert_eq!(
             running.ended.recv_timeout(WAIT).unwrap().to_string(),
-            "Screen sharing was stopped."
+            "Screen sharing stopped."
         );
         drop(running);
         // What the user ended is not restored behind their back.
@@ -1444,7 +1444,7 @@ mod on_wayland {
         // The stream itself disappears.
         drop(producer);
         let error = again.ended.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert_eq!(error.to_string(), "Screen sharing was stopped.");
+        assert_eq!(error.to_string(), "Screen sharing stopped.");
     }
 
     /// Run alone, with `GST_PLUGIN_SYSTEM_PATH_1_0` naming a folder without the PipeWire

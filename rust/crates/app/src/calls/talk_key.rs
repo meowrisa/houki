@@ -65,7 +65,7 @@ pub fn background_note(on: bool) -> Option<String> {
     if !keyboard::is_wayland() {
         // XWayland shows an X client only the keys of X windows.
         let xwayland = on && std::env::var_os("WAYLAND_DISPLAY").is_some();
-        return xwayland.then(|| "Only sees keys pressed in X11 apps here.".into());
+        return xwayland.then(|| "Background push to talk works only in X11 apps.".into());
     }
     match &*keyboard::background().borrow() {
         Background::Unavailable(why) => Some(why.clone()),

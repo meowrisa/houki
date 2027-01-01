@@ -9,8 +9,8 @@ use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Visualid};
 use x11rb::rust_connection::RustConnection;
 
-const BAD_DEPTH: &str = "This display's colour depth can't be captured.";
-pub(super) const UNREADABLE: &str = "The screen couldn't be read.";
+const BAD_DEPTH: &str = "Unsupported display color depth.";
+pub(super) const UNREADABLE: &str = "Couldn’t read the screen.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Rect {

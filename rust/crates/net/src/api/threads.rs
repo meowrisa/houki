@@ -10,7 +10,7 @@ fn name(name: &str) -> Result<&str, Error> {
     let name = name.trim();
     match name.encode_utf16().count() {
         1..=100 => Ok(name),
-        _ => Err(Error::Invalid("Enter a thread name up to 100 characters.")),
+        _ => Err(Error::Invalid("Enter a thread name (1–100 characters).")),
     }
 }
 
@@ -74,7 +74,7 @@ impl Session {
         let (title, minutes) = (name(title)?, archive(auto_archive)?);
         if message.trim().is_empty() || message.encode_utf16().count() > 2000 {
             return Err(Error::Invalid(
-                "Enter a starter message up to 2,000 characters.",
+                "Enter a starter message (1–2,000 characters).",
             ));
         }
         let mut body = json!({"name": title, "auto_archive_duration": minutes, "message": {"content": message}});
@@ -116,7 +116,7 @@ impl Session {
         limit: u32,
     ) -> Result<Value, Error> {
         if !(1..=100).contains(&limit) {
-            return Err(Error::Invalid("Choose a page size up to 100."));
+            return Err(Error::Invalid("Choose a page size from 1 to 100."));
         }
         let mut path = format!(
             "channels/{}/threads/archived/public?limit={limit}",

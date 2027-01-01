@@ -73,7 +73,7 @@ fn challenge() -> AuthError {
     AuthError {
         captcha: true,
         ..fail(
-            "Discord requires a browser verification challenge for password sign-in. Use QR code sign-in instead.",
+            "Discord requires a browser verification challenge for password sign-in. Use a QR code instead.",
         )
     }
 }
@@ -81,7 +81,7 @@ fn challenge() -> AuthError {
 fn rate_limited() -> AuthError {
     AuthError {
         rate_limited: true,
-        ..fail("Discord rate limited sign-in. Wait a moment and try again.")
+        ..fail("Too many sign-in attempts. Wait a moment.")
     }
 }
 
@@ -102,7 +102,7 @@ fn failure(status: u16, json: &Value) -> AuthError {
         if json.get("suspended_user_token").is_some() {
             return AuthError {
                 suspended: true,
-                ..fail("Discord suspended this account. Review it in Discord.")
+                ..fail("Discord suspended this account. Check your account standing in Discord.")
             };
         }
         if is_challenge(json) {
@@ -120,7 +120,7 @@ fn failure(status: u16, json: &Value) -> AuthError {
             }
             "70007" => {
                 return fail(
-                    "Discord requires phone verification. Complete it in the Discord app, then try again or use QR code.",
+                    "Complete phone verification in the Discord app, then try again or use a QR code.",
                 );
             }
             _ => {}
@@ -135,8 +135,8 @@ fn failure(status: u16, json: &Value) -> AuthError {
     match status {
         429 => rate_limited(),
         400 | 401 => fail("Check your email or phone number and password."),
-        403 => fail("Discord did not allow this sign-in. Complete verification in Discord."),
-        _ => fail("Discord sign-in failed. Try again or use QR code."),
+        403 => fail("Discord blocked this sign-in. Complete verification in Discord."),
+        _ => fail("Discord sign-in failed. Try again or use a QR code."),
     }
 }
 
@@ -302,7 +302,7 @@ impl EmailAuth {
             });
         }
         Err(fail(
-            "Discord did not return a session. Check your credentials or complete verification in Discord.",
+            "Discord didn’t return a session. Check your credentials or finish verification in Discord.",
         ))
     }
 

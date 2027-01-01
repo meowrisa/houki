@@ -328,7 +328,7 @@ impl State {
             return;
         }
         if !self.live {
-            return self.fail("Live updates are not connected.");
+            return self.fail("Live updates disconnected.");
         }
         if self.may_share().is_none() {
             return;
@@ -411,7 +411,7 @@ impl State {
             return;
         }
         if !self.live {
-            return self.fail("Live updates are not connected.");
+            return self.fail("Live updates disconnected.");
         }
         let Some((credentials, _)) = self.joined() else {
             return self.fail("Join this voice channel to watch.");

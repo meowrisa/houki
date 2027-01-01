@@ -534,7 +534,7 @@ pub fn normalize_custom_status(emoji: &str, text: &str) -> Result<(String, Strin
         return Err("Invalid emoji.");
     }
     if text.chars().any(char::is_control) || emoji.chars().any(char::is_control) {
-        return Err("Status cannot contain control characters.");
+        return Err("Status can’t contain control characters.");
     }
     Ok((emoji.to_string(), text.to_string()))
 }

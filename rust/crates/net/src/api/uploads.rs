@@ -46,7 +46,7 @@ impl std::fmt::Debug for Upload {
     }
 }
 
-const CHANGED: Error = Error::Invalid("An attachment changed. Remove it and select it again.");
+const CHANGED: Error = Error::Invalid("An attachment changed. Remove it and choose it again.");
 
 impl Upload {
     fn new(name: String, size: u64, source: Source) -> Self {
@@ -62,7 +62,7 @@ impl Upload {
 
     /// A file on disk. Blocks briefly on the metadata read.
     pub fn file(path: impl AsRef<Path>) -> Result<Self, Error> {
-        const UNFIT: Error = Error::Invalid("Choose a nonempty file up to 20 MiB.");
+        const UNFIT: Error = Error::Invalid("Choose a non-empty file up to 20 MiB.");
         let path = std::path::absolute(path.as_ref()).map_err(|_| UNFIT)?;
         let meta = std::fs::metadata(&path).map_err(|_| UNFIT)?;
         if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE {
@@ -80,7 +80,7 @@ impl Upload {
     /// In-memory content, e.g. a clipboard PNG named `clipboard.png`.
     pub fn bytes(name: impl Into<String>, data: Vec<u8>) -> Result<Self, Error> {
         if data.is_empty() || data.len() as u64 > MAX_FILE {
-            return Err(Error::Invalid("Clipboard image exceeds the upload limit."));
+            return Err(Error::Invalid("Clipboard image too large to upload."));
         }
         Ok(Self::new(
             name.into(),
@@ -95,7 +95,7 @@ impl Upload {
             || !memo.seconds.is_finite()
             || memo.seconds < 0.0
         {
-            return Err(Error::Invalid("The voice memo exceeds the upload limit."));
+            return Err(Error::Invalid("The voice memo is too large to upload."));
         }
         let mut upload = Self::new(
             "voice-message.ogg".into(),
@@ -129,9 +129,7 @@ impl Upload {
 
     pub(crate) fn validate(files: &[Self]) -> Result<(), Error> {
         if files.len() > MAX_FILES || files.iter().map(|f| f.size).sum::<u64>() > MAX_TOTAL {
-            return Err(Error::Invalid(
-                "A message can include up to 10 files and 24 MiB in total.",
-            ));
+            return Err(Error::Invalid("Attach up to 10 files (24 MiB total)."));
         }
         Ok(())
     }

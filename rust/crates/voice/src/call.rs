@@ -72,7 +72,7 @@ impl Default for StartOptions {
 pub enum CallError {
     #[error("Leave the current call first.")]
     Busy,
-    #[error("Live updates are not connected.")]
+    #[error("Live updates disconnected.")]
     NotLive,
     #[error("Voice channel unavailable.")]
     Unavailable,

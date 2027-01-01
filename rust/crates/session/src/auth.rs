@@ -205,7 +205,7 @@ pub enum QrFlowError {
     Offline(TransportGuardError),
     #[error("QR sign-in is already running.")]
     AlreadyRunning,
-    #[error("QR sign-in was canceled.")]
+    #[error("QR sign-in canceled.")]
     Canceled,
     #[error("{0}")]
     Remote(RemoteAuthError),

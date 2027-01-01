@@ -82,7 +82,7 @@ impl AccountsModel {
         if self.is_demo {
             "Local demo".into()
         } else if let Some(name) = self.current_name() {
-            format!("Currently signed in as {name}").into()
+            format!("Signed in as {name}").into()
         } else {
             "Accounts".into()
         }
@@ -247,7 +247,7 @@ impl Render for AccountMenuPopover {
                     .text_size(px(12.))
                     .text_color(c.faint)
                     .child(if is_demo {
-                        "Demo mode active."
+                        "Local demo"
                     } else {
                         "No saved accounts"
                     }),

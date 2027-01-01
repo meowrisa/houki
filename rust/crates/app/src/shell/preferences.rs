@@ -181,10 +181,10 @@ fn test_alert_error(draft: &Settings) -> Option<&'static str> {
             || draft.notify_roles.0
             || draft.notify_mentions)
     {
-        return Some("Choose something to be notified about.");
+        return Some("Choose which messages trigger alerts.");
     }
     if !draft.tray_notify && !draft.notify_sound && !draft.popup && !draft.flash {
-        return Some("Select at least one alert.");
+        return Some("Choose how to receive alerts.");
     }
     None
 }
@@ -808,7 +808,7 @@ impl Preferences {
             return;
         }
         self.shortcut_capture.start(action);
-        self.feedback = "Press a shortcut, Backspace to clear, Escape to cancel.".into();
+        self.feedback = "Press a shortcut. Backspace clears it. Esc cancels.".into();
         window.focus(&self.shortcut_focus, cx);
         cx.notify();
     }
@@ -1147,21 +1147,21 @@ impl Render for Preferences {
                         ))
                         .child(self.check(
                             "gen-strong-selection",
-                            "Highlight the entire active tab",
+                            "Highlight the whole active tab",
                             draft.strong_selection,
                             |s, on| s.strong_selection = on,
                             cx,
                         ))
                         .child(self.check(
                             "gen-middle-click",
-                            "Close tabs with middle click",
+                            "Middle-click to close tabs",
                             draft.middle_click_close,
                             |s, on| s.middle_click_close = on,
                             cx,
                         ))
                         .child(self.check(
                             "gen-wheel-tabs",
-                            "Scroll wheel switches tabs",
+                            "Switch tabs with the scroll wheel",
                             draft.cycle_with_wheel,
                             |s, on| s.cycle_with_wheel = on,
                             cx,
@@ -1271,7 +1271,7 @@ impl Render for Preferences {
                             div()
                                 .text_size(px(12.))
                                 .text_color(c.faint)
-                                .child("Copy preferences from an existing 0.10.0 configuration."),
+                                .child("Import preferences, shortcuts, and layout."),
                         )
                         .child(
                             div().flex().pt(px(2.)).child(
@@ -1642,7 +1642,7 @@ impl Render for Preferences {
                             Button::new("priv-configure-addons", "Configure add-ons…")
                                 .compact()
                                 .tooltip(
-                                    "Message logger, silent messages, anonymised uploads and more.",
+                                    "Message logger, silent messages, anonymized uploads and more.",
                                 )
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(PreferencesEvent::OpenAddons);
@@ -1693,7 +1693,7 @@ impl Render for Preferences {
                                 |s, on| s.share_rich_presence.0 = on,
                                 cx,
                             )
-                            .tooltip("Allow local games and apps to share rich presence."),
+                            .tooltip("Let local games and apps show your activity on Discord."),
                         )
                         .child(
                             self.check(
@@ -1703,7 +1703,7 @@ impl Render for Preferences {
                                 |s, on| s.share_detected_games.0 = on,
                                 cx,
                             )
-                            .tooltip("Show running games in your Discord status."),
+                            .tooltip("Show the game you’re playing in your Discord status."),
                         )
                         .child(
                             self.check(
@@ -1713,7 +1713,7 @@ impl Render for Preferences {
                                 |s, on| s.share_spotify.0 = on,
                                 cx,
                             )
-                            .tooltip("Show your Spotify track and allow listen along."),
+                            .tooltip("Show your Spotify track and let others listen along."),
                         ),
                     &c,
                 );
@@ -1929,7 +1929,7 @@ impl Render for Preferences {
                                         Button::new(reset_id, "Reset")
                                             .compact()
                                             .min_width(px(44.))
-                                            .tooltip("Reset to the default chime")
+                                            .tooltip("Restore default chime")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.reset_sound(index, cx);
                                             })),
@@ -2036,8 +2036,7 @@ impl Render for Preferences {
                                     .compact()
                                     .toggled(recording)
                                     .tooltip(
-                                        "Click to record a shortcut. Press Backspace to clear, \
-                                         Escape to cancel.",
+                                        "Click to set a shortcut. Backspace clears it. Esc cancels.",
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.begin_shortcut_capture(action, window, cx);
@@ -2240,7 +2239,7 @@ mod tests {
             assert!(!p.test_alert(cx));
             assert_eq!(
                 p.feedback().as_ref(),
-                "Choose something to be notified about."
+                "Choose which messages trigger alerts."
             );
         });
         // No delivery mechanism blocks test alert.
@@ -2253,7 +2252,7 @@ mod tests {
                 d.flash = false;
             });
             assert!(!p.test_alert(cx));
-            assert_eq!(p.feedback().as_ref(), "Select at least one alert.");
+            assert_eq!(p.feedback().as_ref(), "Choose how to receive alerts.");
         });
         // Valid draft emits TestAlert.
         prefs.update(cx, |p, cx| {

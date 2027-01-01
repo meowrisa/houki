@@ -274,7 +274,7 @@ impl Render for ConnectedStrip {
 
         let state_color = if audible { c.good } else { c.faint };
         let tip: SharedString = if waiting {
-            "Waiting for the first encrypted participant".into()
+            "Waiting for someone to join the encrypted call".into()
         } else {
             state.clone()
         };

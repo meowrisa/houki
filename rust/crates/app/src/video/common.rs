@@ -54,7 +54,7 @@ pub(crate) fn search_box(
 }
 
 /// Shown on every disabled control while there is no call engine.
-pub const UNAVAILABLE: &str = "Calls and sharing need a signed-in account.";
+pub const UNAVAILABLE: &str = "Sign in to call or share your screen.";
 
 /// The dark stage background (`#090A0D`) behind every picture.
 pub(crate) fn stage_color() -> Hsla {

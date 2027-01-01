@@ -213,7 +213,7 @@ impl StreamViewer {
         } else if several {
             let remove = tile.clone();
             row = row.child(
-                button(id("beside"), "\u{e73f}", "Make small").on_click(cx.listener(
+                button(id("beside"), "\u{e73f}", "Shrink tile").on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_beside(remove.clone(), cx);

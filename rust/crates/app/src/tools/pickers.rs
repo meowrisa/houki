@@ -656,12 +656,12 @@ impl Render for GifPicker {
         let c = theme.colors;
         let empty_text: SharedString = match (self.tab, &self.error) {
             (GifTab::Favorites, _) if !self.favorites.is_empty() => {
-                "No favorite GIFs match your search.".into()
+                "No matching favorite GIFs.".into()
             }
             (GifTab::Favorites, _) => "No favorite GIFs yet. Click a star to save one.".into(),
             (_, Some(error)) => error.clone(),
             _ if self.loading => "Loading GIFs…".into(),
-            _ => "No GIFs match your search.".into(),
+            _ => "No matching GIFs.".into(),
         };
         let show_recent = self.tab == GifTab::Trending
             && self.search.read(cx).value().trim().is_empty()
@@ -1341,7 +1341,7 @@ impl Render for StickerPicker {
                     div()
                         .text_size(px(11.))
                         .text_color(c.faint)
-                        .child("Hover a sticker to preview"),
+                        .child("Hover over a sticker to preview it"),
                 ),
             });
 

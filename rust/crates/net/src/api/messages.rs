@@ -17,7 +17,7 @@ pub const HISTORY_PAGE_SIZE: usize = 60;
 pub const MAX_READS: usize = 100;
 const SILENT: u64 = 1 << 12;
 const VOICE_MESSAGE: u64 = 1 << 13;
-const BAD_LENGTH: Error = Error::Invalid("Enter a message up to 2,000 characters.");
+const BAD_LENGTH: Error = Error::Invalid("Enter a message (1–2,000 characters).");
 
 /// A new 24-character send nonce.
 pub fn new_nonce() -> String {
@@ -150,7 +150,7 @@ impl Session {
             || draft.content.trim().is_empty() && files.is_empty() && draft.sticker.is_none()
         {
             return Err(Error::Invalid(
-                "Enter a message up to 2,000 characters or attach a file.",
+                "Enter a message (up to 2,000 characters) or attach a file.",
             ));
         }
         if draft.nonce.is_empty() || draft.nonce.len() > 25 {
@@ -159,7 +159,7 @@ impl Session {
         Upload::validate(files)?;
         let memo = files.iter().find_map(|f| f.memo.as_ref());
         if memo.is_some() && (files.len() != 1 || !draft.content.is_empty()) {
-            return Err(Error::Invalid("Voice messages must be sent alone."));
+            return Err(Error::Invalid("Send voice messages separately."));
         }
         let mut body = json!({
             "content": draft.content,
@@ -369,9 +369,7 @@ impl Session {
         offset: u32,
     ) -> Result<Vec<SearchHit>, Error> {
         if query.is_empty() || length(query) > 1024 || offset > 9975 {
-            return Err(Error::Invalid(
-                "Choose a shorter search or narrow your query.",
-            ));
+            return Err(Error::Invalid("Shorten or narrow your search."));
         }
         let path = format!(
             "guilds/{}/messages/search?content={}&offset={offset}&limit=25",

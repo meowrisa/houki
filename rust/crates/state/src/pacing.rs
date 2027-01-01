@@ -81,7 +81,7 @@ pub fn send_pause(
 /// Refuses an immediate retry of a send whose delivery is unknown.
 pub fn retry_pause(failed_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<&'static str> {
     (now - failed_at < UNCONFIRMED_RETRY)
-        .then_some("Previous send is unconfirmed. Check the channel before retrying.")
+        .then_some("Last send unconfirmed. Check the channel before retrying.")
 }
 
 /// Identifies "the same message again" for nonce reuse. `uploads` are

@@ -420,7 +420,7 @@ impl SessionController {
         };
         let Some(room) = workspace.room_mut(room_id) else {
             return SendOutcome::Invalid {
-                message: "Channel is not available.",
+                message: "Channel unavailable.",
                 restored: false,
             };
         };
@@ -455,7 +455,7 @@ impl SessionController {
     ) -> SendOutcome {
         if kind == InviteKind::Request {
             return SendOutcome::Invalid {
-                message: "Use ask to join for join requests.",
+                message: "Use “Ask to join” to send a request.",
                 restored: false,
             };
         }
@@ -468,7 +468,7 @@ impl SessionController {
         };
         let Some(room) = workspace.room_mut(room_id) else {
             return SendOutcome::Invalid {
-                message: "Channel is not available.",
+                message: "Channel unavailable.",
                 restored: false,
             };
         };
@@ -512,13 +512,13 @@ impl SessionController {
         };
         let Some(room) = workspace.room_mut(room_id) else {
             return SendOutcome::Invalid {
-                message: "Open a direct message first to ask to join.",
+                message: "Open a DM before asking to join.",
                 restored: false,
             };
         };
         if !room.channel.kind.is_dm() {
             return SendOutcome::Invalid {
-                message: "Open a direct message first to ask to join.",
+                message: "Open a DM before asking to join.",
                 restored: false,
             };
         }

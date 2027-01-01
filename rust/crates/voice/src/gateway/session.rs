@@ -36,7 +36,7 @@ pub enum SocketError {
     /// The WebSocket close code, or 0 when there was none.
     #[error("Voice disconnected ({0}). Try rejoining.")]
     Closed(u16),
-    #[error("Lost the voice server connection. Rejoin to retry.")]
+    #[error("Lost connection to the voice server. Rejoin the call.")]
     Io,
     #[error("Voice connection timed out.")]
     Timeout,
@@ -52,9 +52,9 @@ pub enum SessionError {
     Reselected,
     #[error("Unexpected voice session.")]
     Unexpected,
-    #[error("This call did not negotiate DAVE v1.")]
+    #[error("This call didn’t negotiate DAVE v1.")]
     NoDave,
-    #[error("Voice resume was not confirmed.")]
+    #[error("Couldn’t confirm the voice connection resumed.")]
     Resume,
     #[error("You were disconnected from voice.")]
     Disconnected,

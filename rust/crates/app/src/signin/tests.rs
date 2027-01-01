@@ -363,13 +363,13 @@ fn account_labels_and_popover_render(cx: &mut TestAppContext) {
         notice: "".into(),
     };
     assert_eq!(signed_in.trigger_label(), "Rowan  ▾");
-    assert_eq!(signed_in.header_label(), "Currently signed in as Rowan");
+    assert_eq!(signed_in.header_label(), "Signed in as Rowan");
 
     let (menu, cx) = cx.add_window_view(|_, cx| AccountMenuPopover::new(signed_in.clone(), cx));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
         menu.read_with(cx, |m, _| m.model().header_label()),
-        "Currently signed in as Rowan"
+        "Signed in as Rowan"
     );
 
     let (dialog, cx) = cx.add_window_view(|_, cx| AccountsDialog::new(signed_in, cx));

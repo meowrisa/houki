@@ -276,7 +276,7 @@ impl Composer {
             return;
         }
         let Some(center) = self.calls.clone() else {
-            self.tell("Voice memos are unavailable right now.", cx);
+            self.tell("Voice memos are unavailable.", cx);
             return;
         };
         if let Some(reason) = self.memo_blocked(cx) {
@@ -292,7 +292,7 @@ impl Composer {
                 window,
                 |this, _, event: &MemoEvent, window, cx| match event {
                     MemoEvent::Attached => {
-                        this.tell("Voice memo attached. Press Send when ready.", cx);
+                        this.tell("Voice memo attached. Press Send to share.", cx);
                     }
                     MemoEvent::Close => {
                         this.memo = None;
@@ -315,7 +315,7 @@ impl Composer {
             || !room.uploads.is_empty()
             || room.sticker.is_some()
         {
-            return Some("Clear the draft and attachments before recording a memo.");
+            return Some("Clear your draft and attachments before recording.");
         }
         let center = self.calls.as_ref()?;
         let center = center.read(cx);
@@ -324,7 +324,7 @@ impl Composer {
                 .snapshot()
                 .call
                 .is_some()
-                .then_some("Leave voice before recording a separate memo.")
+                .then_some("Leave voice before recording a memo.")
         })
     }
 
@@ -742,7 +742,7 @@ impl Composer {
         });
         self.tell(
             if silent {
-                "Silent message   ·   No notification will be sent."
+                "Silent message   ·   No notification"
             } else {
                 "Notifications restored."
             },
@@ -915,7 +915,7 @@ impl Composer {
             store.workspace().is_demo() || store.is_offline()
         };
         if is_demo_or_offline {
-            self.tell("Activity invites require a live Discord account.", cx);
+            self.tell("Sign in to use activity invites.", cx);
             return;
         }
         let room_id = self.room.clone();
@@ -968,7 +968,7 @@ impl Composer {
     ) {
         if !self.state(cx).is_some_and(uploads::accepts) {
             self.tell(
-                "Attachments are unavailable while editing or with a sticker staged.",
+                "You can’t attach files while editing or sending a sticker.",
                 cx,
             );
             return;
@@ -1731,9 +1731,9 @@ impl Composer {
                         "silent-toggle",
                         glyph::MUTE,
                         if silent {
-                            "Silent message on · click to restore notifications"
+                            "Silent message on · Click to turn off"
                         } else {
-                            "Silent message · no notification"
+                            "Send without a notification"
                         },
                     )
                     .toggled(silent)
@@ -1803,7 +1803,7 @@ impl Composer {
             .child(cell({
                 let memo_button = self.memo_button.clone();
                 let blocked = if self.calls.is_none() {
-                    Some("Voice memos are unavailable right now.")
+                    Some("Voice memos are unavailable.")
                 } else {
                     self.memo_blocked(cx)
                 };

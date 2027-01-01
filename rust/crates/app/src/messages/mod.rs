@@ -642,7 +642,7 @@ impl Conversation {
         };
         if is_demo || is_offline {
             cx.emit(ConversationEvent::Notice(
-                "Activity invites require a live Discord account.".into(),
+                "Sign in to use activity invites.".into(),
             ));
             return;
         }

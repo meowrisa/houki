@@ -708,7 +708,7 @@ pub fn conflict(settings: &Settings) -> Option<String> {
     for &action in Action::ALL {
         let chord = action.chord(settings);
         if !chord.allowed() {
-            return Some("Use Ctrl, Alt, a function key, or a multi-key chord.".into());
+            return Some("Use Ctrl, Alt, a function key, or multiple keys.".into());
         }
         if !chord.is_multi() && chord.key == Key::NONE {
             continue;
@@ -725,7 +725,7 @@ pub fn conflict(settings: &Settings) -> Option<String> {
             ));
         }
         if let Some((_, other)) = used.iter().find(|(c, _)| *c == chord) {
-            return Some(format!("{chord} is also used by {other}."));
+            return Some(format!("{other} already uses {chord}."));
         }
         used.push((chord, action.label()));
     }

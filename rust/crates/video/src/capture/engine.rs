@@ -137,7 +137,7 @@ fn spawn<S>(
     match ready.recv_timeout(START_LIMIT) {
         Ok(Ok(())) => Ok(Box::new(running)),
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(fail("Screen capture did not start.")),
+        Err(_) => Err(fail("Screen capture didn’t start.")),
     }
 }
 

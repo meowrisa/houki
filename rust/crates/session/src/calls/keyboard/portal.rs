@@ -27,9 +27,9 @@ const SHORTCUT: &str = "push-to-talk";
 const CALL: Duration = Duration::from_secs(10);
 /// Binding may wait on a dialog.
 const DIALOG: Duration = Duration::from_secs(600);
-const MISSING: &str = "This desktop has no global shortcuts portal.";
-const REFUSED: &str = "The desktop didn’t allow the shortcut.";
-const LOST: &str = "The desktop ended the shortcut.";
+const MISSING: &str = "Global shortcuts portal unavailable.";
+const REFUSED: &str = "Your desktop blocked the shortcut.";
+const LOST: &str = "Your desktop ended the shortcut.";
 
 enum Command {
     Probe,

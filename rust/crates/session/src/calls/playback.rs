@@ -5,7 +5,7 @@ use aaacord_voice::devices::AudioStream;
 use aaacord_voice::memo::{Memo, MemoError};
 use std::sync::Arc;
 
-const PLAY_FAILED: &str = "Could not play this recording. Check the audio and output device.";
+const PLAY_FAILED: &str = "Couldn’t play the recording. Check the audio and output device.";
 
 #[derive(Default)]
 pub(super) struct Playback {

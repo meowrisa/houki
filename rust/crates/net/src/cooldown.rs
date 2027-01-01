@@ -32,7 +32,7 @@ impl Cooldown {
     pub fn describe(&self) -> String {
         match self.remaining().as_secs_f64().ceil() as u64 {
             0 => self.message.clone(),
-            seconds => format!("{} Wait {seconds} s before trying again.", self.message),
+            seconds => format!("{} Retry in {seconds}s.", self.message),
         }
     }
 }

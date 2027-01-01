@@ -237,7 +237,7 @@ impl StagedCommand {
         if next.required {
             format!("{title}   ·   {hint} (required)")
         } else if self.ready_to_run() {
-            format!("{title}   ·   {hint} (optional: Tab skips it, Enter runs)")
+            format!("{title}   ·   {hint} (optional · Tab to skip, Enter to run)")
         } else {
             format!("{title}   ·   {hint} (optional)")
         }
@@ -369,14 +369,17 @@ pub fn validate_option_value(
             if let Some(max) = option.max_length
                 && text.chars().count() > max
             {
-                return Err(format!("{} can be at most {max} characters.", option.name));
+                return Err(format!(
+                    "{} must be {max} characters or fewer.",
+                    option.name
+                ));
             }
             Ok(CommandOptionValue::String(text.to_owned()))
         }
         CommandOptionType::Integer => {
             let integer = text
                 .parse::<i64>()
-                .map_err(|_| format!("{} needs a whole number.", option.name))?;
+                .map_err(|_| format!("{} must be a whole number.", option.name))?;
             if option.min_value.is_some_and(|min| (integer as f64) < min)
                 || option.max_value.is_some_and(|max| (integer as f64) > max)
             {
@@ -387,7 +390,7 @@ pub fn validate_option_value(
         CommandOptionType::Number => {
             let number = text
                 .parse::<f64>()
-                .map_err(|_| format!("{} needs a number.", option.name))?;
+                .map_err(|_| format!("{} must be a number.", option.name))?;
             if !number.is_finite()
                 || option.min_value.is_some_and(|min| number < min)
                 || option.max_value.is_some_and(|max| number > max)
@@ -400,7 +403,7 @@ pub fn validate_option_value(
             let flag = text
                 .to_ascii_lowercase()
                 .parse::<bool>()
-                .map_err(|_| format!("{} is true or false.", option.name))?;
+                .map_err(|_| format!("{} must be true or false.", option.name))?;
             Ok(CommandOptionValue::Boolean(flag))
         }
         CommandOptionType::User => resolve_mention_id(text)
@@ -416,10 +419,10 @@ pub fn validate_option_value(
             .map(CommandOptionValue::Mentionable)
             .ok_or_else(|| format!("Choose a valid user or role for {}.", option.name)),
         CommandOptionType::Attachment => {
-            Err("Attachment options are not supported yet.".to_owned())
+            Err("Command attachments aren’t supported yet.".to_owned())
         }
         CommandOptionType::SubCommand | CommandOptionType::SubCommandGroup => {
-            Err(format!("{} is not a value option.", option.name))
+            Err(format!("{} doesn’t take a value.", option.name))
         }
     }
 }
@@ -974,7 +977,7 @@ pub fn validate_modal_field(field: &ModalField, value: &str) -> Option<String> {
         ))
     } else if field.max_length > 0 && len > field.max_length {
         Some(format!(
-            "{name} must be at most {} characters.",
+            "{name} must be {} characters or fewer.",
             field.max_length
         ))
     } else {
@@ -1281,7 +1284,7 @@ impl Render for CommandModalDialog {
                             div()
                                 .text_size(px(12.))
                                 .text_color(c.faint)
-                                .child("This app form has no supported text inputs."),
+                                .child("This form has no supported text fields."),
                         )
                     })
                     .when_some(self.error.clone(), |col, err| {

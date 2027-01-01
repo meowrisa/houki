@@ -604,7 +604,7 @@ impl Render for FriendsView {
                         let empty = if filtered {
                             "No matching online friends."
                         } else {
-                            "No friends are online right now."
+                            "No friends online."
                         };
                         rows.push(self.section_note(empty.to_string(), false, cx));
                     } else {
@@ -625,7 +625,7 @@ impl Render for FriendsView {
                         let empty = if filtered {
                             "No matching friends."
                         } else {
-                            "No friends yet. Add someone from the Add Friend tab."
+                            "No friends yet. Select Add Friend to get started."
                         };
                         rows.push(self.section_note(empty.to_string(), false, cx));
                     } else {

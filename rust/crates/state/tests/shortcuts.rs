@@ -42,11 +42,11 @@ fn multi_key_chords() {
     assert_eq!(multi.key_list(), [Key(35), Key(36), Key(37)]);
     assert_eq!(multi.to_string(), "1 + 2 + 3");
     assert_eq!(conflict(&bound(&[("Help", multi.clone())])), None);
-    assert!(error(&bound(&[("Help", multi.clone()), ("Refresh", multi)])).contains("also"));
+    assert!(error(&bound(&[("Help", multi.clone()), ("Refresh", multi)])).contains("already uses"));
     let (forward, reversed) = (keys("D1,D2"), keys("D2,D1"));
     assert_eq!(forward, reversed);
     assert_eq!(reversed.to_string(), "1 + 2");
-    assert!(error(&bound(&[("Help", forward), ("Refresh", reversed)])).contains("also"));
+    assert!(error(&bound(&[("Help", forward), ("Refresh", reversed)])).contains("already uses"));
     assert!(
         !keys("D1").allowed() && !keys("D1,D2,D3,D4,D5").allowed() && !keys("D1,Escape").allowed()
     );
@@ -69,9 +69,9 @@ fn conflicts_are_explained() {
     );
     assert_eq!(
         error(&chord(Key::K, Mods::CONTROL)),
-        "Ctrl+K is also used by Find channel or DM."
+        "Find channel or DM already uses Ctrl+K."
     );
-    assert!(error(&chord(Key::A, Mods::NONE)).contains("multi-key"));
+    assert!(error(&chord(Key::A, Mods::NONE)).contains("multiple keys"));
     assert_eq!(
         error(&chord(Key::D1, Mods::CONTROL)),
         "Ctrl+1 through Ctrl+9 select tabs."

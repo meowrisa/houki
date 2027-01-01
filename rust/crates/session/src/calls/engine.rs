@@ -754,7 +754,7 @@ impl State {
             && let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(control)
         {
             // A restriction that cannot be delivered must not be ignored.
-            self.failed("Lost the voice server connection. Rejoin to retry.".into());
+            self.failed("Lost connection to the voice server. Rejoin the call.".into());
         }
     }
 
@@ -818,7 +818,7 @@ impl State {
                 }
             }
             CallEvent::RingFailed => {
-                self.notice("Connected, but couldn’t ring the other participants.");
+                self.notice("Connected, but couldn’t ring the others.");
             }
             CallEvent::Ready | CallEvent::WaitingForPeers { .. } | CallEvent::Incoming(_) => {}
         }

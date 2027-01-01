@@ -6,10 +6,10 @@ use aaacord_types::media::{CaptureKind, CaptureOptions, CaptureSource, MAX_PIXEL
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-pub(crate) const WINDOW_GONE: &str = "The selected window is no longer available.";
+pub(crate) const WINDOW_GONE: &str = "The selected window is unavailable.";
 pub(crate) const WINDOW_CLOSED: &str = "The shared window closed.";
 pub(crate) const DISPLAY_CHANGED: &str = "Display changed. Choose the screen again.";
-pub(crate) const HIDDEN_WINDOW: &str = "This window hides itself from screen capture.";
+pub(crate) const HIDDEN_WINDOW: &str = "This window blocks screen capture.";
 pub(crate) const BAD_SIZE: &str = "Unsupported screen size.";
 pub(crate) const CHOICE_GONE: &str = "Choose what to share again.";
 

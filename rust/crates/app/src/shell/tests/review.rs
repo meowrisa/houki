@@ -13,7 +13,7 @@ use aaacord_types::NOTIFICATIONS_ID;
 use overlays::ModalOverlay;
 use std::sync::atomic::AtomicBool;
 
-const OFFLINE: &str = "Network access is disabled in offline mode.";
+const OFFLINE: &str = "You’re offline.";
 
 fn join_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<JoinServerDialog> {
     cx.update(|window, cx| shell.update(cx, |s, cx| s.open_join_server(window, cx)));

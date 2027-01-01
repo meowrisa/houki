@@ -72,9 +72,9 @@ impl QrStage {
     /// Default user-facing status text for this stage.
     pub fn default_message(&self) -> String {
         match self {
-            QrStage::Idle => "Use the Discord app on your phone to sign in.".into(),
+            QrStage::Idle => "Sign in with Discord on your phone.".into(),
             QrStage::Connecting => "Starting QR sign-in…".into(),
-            QrStage::WaitingForScan => "Scan with the Discord mobile app.".into(),
+            QrStage::WaitingForScan => "Scan with Discord on your phone.".into(),
             QrStage::Scanned { username } => {
                 if username.is_empty() {
                     "Scanned. Approve on your phone.".into()
@@ -99,7 +99,7 @@ impl QrStage {
             }
             QrStage::Failed { detail } => {
                 if detail.is_empty() {
-                    "QR sign-in could not start.".into()
+                    "Couldn’t start QR sign-in.".into()
                 } else {
                     detail.clone()
                 }

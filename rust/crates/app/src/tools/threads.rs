@@ -76,11 +76,11 @@ pub fn validate_create_thread(
     if name.is_empty() {
         Some("Enter a thread name.")
     } else if name.chars().count() > MAX_THREAD_NAME_LEN {
-        Some("Thread names can be up to 100 characters.")
+        Some("Limit the thread name to 100 characters.")
     } else if require_message && message.is_empty() {
         Some("Enter a starter message.")
     } else if message.chars().count() > MAX_THREAD_STARTER_LEN {
-        Some("Starter messages can be up to 2,000 characters.")
+        Some("Limit the starter message to 2,000 characters.")
     } else {
         None
     }

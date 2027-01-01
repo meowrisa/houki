@@ -15,7 +15,7 @@ pub fn unavailable_reason(store: &Store, center: &CallCenter) -> Option<&'static
     } else if store.workspace().is_demo() {
         Some("Voice is unavailable in the demo.")
     } else {
-        Some("Voice is unavailable until you sign in.")
+        Some("Sign in to use voice.")
     }
 }
 
@@ -68,7 +68,7 @@ pub fn mixer_state_text(call: &CallState, options: &VoiceOptions) -> String {
         _ => {
             return match options.mode {
                 MicMode::PushToTalk => format!("Hold {} to talk", options.talk_key.name()),
-                MicMode::VoiceActivity => "Below gate".into(),
+                MicMode::VoiceActivity => "Below threshold".into(),
                 MicMode::Open => "Mic on".into(),
             };
         }

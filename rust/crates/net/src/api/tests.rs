@@ -197,7 +197,7 @@ async fn disk_uploads_are_checked_on_send() {
     assert_eq!(
         s.send("87", None, &draft).await,
         Err(Error::Invalid(
-            "An attachment changed. Remove it and select it again."
+            "An attachment changed. Remove it and choose it again."
         ))
     );
     assert_eq!(http.calls(), 1);
@@ -552,13 +552,10 @@ async fn invites_and_servers() {
         json!({"max_age": 86400, "max_uses": 0, "temporary": false, "unique": true})
     );
     let gone = s.revoke_invite("zz").await.unwrap_err();
-    assert_eq!(
-        gone.invite_message(),
-        "This invite is invalid or has expired."
-    );
+    assert_eq!(gone.invite_message(), "This invite is invalid or expired.");
     assert_eq!(
         gone.server_action_message(),
-        "The server, channel or invite is no longer available."
+        "Server, channel or invite unavailable."
     );
     assert_eq!(s.create_guild(" Mine ").await.unwrap()["id"], "33");
     assert_eq!(http.last().json(), json!({"name": "Mine"}));

@@ -23,7 +23,7 @@ pub const MAX_INVITE_INPUT_LEN: usize = 300;
 /// Maximum Discord per-server nickname length.
 pub const MAX_NICKNAME_LEN: usize = 32;
 
-const INVITE_TERMS: &str = "Anyone with this link can join for 24 hours. Unlimited uses.";
+const INVITE_TERMS: &str = "Anyone with the link can join. Unlimited uses for 24 hours.";
 
 /// Extracts the invite code from a Discord invite URL or raw code string.
 pub fn parse_invite_code(input: &str) -> Option<String> {
@@ -471,7 +471,7 @@ impl Render for JoinServerDialog {
                     .text_size(px(12.))
                     .text_color(c.faint)
                     .mb(px(6.))
-                    .child("Paste a Discord invite link or code."),
+                    .child("Paste an invite link or code."),
             )
             .child(div().mb(px(8.)).child(text_field(
                 &self.invite,
@@ -520,7 +520,7 @@ impl Render for JoinServerDialog {
                     .text_size(px(12.))
                     .text_color(c.faint)
                     .mb(px(6.))
-                    .child("Start a new server with just a name."),
+                    .child("Enter a server name (2–100 characters)."),
             )
             .child(div().mb(px(8.)).child(text_field(
                 &self.server_name,
@@ -1017,7 +1017,7 @@ impl CreateInviteDialog {
             return;
         }
         let Some(channel) = self.model.channels.get(self.model.selected_channel) else {
-            self.model.note = "This channel is no longer available for invites.".into();
+            self.model.note = "You can’t create invites for this channel anymore.".into();
             self.model.note_tone = StatusTone::Error;
             cx.notify();
             return;

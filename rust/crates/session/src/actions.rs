@@ -57,7 +57,7 @@ pub async fn load_history(
 ) -> Result<HistoryResult, Error> {
     if !room.channel.access.history {
         return Err(Error::Invalid(
-            "You don't have permission to read this channel's history.",
+            "You don’t have permission to read this channel’s history.",
         ));
     }
     if room.loading {

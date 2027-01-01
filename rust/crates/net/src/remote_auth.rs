@@ -101,14 +101,12 @@ fn canceled() -> RemoteAuthError {
 
 const UNEXPECTED: &str = "Unexpected response from Discord.";
 const STOPPED: &str = "Connection stopped.";
-const NOT_APPROVED: &str = "Discord did not approve the sign-in.";
+const NOT_APPROVED: &str = "Discord didn’t approve the sign-in.";
 
 fn challenged() -> RemoteAuthError {
     RemoteAuthError {
         challenge: true,
-        ..failed(
-            "Discord requires a verification challenge for this sign-in. Try again from the Discord mobile app.",
-        )
+        ..failed("Discord requires a verification challenge. Try again in the Discord mobile app.")
     }
 }
 
@@ -127,7 +125,7 @@ fn is_challenge(body: &Value) -> bool {
 fn closed(code: u16) -> RemoteAuthError {
     match code {
         4003 => error(RemoteAuthStage::Expired, "QR code expired."),
-        4000..=4002 => failed("QR sign-in could not start."),
+        4000..=4002 => failed("Couldn’t start QR sign-in."),
         1000 => error(RemoteAuthStage::Canceled, "Sign-in ended."),
         _ => failed(STOPPED),
     }
@@ -161,7 +159,7 @@ struct Keys {
 
 impl Keys {
     async fn generate() -> Result<Self, RemoteAuthError> {
-        const UNAVAILABLE: &str = "QR sign-in could not start.";
+        const UNAVAILABLE: &str = "Couldn’t start QR sign-in.";
         let keys = tokio::task::spawn_blocking(|| {
             let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).ok()?;
             let public_der = private
@@ -179,7 +177,7 @@ impl Keys {
     }
 
     fn decrypt(&self, value: &str) -> Result<Zeroizing<Vec<u8>>, RemoteAuthError> {
-        const UNVERIFIED: &str = "Could not verify Discord's response.";
+        const UNVERIFIED: &str = "Couldn’t verify Discord’s response.";
         let data = STANDARD.decode(value).map_err(|_| failed(UNVERIFIED))?;
         self.private
             .decrypt(Oaep::new::<Sha256>(), &data)
@@ -314,7 +312,7 @@ impl RemoteAuth {
             || !(1000..=300_000).contains(&interval)
             || !(1000..=600_000).contains(&lifetime)
         {
-            return Err(failed("QR sign-in could not start."));
+            return Err(failed("Couldn’t start QR sign-in."));
         }
         let interval = Duration::from_millis(interval.unsigned_abs());
         let deadline = Instant::now() + Duration::from_millis(lifetime.unsigned_abs() + 2000);
@@ -399,7 +397,7 @@ impl RemoteAuth {
                 "cancel" => {
                     return Err(error(
                         RemoteAuthStage::Canceled,
-                        "Sign-in canceled on the phone.",
+                        "Sign-in canceled on your phone.",
                     ));
                 }
                 "heartbeat_ack" => awaiting_ack = false,
@@ -441,7 +439,7 @@ impl RemoteAuth {
                 return Err(RemoteAuthError {
                     rate_limited: true,
                     retry_after: retry_after(&response),
-                    ..failed("Rate limited. Wait before trying again.")
+                    ..failed("Too many requests. Try again later.")
                 });
             }
             return Err(if is_challenge(&body) {
