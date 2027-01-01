@@ -670,6 +670,7 @@ fn a_byte_order_mark_is_skipped() {
     assert!(settings.light);
 }
 
+#[test]
 fn the_popup_corner_defaults_to_bottom_right_and_round_trips() {
     for json in [
         "{}",
