@@ -94,7 +94,7 @@ impl WindowsWindowInner {
             // whichever window was active before the click. If that handler consumes the
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+            WM_MOUSEACTIVATE => Some(mouse_activation(handle) as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
@@ -1858,5 +1858,15 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+/// A window made never to be activated is not, by a click either.
+fn mouse_activation(handle: HWND) -> u32 {
+    let style = unsafe { get_window_long(handle, GWL_EXSTYLE) } as u32;
+    if style & WS_EX_NOACTIVATE.0 != 0 {
+        MA_NOACTIVATE
+    } else {
+        MA_ACTIVATE
     }
 }

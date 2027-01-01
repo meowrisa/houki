@@ -10,8 +10,10 @@ use aaacord_net::transport::{
     SocketReceiver, SocketSender, SocketTransport, TransportError, Transports,
 };
 use aaacord_session::{QrRunner, TransportGuard, TransportGuardError};
-use aaacord_state::{Settings, shortcuts::Action, workspace::QueuedSend};
-use gpui::{AnyWindowHandle, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+use aaacord_state::{Settings, settings::Corner, shortcuts::Action, workspace::QueuedSend};
+use gpui::{
+    AnyWindowHandle, Keystroke, MouseButton, TestAppContext, VisualTestContext, WindowHandle,
+};
 use gpui_component::Root;
 use std::cell::Cell;
 use std::sync::{
@@ -3563,4 +3565,143 @@ fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut 
     focus(&shell, main, false, cx);
     hotkey(&shell, Action::MuteVoice, Passive, cx);
     assert_eq!(toggles(), ["mute"]);
+}
+
+// --- The in-app popup ---
+
+/// A shell whose alerts make the popup and nothing else: no sound, tray or system
+/// notification.
+fn popping(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<Store>, &mut VisualTestContext) {
+    let settings = Settings {
+        popup: true,
+        flash: false,
+        tray_notify: false,
+        notify_sound: false,
+        ..Settings::default()
+    };
+    let (shell, store, cx) = open(settings, cx);
+    shell.update(cx, |shell, _| {
+        shell.interactive = true;
+        shell.alerts = alerts::AlertManager::new(true);
+    });
+    (shell, store, cx)
+}
+
+fn alert(
+    shell: &Entity<Shell>,
+    corner: Corner,
+    text: &str,
+    room: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
+    let settings = shell.read_with(cx, |s, cx| Settings {
+        popup_corner: corner,
+        ..s.store.read(cx).settings().clone()
+    });
+    let mut payload = alerts::format_alert(&settings, "Houki", None, "Houki", text, false);
+    payload.title = text.into();
+    payload.room_id = room.map(Into::into);
+    shell.update(cx, |s, cx| s.dispatch_alert(&settings, false, payload, cx));
+}
+
+/// The popup's window and what it says.
+fn popup(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(AnyWindowHandle, String)> {
+    let (window, view) = shell.read_with(cx, |s, _| match &s.toast {
+        toast::Toast::Open { window, .. } => Some((*window, s.toast.view()?)),
+        _ => None,
+    })?;
+    Some((
+        window,
+        view.read_with(cx, |view, _| view.payload().title.clone()),
+    ))
+}
+
+fn windows(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| cx.windows().len())
+}
+
+#[gpui::test]
+fn the_popup_takes_no_focus_and_is_reused_until_its_corner_changes(cx: &mut TestAppContext) {
+    let (shell, _, cx) = popping(cx);
+    alert(&shell, Corner::BottomRight, "one", None, cx);
+    cx.run_until_parked();
+    let (first, said) = popup(&shell, cx).expect("a popup");
+    assert_eq!((said.as_str(), windows(cx)), ("one", 2));
+    let (size, wanted) = cx.update(|_, cx| {
+        let wanted = alerts::ToastView::size(theme(cx));
+        let size = first.update(cx, |_, window, _| window.viewport_size());
+        (size.unwrap(), wanted)
+    });
+    assert_eq!(size, wanted);
+
+    alert(&shell, Corner::BottomRight, "two", None, cx);
+    cx.run_until_parked();
+    assert_eq!(popup(&shell, cx), Some((first, "two".into())));
+
+    alert(&shell, Corner::TopLeft, "three", None, cx);
+    cx.run_until_parked();
+    let (moved, said) = popup(&shell, cx).expect("a popup");
+    assert_ne!(moved, first);
+    assert_eq!((said.as_str(), windows(cx)), ("three", 2));
+    // Making, updating and replacing it never took the focus from the main window.
+    assert!(cx.update(|window, _| window.is_window_active()));
+}
+
+#[gpui::test]
+fn the_popup_goes_after_its_time_and_keeps_the_newest_message(cx: &mut TestAppContext) {
+    let (shell, _, cx) = popping(cx);
+    // The second arrives before the window for the first is made.
+    alert(&shell, Corner::BottomRight, "one", None, cx);
+    alert(&shell, Corner::BottomRight, "two", None, cx);
+    cx.run_until_parked();
+    assert_eq!(popup(&shell, cx).expect("a popup").1, "two");
+    assert_eq!(windows(cx), 2);
+    cx.executor().advance_clock(alerts::TOAST_LIFETIME);
+    cx.run_until_parked();
+    assert_eq!((popup(&shell, cx), windows(cx)), (None, 1));
+}
+
+#[gpui::test]
+fn clicking_the_popup_opens_its_room_or_only_dismisses_it(cx: &mut TestAppContext) {
+    let (shell, store, cx) = popping(cx);
+    let before = current(&store, cx);
+    let other = store.read_with(cx, |store, _| {
+        let workspace = store.workspace();
+        workspace
+            .groups()
+            .iter()
+            .flat_map(|group| &group.rooms)
+            .find(|id| id.as_ref() != before)
+            .expect("a second room")
+            .to_string()
+    });
+    let click = |button: MouseButton, cx: &mut VisualTestContext| {
+        alert(&shell, Corner::BottomRight, "hello", Some(&other), cx);
+        cx.run_until_parked();
+        let (window, _) = popup(&shell, cx).expect("a popup");
+        let mut card = VisualTestContext::from_window(window, cx);
+        card.update(|window, cx| window.draw(cx).clear(cx));
+        let at = gpui::point(px(40.), px(20.));
+        card.simulate_mouse_down(at, button, gpui::Modifiers::none());
+        card.simulate_mouse_up(at, button, gpui::Modifiers::none());
+        card.run_until_parked();
+    };
+    click(MouseButton::Right, cx);
+    assert_eq!((popup(&shell, cx), windows(cx)), (None, 1));
+    assert_eq!(current(&store, cx), before);
+    click(MouseButton::Left, cx);
+    assert_eq!((popup(&shell, cx), windows(cx)), (None, 1));
+    assert_eq!(current(&store, cx), other);
+}
+
+#[gpui::test]
+fn closing_the_main_window_takes_the_popup_along(cx: &mut TestAppContext) {
+    let (shell, _, cx) = popping(cx);
+    alert(&shell, Corner::BottomRight, "one", None, cx);
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 2);
+    let app = cx.cx.clone();
+    cx.update(|window, _| window.remove_window());
+    app.run_until_parked();
+    assert_eq!(app.read(|cx| cx.windows().len()), 0);
 }

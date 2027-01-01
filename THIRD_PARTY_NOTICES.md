@@ -34,7 +34,7 @@ This document summarizes third-party assets, vendored code, and optional runtime
 - **Location:** `rust/vendor/gpui_platform_windows` (referenced via `[patch.crates-io]` in `rust/Cargo.toml`)
 - **Upstream:** [`zed-industries/gpui`](https://github.com/zed-industries/gpui)
 - **License:** Apache-2.0 (see `rust/vendor/gpui_platform_windows/LICENSE-APACHE`)
-- **Modifications:** Modified locally for parked-idle Windows frame handling.
+- **Modifications:** Modified locally for parked-idle Windows frame handling, and for pop-ups opened without focus: they are never activated, not even by a click, have no frame, and are created at their final place.
 
 ## Optional Downloaded Binaries (Not Committed)
 

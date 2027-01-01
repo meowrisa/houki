@@ -30,6 +30,9 @@ mod shots {
     impl Render for ToastHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let c = theme(cx).colors;
+            let card = ToastView::size(theme(cx));
+            let sized =
+                |view: &Entity<ToastView>| div().w(card.width).h(card.height).child(view.clone());
             div()
                 .size_full()
                 .flex()
@@ -39,9 +42,9 @@ mod shots {
                 .gap(px(14.))
                 .p(px(20.))
                 .bg(c.base)
-                .child(self.normal.clone())
-                .child(self.spoiler.clone())
-                .child(self.hidden_preview.clone())
+                .child(sized(&self.normal))
+                .child(sized(&self.spoiler))
+                .child(sized(&self.hidden_preview))
         }
     }
 

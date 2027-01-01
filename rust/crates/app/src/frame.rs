@@ -8,11 +8,11 @@ use crate::{
     ui::tooltip,
 };
 use gpui::{
-    AnyElement, App, Bounds, FocusHandle, FontWeight, ImageSource, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, RenderImage, RenderOnce, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, img, prelude::FluentBuilder as _,
-    px, rgb, size,
+    AnyElement, App, Bounds, DisplayId, FocusHandle, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, RenderImage,
+    RenderOnce, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, img,
+    prelude::FluentBuilder as _, px, rgb, size,
 };
 use std::sync::Arc;
 
@@ -191,21 +191,48 @@ pub fn hide_window(window: &Window) {
     linux::hide(window);
 }
 
+/// What has to be done to a window before it can be brought forward.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reveal {
+    Maximize,
+    Restore,
+    /// Shown at the size it has, maximized or full screen.
+    Show,
+}
+
+/// A window on the screen is left as it is: restoring it would unsnap it, or shrink one
+/// that went full screen from maximized.
+#[cfg(any(windows, test))]
+fn reveal(minimized: bool, visible: bool, was_maximized: bool) -> Option<Reveal> {
+    match (minimized, visible) {
+        (true, _) if was_maximized => Some(Reveal::Maximize),
+        (true, _) => Some(Reveal::Restore),
+        (false, false) => Some(Reveal::Show),
+        (false, true) => None,
+    }
+}
+
 /// Restores a hidden or minimized window and brings it to the foreground.
 pub fn show_and_activate(window: &Window, was_maximized: bool) {
     #[cfg(windows)]
     if let Some(handle) = hwnd(window) {
         use windows::Win32::UI::WindowsAndMessaging::{
-            SW_RESTORE, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindowAsync,
-        };
-        let cmd = if was_maximized {
-            SW_SHOWMAXIMIZED
-        } else {
-            SW_RESTORE
+            IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow,
+            ShowWindowAsync,
         };
         // SAFETY: the handle belongs to this live window.
         unsafe {
-            let _ = ShowWindowAsync(handle, cmd);
+            let minimized = IsIconic(handle).as_bool();
+            let visible = IsWindowVisible(handle).as_bool();
+            if let Some(reveal) = reveal(minimized, visible, was_maximized) {
+                let command = match reveal {
+                    Reveal::Maximize => SW_SHOWMAXIMIZED,
+                    Reveal::Restore => SW_RESTORE,
+                    Reveal::Show => SW_SHOW,
+                };
+                let _ = ShowWindowAsync(handle, command);
+            }
             let _ = SetForegroundWindow(handle);
         }
     }
@@ -232,6 +259,107 @@ pub fn is_minimized(window: &Window) -> bool {
         let _ = window;
         false
     }
+}
+
+/// The monitor a popup beside `main` goes on, where the platform tells: the part windows
+/// may use in screen pixels, its scale, and GPUI's id for it. `None` without a real window.
+pub fn popup_monitor(main: &Window) -> Option<(Bounds<Pixels>, f32, Option<DisplayId>)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Graphics::Gdi::{
+                GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+            },
+            UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        };
+        let handle = hwnd(main)?;
+        // MonitorFromWindow uses the pre-minimize bounds for a minimized window.
+        // SAFETY: the handle belongs to this live window.
+        let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTOPRIMARY) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (mut dpi, mut other) = (0, 0);
+        // SAFETY: both are given room of the size they ask for.
+        unsafe {
+            GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other).ok()?;
+        }
+        let work = info.rcWork;
+        let area = Bounds::new(
+            gpui::point(px(work.left as f32), px(work.top as f32)),
+            size(
+                px((work.right - work.left) as f32),
+                px((work.bottom - work.top) as f32),
+            ),
+        );
+        // GPUI names a display by its monitor handle.
+        let id = DisplayId::new(monitor.0 as u64);
+        Some((area, dpi as f32 / 96., Some(id)))
+    }
+    // GPUI's X11 display is every monitor at once, and knows of no panel.
+    #[cfg(target_os = "linux")]
+    return linux::usable_area(main).map(|area| (area, main.scale_factor(), None));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = main;
+        None
+    }
+}
+
+/// Whether a popup can be put in a corner of the screen. A Wayland compositor without the
+/// layer shell places windows itself.
+pub fn can_place_popups(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wayland(cx) || crate::platform::linux::toplevels::layer_shell();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        true
+    }
+}
+
+/// Moves a popup just made to `bounds`, in screen pixels. GPUI is a little off on X11, and
+/// Windows rescales a window moved to a monitor with another DPI than the one it was made on.
+pub fn pin(window: &Window, bounds: Bounds<Pixels>, cx: &App) {
+    let whole = |side: Pixels| f32::from(side).round() as i32;
+    let (x, y) = (whole(bounds.origin.x), whole(bounds.origin.y));
+    #[cfg(windows)]
+    if let Some(handle) = hwnd(window) {
+        use windows::Win32::{
+            Foundation::RECT,
+            UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
+        };
+        let (width, height) = (whole(bounds.size.width), whole(bounds.size.height));
+        // Once GPUI is done: the move calls back into it.
+        cx.foreground_executor()
+            .spawn(async move {
+                let wanted = RECT {
+                    left: x,
+                    top: y,
+                    right: x + width,
+                    bottom: y + height,
+                };
+                // A move that changes the DPI is answered with a rescale; the next holds.
+                for _ in 0..2 {
+                    let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+                    let mut now = RECT::default();
+                    // SAFETY: a window that is gone by now is refused.
+                    let held = unsafe {
+                        SetWindowPos(handle, None, x, y, width, height, flags).is_ok()
+                            && GetWindowRect(handle, &mut now).is_ok()
+                    };
+                    if !held || now == wanted {
+                        break;
+                    }
+                }
+            })
+            .detach();
+    }
+    #[cfg(target_os = "linux")]
+    linux::move_to(window, x, y);
+    let _ = (x, y, window, cx);
 }
 
 /// Flashes the window's taskbar button `count` times.
@@ -529,6 +657,21 @@ mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             Frame::new("test", &self.0, div())
+        }
+    }
+
+    #[test]
+    fn only_a_window_out_of_sight_is_shown_before_it_is_raised() {
+        // On the screen: normal, maximized, snapped or full screen.
+        for was_maximized in [false, true] {
+            assert_eq!(reveal(false, true, was_maximized), None);
+            // Hidden to the tray, it keeps its size.
+            assert_eq!(reveal(false, false, was_maximized), Some(Reveal::Show));
+        }
+        // Minimized, whether or not it was then hidden to the tray.
+        for visible in [false, true] {
+            assert_eq!(reveal(true, visible, true), Some(Reveal::Maximize));
+            assert_eq!(reveal(true, visible, false), Some(Reveal::Restore));
         }
     }
 

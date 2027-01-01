@@ -1,6 +1,7 @@
 //! X11 window operations GPUI has no call for, made on a second connection: window ids
 //! belong to the server, so any client may act on them.
 
+use gpui::{Bounds, Pixels, Point, point, px, size};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
@@ -12,6 +13,7 @@ use x11rb::{
     properties::{WmSizeHints, WmSizeHintsSpecification},
     protocol::{
         Event,
+        randr::ConnectionExt as _,
         xproto::{
             Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
             ConnectionExt as _, EventMask, PropMode, UNMAP_NOTIFY_EVENT, UnmapNotifyEvent, Window,
@@ -25,6 +27,7 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         WM_STATE,
         _NET_ACTIVE_WINDOW,
+        _NET_CURRENT_DESKTOP,
         _NET_FRAME_EXTENTS,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
@@ -32,6 +35,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_FOCUSED,
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WORKAREA,
     }
 }
 
@@ -249,6 +253,81 @@ pub fn demand_attention(window: Window) {
     let _ = x.conn.flush();
 }
 
+pub fn move_to(window: Window, x: i32, y: i32) {
+    let Some(server) = self::x() else { return };
+    let _ = server
+        .conn
+        .configure_window(window, &ConfigureWindowAux::new().x(x).y(y));
+    let _ = server.conn.flush();
+}
+
+fn area(x: i32, y: i32, width: u32, height: u32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(x as f32), px(y as f32)),
+        size(px(width as f32), px(height as f32)),
+    )
+}
+
+/// The monitor `window` is on, else the primary one, less what the work area leaves out.
+fn pick_area(
+    monitors: &[(Bounds<Pixels>, bool)],
+    window: Option<Point<Pixels>>,
+    work: Option<Bounds<Pixels>>,
+) -> Option<Bounds<Pixels>> {
+    let (monitor, _) = window
+        .and_then(|at| monitors.iter().find(|(monitor, _)| monitor.contains(&at)))
+        .or_else(|| monitors.iter().find(|(_, primary)| *primary))
+        .or_else(|| monitors.first())?;
+    let usable = work
+        .map(|work| monitor.intersect(&work))
+        .filter(|usable| usable.size.width > px(0.) && usable.size.height > px(0.));
+    Some(usable.unwrap_or(*monitor))
+}
+
+/// Where on the screen a popup may go, in screen pixels: on the monitor holding the middle
+/// of `window`, else on the primary one, and clear of panels.
+pub fn usable_area(window: Option<Window>) -> Option<Bounds<Pixels>> {
+    let x = x()?;
+    let listed = x
+        .conn
+        .randr_query_version(1, 5)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|_| x.conn.randr_get_monitors(x.root, true).ok())
+        .and_then(|cookie| cookie.reply().ok());
+    let mut monitors: Vec<_> = listed
+        .into_iter()
+        .flat_map(|reply| reply.monitors)
+        .map(|m| {
+            let bounds = area(m.x.into(), m.y.into(), m.width.into(), m.height.into());
+            (bounds, m.primary)
+        })
+        .collect();
+    if monitors.is_empty() {
+        let screen = x.conn.get_geometry(x.root).ok()?.reply().ok()?;
+        monitors.push((area(0, 0, screen.width.into(), screen.height.into()), true));
+    }
+    let middle = window.and_then(|window| {
+        let (left, top) = x.origin(window)?;
+        let geometry = x.conn.get_geometry(window).ok()?.reply().ok()?;
+        Some(point(
+            px((left + i32::from(geometry.width) / 2) as f32),
+            px((top + i32::from(geometry.height) / 2) as f32),
+        ))
+    });
+    let desktop = x
+        .values(x.root, x.atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL)
+        .first()
+        .map_or(0, |&desktop| desktop as usize);
+    let work = x
+        .values(x.root, x.atoms._NET_WORKAREA, AtomEnum::CARDINAL)
+        .as_chunks::<4>()
+        .0
+        .get(desktop)
+        .map(|it| area(it[0] as i32, it[1] as i32, it[2], it[3]));
+    pick_area(&monitors, middle, work)
+}
+
 /// Reports each change of the window's state, which is how a minimize is heard of: it
 /// changes neither the bounds nor anything else GPUI observes. The thread sleeps in the
 /// server's socket, so an idle window costs nothing.
@@ -280,4 +359,38 @@ pub fn watch(window: Window) -> Option<mpsc::UnboundedReceiver<()>> {
         })
         .ok()?;
     Some(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_popup_area_is_one_monitor_less_the_panels() {
+        // A 1080p primary with a 40 px panel below it, right of a 1440p screen.
+        let (left, main) = (area(0, 0, 2560, 1440), area(2560, 0, 1920, 1080));
+        let monitors = [(left, false), (main, true)];
+        let work = Some(area(0, 0, 4480, 1040));
+        let on_left = Some(point(px(100.), px(100.)));
+        let on_main = Some(point(px(3000.), px(500.)));
+        assert_eq!(
+            pick_area(&monitors, on_left, work),
+            Some(area(0, 0, 2560, 1040))
+        );
+        assert_eq!(
+            pick_area(&monitors, on_main, work),
+            Some(area(2560, 0, 1920, 1040))
+        );
+        // No main window on a screen, or one dragged off all of them: the primary.
+        assert_eq!(
+            pick_area(&monitors, None, work),
+            Some(area(2560, 0, 1920, 1040))
+        );
+        let lost = Some(point(px(-500.), px(-500.)));
+        assert_eq!(pick_area(&monitors, lost, None), Some(main));
+        // A work area that misses the monitor altogether is not believed.
+        let elsewhere = Some(area(0, 1200, 2560, 240));
+        assert_eq!(pick_area(&monitors, on_main, elsewhere), Some(main));
+        assert_eq!(pick_area(&[], on_main, work), None);
+    }
 }

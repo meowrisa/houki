@@ -161,7 +161,7 @@ pub(super) struct Voice {
     serial: u64,
     pub(super) main: AnyWindowHandle,
     /// Every other window of ours, closed with the main one.
-    others: Rc<RefCell<Vec<WindowHandle<Root>>>>,
+    others: Rc<RefCell<Vec<AnyWindowHandle>>>,
     focused: HashSet<WindowId>,
 }
 
@@ -189,7 +189,7 @@ impl Voice {
         let from_bar = cx.subscribe_in(&bar, window, Shell::strip_event);
         let from_strip = cx.subscribe_in(&strip, window, Shell::strip_event);
 
-        let others: Rc<RefCell<Vec<WindowHandle<Root>>>> = Rc::default();
+        let others: Rc<RefCell<Vec<AnyWindowHandle>>> = Rc::default();
         let main = window.window_handle();
         let (all, shell) = (others.clone(), cx.weak_entity());
         cx.on_window_closed(move |cx, closed| {
@@ -234,9 +234,14 @@ impl Voice {
         (voice, vec![heard, from_stage, from_bar, from_strip])
     }
 
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.serial += 1;
         self.serial
+    }
+
+    /// A window to close with the main one.
+    pub(super) fn adopt(&self, window: AnyWindowHandle) {
+        self.others.borrow_mut().push(window);
     }
 }
 
@@ -560,7 +565,7 @@ impl Shell {
                 return;
             };
             let _ = shell.update(cx, |shell, cx| {
-                shell.voice.others.borrow_mut().push(window);
+                shell.voice.adopt(window.into());
                 done(shell, window, view, cx);
             });
         })
@@ -1120,7 +1125,7 @@ impl Shell {
             self.message_log = Pane::Closed;
         }
         if self.toast.in_window(id) {
-            self.toast = Pane::Closed;
+            self.toast = Default::default();
             self.toast_dismiss = None;
         }
         if self.voice.focused.remove(&id) {
