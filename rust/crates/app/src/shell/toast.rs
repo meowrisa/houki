@@ -296,6 +296,12 @@ impl Shell {
     }
 
     fn notify_instead(&mut self, waiting: Vec<Note>, cx: &mut Context<Self>) {
+        // A balloon shows only from the tray icon, which may be off.
+        #[cfg(windows)]
+        if let Some(note) = waiting.last() {
+            let line = format!("{}: {}", note.payload.title, note.payload.balloon_text);
+            self.tell(line, cx);
+        }
         for payload in unsent(waiting) {
             self.notify_system(payload.title, payload.balloon_text, payload.room_id, cx);
         }

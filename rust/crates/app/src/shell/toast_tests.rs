@@ -79,6 +79,29 @@ fn scaling_taskbar_edges_and_monitor_origins_are_followed() {
     );
 }
 
+/// Windows creates the window from the logical rectangle, scaled back up by GPUI's own
+/// rounding; it must land on the pixels it is then moved to.
+#[test]
+fn the_logical_rectangle_scales_back_to_the_same_pixels() {
+    let areas = [
+        rect(0., 0., 1920., 1032.),
+        rect(3840., 0., 7680., 4272.),
+        rect(-5120., -2880., 5120., 2832.),
+    ];
+    for scale in [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5, 3., 3.5, 4., 5.] {
+        for area in areas {
+            for corner in CORNERS {
+                let exact = device_bounds(area, scale, card(), corner);
+                let logical = exact.map(|side| side / scale);
+                let made = logical
+                    .to_device_pixels(scale)
+                    .map(|side| px(side.0 as f32));
+                assert_eq!(made, exact, "{corner:?} at {scale} in {area:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_card_larger_than_the_area_starts_at_its_corner() {
     let area = rect(100., 50., 200., 60.);

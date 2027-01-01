@@ -191,22 +191,48 @@ pub fn hide_window(window: &Window) {
     linux::hide(window);
 }
 
+/// What has to be done to a window before it can be brought forward.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reveal {
+    Maximize,
+    Restore,
+    /// Shown at the size it has, maximized or full screen.
+    Show,
+}
+
+/// A window on the screen is left as it is: restoring it would unsnap it, or shrink one
+/// that went full screen from maximized.
+#[cfg(any(windows, test))]
+fn reveal(minimized: bool, visible: bool, was_maximized: bool) -> Option<Reveal> {
+    match (minimized, visible) {
+        (true, _) if was_maximized => Some(Reveal::Maximize),
+        (true, _) => Some(Reveal::Restore),
+        (false, false) => Some(Reveal::Show),
+        (false, true) => None,
+    }
+}
+
 /// Restores a hidden or minimized window and brings it to the foreground.
 pub fn show_and_activate(window: &Window, was_maximized: bool) {
     #[cfg(windows)]
     if let Some(handle) = hwnd(window) {
         use windows::Win32::UI::WindowsAndMessaging::{
-            SW_RESTORE, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindowAsync,
-        };
-        // Restoring a window that is maximized on the screen would shrink it.
-        let cmd = if was_maximized || window.is_maximized() {
-            SW_SHOWMAXIMIZED
-        } else {
-            SW_RESTORE
+            IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow,
+            ShowWindowAsync,
         };
         // SAFETY: the handle belongs to this live window.
         unsafe {
-            let _ = ShowWindowAsync(handle, cmd);
+            let minimized = IsIconic(handle).as_bool();
+            let visible = IsWindowVisible(handle).as_bool();
+            if let Some(reveal) = reveal(minimized, visible, was_maximized) {
+                let command = match reveal {
+                    Reveal::Maximize => SW_SHOWMAXIMIZED,
+                    Reveal::Restore => SW_RESTORE,
+                    Reveal::Show => SW_SHOW,
+                };
+                let _ = ShowWindowAsync(handle, command);
+            }
             let _ = SetForegroundWindow(handle);
         }
     }
@@ -631,6 +657,21 @@ mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             Frame::new("test", &self.0, div())
+        }
+    }
+
+    #[test]
+    fn only_a_window_out_of_sight_is_shown_before_it_is_raised() {
+        // On the screen: normal, maximized, snapped or full screen.
+        for was_maximized in [false, true] {
+            assert_eq!(reveal(false, true, was_maximized), None);
+            // Hidden to the tray, it keeps its size.
+            assert_eq!(reveal(false, false, was_maximized), Some(Reveal::Show));
+        }
+        // Minimized, whether or not it was then hidden to the tray.
+        for visible in [false, true] {
+            assert_eq!(reveal(true, visible, true), Some(Reveal::Maximize));
+            assert_eq!(reveal(true, visible, false), Some(Reveal::Restore));
         }
     }
 

@@ -20,7 +20,7 @@ The Rust workspace lives in `rust/` (`edition = "2024"`, `resolver = "3"`). Crat
 | `aaacord-session` | `rust/crates/session` | Live session controller, gateway-to-workspace reducer, paced send pipeline, and call orchestration (injected transports, no UI). |
 | `aaacord` (`houki` bin) | `rust/crates/app` | GPUI desktop application, custom widgets (`src/ui/`), shell, demo workspace, benchmark, and shot harness. |
 
-`rust/vendor/gpui_platform_windows` is a patched vendored copy of `gpui_platform_windows = 0.3.0` (referenced via `[patch.crates-io]` in `rust/Cargo.toml`) to support parked-idle Windows frames.
+`rust/vendor/gpui_platform_windows` is a patched vendored copy of `gpui_platform_windows = 0.3.0` (referenced via `[patch.crates-io]` in `rust/Cargo.toml`) to support parked-idle Windows frames, and a pop-up opened without focus (the in-app popup) that is never activated, not even by a click, and is created at its final place. Keep both when re-vendoring.
 
 Platform code sits behind `cfg(windows)` and `cfg(target_os = "linux")`. A change to either side must keep both building: `nix develop` for Linux, `nix develop .#windows` for Windows from Linux. On Linux, GStreamer is loaded with `dlopen` on first use, and D-Bus, X11, Wayland and PulseAudio are spoken directly, so Houki starts without any of them: never link a new system library. A missing service turns its feature off with a short message. Sessions are encrypted with a key from the Secret Service and never stored in plain text. `packaging/` holds the Nix package, AppImage and Windows cross-build.
 

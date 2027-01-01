@@ -3488,17 +3488,11 @@ fn the_popup_takes_no_focus_and_is_reused_until_its_corner_changes(cx: &mut Test
     cx.run_until_parked();
     let (first, said) = popup(&shell, cx).expect("a popup");
     assert_eq!((said.as_str(), windows(cx)), ("one", 2));
-    assert!(cx.update(|window, _| window.is_window_active()));
-    let (active, size, wanted) = cx.update(|_, cx| {
+    let (size, wanted) = cx.update(|_, cx| {
         let wanted = alerts::ToastView::size(theme(cx));
-        let (active, size) = first
-            .update(cx, |_, window, _| {
-                (window.is_window_active(), window.viewport_size())
-            })
-            .unwrap();
-        (active, size, wanted)
+        let size = first.update(cx, |_, window, _| window.viewport_size());
+        (size.unwrap(), wanted)
     });
-    assert!(!active);
     assert_eq!(size, wanted);
 
     alert(&shell, Corner::BottomRight, "two", None, cx);
@@ -3510,6 +3504,8 @@ fn the_popup_takes_no_focus_and_is_reused_until_its_corner_changes(cx: &mut Test
     let (moved, said) = popup(&shell, cx).expect("a popup");
     assert_ne!(moved, first);
     assert_eq!((said.as_str(), windows(cx)), ("three", 2));
+    // Making, updating and replacing it never took the focus from the main window.
+    assert!(cx.update(|window, _| window.is_window_active()));
 }
 
 #[gpui::test]

@@ -514,15 +514,9 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp && !params.focus {
-            // A notification: never activated, not even by a click, and no frame, which an
-            // overlapped window would be given whatever its style says.
-            (
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                WS_POPUP,
-            )
-        } else if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+        let (mut dwexstyle, dwstyle) = if let Some(styles) = popup_styles(&params.kind, params.focus)
+        {
+            styles
         } else {
             let mut dwstyle = WS_SYSMENU;
 
@@ -554,6 +548,20 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
+        // A notification is made where it goes. `WS_POPUP` ignores `CW_USEDEFAULT`, so it
+        // would start empty on the primary monitor, and moving it from there to a monitor
+        // with another DPI rescales it.
+        let placed = (params.kind == WindowKind::PopUp && !params.focus)
+            .then(|| params.bounds.to_device_pixels(display.scale_factor()));
+        let (x, y, width, height) = match placed {
+            Some(at) => (
+                at.origin.x.0,
+                at.origin.y.0,
+                at.size.width.0,
+                at.size.height.0,
+            ),
+            None => (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT),
+        };
         let appearance = system_appearance().unwrap_or_default();
         let mut context = WindowCreateContext {
             inner: None,
@@ -585,10 +593,10 @@ impl WindowsWindow {
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
+                width,
+                height,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -609,6 +617,11 @@ impl WindowsWindow {
             hide_dwm_border(hwnd, windows_build_number);
         }
         this.state.border_offset.update(hwnd)?;
+        // The renderer starts at 1x1 and is sized by `WM_SIZE`, which the placement below
+        // need not send for a window that is already that size.
+        if let Some(at) = placed {
+            this.state.renderer.borrow_mut().resize(at.size);
+        }
         let placement =
             retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
         if params.show {
@@ -1688,6 +1701,22 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, b
     }
 }
 
+/// The styles of a pop-up; `None` for other windows. One that is not to take the focus is a
+/// notification: never activated, not even by a click, and without the frame an overlapped
+/// window is given whatever its style says.
+fn popup_styles(kind: &WindowKind, focus: bool) -> Option<(WINDOW_EX_STYLE, WINDOW_STYLE)> {
+    if *kind != WindowKind::PopUp {
+        None
+    } else if focus {
+        Some((WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0)))
+    } else {
+        Some((
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            WS_POPUP,
+        ))
+    }
+}
+
 /// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.
 fn hide_dwm_border(hwnd: HWND, windows_build_number: u32) {
     // DWMWA_BORDER_COLOR is available only on Windows 11 (build 22000) or later
@@ -1789,9 +1818,22 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::ClickState;
-    use gpui::{DevicePixels, MouseButton, point};
+    use super::{ClickState, popup_styles};
+    use gpui::{DevicePixels, MouseButton, WindowKind, point};
     use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    #[test]
+    fn only_a_popup_without_focus_is_never_activated() {
+        let quiet = popup_styles(&WindowKind::PopUp, false);
+        let never = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        assert_eq!(quiet, Some((never, WS_POPUP)));
+        let focused = popup_styles(&WindowKind::PopUp, true);
+        let usual = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        assert_eq!(focused, Some((usual, WINDOW_STYLE(0x0))));
+        assert_eq!(popup_styles(&WindowKind::Normal, false), None);
+        assert_eq!(popup_styles(&WindowKind::Dialog, false), None);
+    }
 
     #[test]
     fn test_double_click_interval() {
