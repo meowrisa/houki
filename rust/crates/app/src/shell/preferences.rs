@@ -2335,7 +2335,7 @@ mod tests {
             (None, ""),
             (Some("bad.ogg"), "Choose a .wav file."),
             (
-                Some(r"\\server\sound.wav"),
+                Some(r"\\server\share\sound.wav"),
                 "Choose a local .wav file with a valid path.",
             ),
         ] {
