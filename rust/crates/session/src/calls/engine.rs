@@ -920,12 +920,20 @@ impl State {
                 transport,
                 result: Err(error),
             } if live(call, transport) => {
-                self.failed(match error {
+                let loss = error.loss();
+                let reason = match error {
                     SessionError::Socket(SocketError::Closed(4017)) => {
                         "Discord rejected this voice encryption version.".into()
                     }
                     other => other.to_string(),
-                });
+                };
+                match loss {
+                    Some(loss) => {
+                        let effects = self.calls.lost(loss, reason, now());
+                        self.apply(effects);
+                    }
+                    None => self.failed(reason),
+                }
             }
             Report::StateFailed {
                 error: Error::SessionRejected(why),

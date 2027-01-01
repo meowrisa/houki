@@ -843,17 +843,24 @@ async fn a_share_survives_a_resume_and_a_stop_made_meanwhile_is_sent() {
 
 #[tokio::test(start_paused = true)]
 async fn a_share_ends_when_the_voice_session_is_replaced() {
-    let server = server();
-    let mut me = joined(&server).await;
-    me.send(go_live(1, false)).await;
-    me.signal.hook().disconnected();
-    settle().await;
-    me.signal.renew_session();
-    me.gateway("READY", ready_payload(ME)).await;
-    wait(1000).await;
-    assert!(me.call().is_some(), "{:?}", me.failures());
-    assert!(sharing(&mut me).is_none());
-    assert_eq!(me.failures(), ["Stream ended."]);
+    for new_session in [true, false] {
+        let server = crate::support::server();
+        let mut me = joined(&server).await;
+        me.send(go_live(1, false)).await;
+        if new_session {
+            me.signal.hook().disconnected();
+            settle().await;
+            me.signal.renew_session();
+            me.gateway("READY", ready_payload(ME)).await;
+        } else {
+            me.signal
+                .move_server(GUILD, json!("moved.discord.media"), "second");
+        }
+        wait(1000).await;
+        assert!(me.call().is_some(), "{:?}", me.failures());
+        assert!(sharing(&mut me).is_none(), "{new_session}");
+        assert_eq!(me.failures(), ["Stream ended."]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 pub(crate) const MOVED: &str = "Left or moved out of the voice channel.";
-const SERVER_CHANGED: &str = "Voice server changed. Rejoin when available.";
+pub(crate) const SERVER_CHANGED: &str = "Voice server changed. Rejoin when available.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("Unrecognized Discord voice endpoint.")]
@@ -121,6 +121,10 @@ pub struct VoiceJoin {
     ended: Option<&'static str>,
     /// The voice session of a gateway session that is gone.
     stale: Text,
+    /// The voice session this one must turn out to be: a rejoin keeps it.
+    expected: Text,
+    /// Counts the voice servers we were given, `null` included.
+    server_revision: u32,
 }
 
 impl VoiceJoin {
@@ -137,14 +141,41 @@ impl VoiceJoin {
             release_channel: false,
             ended: None,
             stale: "".into(),
+            expected: "".into(),
+            server_revision: 0,
         }
+    }
+
+    fn fresh(&self) -> Self {
+        Self::new(self.guild.clone(), self.channel.clone(), self.user.clone())
+    }
+
+    /// The same channel again, on the same gateway session.
+    pub fn again(&self) -> Self {
+        let mut next = self.fresh();
+        next.expected = self.known_session().into();
+        next
     }
 
     /// The same channel again, on a new gateway session.
     pub fn renewed(&self) -> Self {
-        let mut next = Self::new(self.guild.clone(), self.channel.clone(), self.user.clone());
-        next.stale = self.session_id.clone();
+        let mut next = self.fresh();
+        next.stale = self.known_session().into();
         next
+    }
+
+    /// The voice session, or the one a rejoin is still waiting to hear of.
+    pub fn known_session(&self) -> &str {
+        if self.session_id.is_empty() {
+            &self.expected
+        } else {
+            &self.session_id
+        }
+    }
+
+    /// Changes whenever the voice server does.
+    pub fn server_revision(&self) -> u32 {
+        self.server_revision
     }
 
     pub fn guild(&self) -> Option<&Id> {
@@ -184,7 +215,10 @@ impl VoiceJoin {
     }
 
     pub fn ready(&self) -> bool {
-        self.ended.is_none() && !self.session_id.is_empty() && !self.token.is_empty()
+        self.ended.is_none()
+            && !self.session_id.is_empty()
+            && !self.token.is_empty()
+            && self.endpoint.is_some()
     }
 
     /// Available once both events arrived. Fails for a non-numeric channel id.
@@ -250,6 +284,11 @@ impl VoiceJoin {
         if !session.is_empty() && session == &*self.stale {
             return;
         }
+        // Another device took the account's voice while we were rejoining.
+        if !channel.is_empty() && !self.expected.is_empty() && session != &*self.expected {
+            self.end(MOVED);
+            return;
+        }
         let ours = &*self.session_id;
         if channel != &*self.channel {
             if channel.is_empty() {
@@ -273,23 +312,26 @@ impl VoiceJoin {
 
     fn server(&mut self, data: &Value) {
         let (endpoint, token) = (data.str_("endpoint"), data.str_("token"));
-        if !self.token.is_empty() {
-            let duplicate = voice_endpoint(endpoint).ok() == self.endpoint && token == &*self.token;
-            if !duplicate {
-                self.release_channel = true;
-                self.end(SERVER_CHANGED);
+        // A null endpoint: the server is being reallocated and another update follows.
+        if endpoint.is_empty() {
+            if self.endpoint.take().is_some() {
+                self.server_revision += 1;
             }
+            self.token = "".into();
             return;
         }
-        if endpoint.is_empty() || token.is_empty() {
+        if token.is_empty() {
             self.release_channel = true;
             self.end(SERVER_CHANGED);
             return;
         }
         match voice_endpoint(endpoint) {
             Ok(url) => {
-                self.endpoint = Some(url);
-                self.token = token.into();
+                if self.endpoint.as_ref() != Some(&url) || token != &*self.token {
+                    self.endpoint = Some(url);
+                    self.token = token.into();
+                    self.server_revision += 1;
+                }
             }
             Err(_) => {
                 self.release_channel = true;

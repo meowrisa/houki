@@ -1,7 +1,8 @@
 //! Go Live: our own share, the preview before it and the streams we watch.
 //!
 //! Each share or watch is a second voice connection run through the same supervision as
-//! the call. It is opened only by a user command, never retried, and ends with its call.
+//! the call. It is opened only by a user command, never retried, and ends with its call
+//! or with the call's voice connection, when that is replaced.
 
 use super::capture::{Feed, Hold, Picker};
 use super::contract::{CallCmd, CallTarget, MAX_WATCHED, Phase, StreamPhase, StreamState};

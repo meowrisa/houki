@@ -2,10 +2,12 @@
 //! socket messages, datagrams and the clock; send whatever it returns.
 //!
 //! A v8 resume keeps the UDP socket, DAVE group and sequence counters. Only an
-//! established session is retried, and it never identifies again.
+//! established session is retried, and it never identifies again. What a resume
+//! cannot fix is reported by [`SessionError::loss`] so the call may join anew.
 
 use super::Credentials;
 use crate::audio::{lock, monotonic_ms};
+use crate::call::Loss;
 use crate::codec::{Mixer, SILENCE};
 use crate::dave::{self, Dave, DaveError, MediaKind, PROTOCOL_VERSION, protocol::DaveProtocol};
 use crate::packets::{self, Mode, PacketCrypto, PacketError, SsrcTable};
@@ -80,7 +82,22 @@ pub enum SessionError {
 }
 
 impl SessionError {
-    /// Losses a resume may recover from. Everything else ends the call.
+    /// How the call may recover once this transport has given up. `None` ends it:
+    /// refusals, downgrades, being removed and device failures are final.
+    pub fn loss(&self) -> Option<Loss> {
+        match self {
+            Self::Socket(SocketError::Closed(4014)) => Some(Loss::Evicted),
+            // A refused resume, a session the server forgot and a group we lost.
+            Self::Resume
+            | Self::Socket(SocketError::Closed(4006 | 4009))
+            | Self::Dave(
+                DaveError::Unverified | DaveError::Transition | DaveError::Epoch | DaveError::Early,
+            ) => Some(Loss::Rejoin),
+            error => error.transient().then_some(Loss::Rejoin),
+        }
+    }
+
+    /// Losses a resume may recover from.
     pub fn transient(&self) -> bool {
         matches!(
             self,

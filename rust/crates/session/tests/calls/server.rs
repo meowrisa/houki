@@ -265,6 +265,8 @@ impl VoiceServer {
 
     /// The client closed its socket. Ignored after [`VoiceServer::interrupt`].
     pub fn closed(&mut self, index: usize) {
+        // A resumed socket belongs to the member that first identified.
+        let index = self.resolve(index);
         if self.peers[index].down.take().is_some() {
             self.depart(index);
         }
