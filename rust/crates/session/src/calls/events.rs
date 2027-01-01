@@ -304,10 +304,14 @@ impl State {
     /// Before a new session: what the old one still said about us, such as a kick. The
     /// new one only cleans up after it.
     fn replay_missed(&mut self) {
+        let missed = std::mem::take(&mut self.missed);
+        if !self.calls.knows_session() {
+            return;
+        }
         let Some(mut held) = self.held.take() else {
             return;
         };
-        let missed = std::mem::take(&mut self.missed).min(held.len());
+        let missed = missed.min(held.len());
         let later = held.split_off(missed);
         let (ours, mut held): (Vec<_>, Vec<_>) = held.into_iter().partition(|(kind, data)| {
             &**kind == "VOICE_STATE_UPDATE" && data.str_("user_id") == &*self.self_id

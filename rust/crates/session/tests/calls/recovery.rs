@@ -931,6 +931,51 @@ async fn an_unanswered_first_join_is_not_sent_forever() {
     assert_eq!(joins(&me), 4);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_first_join_does_not_take_over_another_device() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    drop_gateway(&mut me).await;
+    // A resume delivers this, then breaks off.
+    me.signal
+        .own_state(Some(GUILD), Some(ROOM), json!({"session_id":"phone"}));
+    settle().await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    me.gateway("READY_SUPPLEMENTAL", supplemental(ROOM, "phone"))
+        .await;
+    wait(6000).await;
+    assert!(me.call().is_none());
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_first_join_leaves_the_rejoins_for_later() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    for attempt in 1..=3 {
+        drop_gateway(&mut me).await;
+        renew(&mut me).await;
+        me.signal.answer.store(attempt == 3, Ordering::SeqCst);
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        wait(500).await;
+    }
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    wait(30_000).await;
+    lock(&server).close(ME, 4006);
+    wait(10_000).await;
+    assert_eq!(
+        me.phase(),
+        Some(Phase::WaitingForPeers),
+        "{:?}",
+        me.failures()
+    );
+}
+
 /// The longest wait before a reconnect, its jitter and the connection itself.
 #[test]
 fn a_call_outlives_the_longest_gateway_backoff() {

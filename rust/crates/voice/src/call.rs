@@ -537,6 +537,15 @@ impl Calls {
         self.drain()
     }
 
+    /// Whether the call knows its voice session, and so can tell its own state from
+    /// another device's.
+    pub fn knows_session(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|a| a.join.as_ref())
+            .is_some_and(|j| !j.known_session().is_empty())
+    }
+
     fn awaiting_roster(&self) -> bool {
         self.current
             .as_ref()
@@ -1460,6 +1469,11 @@ impl Calls {
         }
         if connected {
             let first = !active.joined_once;
+            if first {
+                // What the first join took is not held against a later loss.
+                active.attempts = 0;
+                active.first_loss = None;
+            }
             active.joined_once = true;
             active.joined_announced = true;
             active.reconnect_announced = false;
