@@ -180,6 +180,10 @@ impl Settings {
         if source.background == Default::default() {
             source.background = std::mem::take(&mut self.background);
         }
+        // Nor does it have sound packs.
+        if source.sound_pack == Default::default() {
+            source.sound_pack = std::mem::take(&mut self.sound_pack);
+        }
         let active_profile_id = self.active_profile_id.clone();
         let fresh_account_id = self.fresh_account_id.clone();
         let mut profiles = std::mem::take(&mut self.profiles);

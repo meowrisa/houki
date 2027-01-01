@@ -1,6 +1,6 @@
 mod common;
 
-use aaacord_state::settings::{Palette, ServerGroup, Settings};
+use aaacord_state::settings::{Palette, ServerGroup, Settings, SoundPack};
 use aaacord_types::Id;
 use common::Temp;
 use serde_json::json;
@@ -307,4 +307,20 @@ fn import_from_is_read_only_on_invalid_json_and_errors_on_missing_file() {
     let missing = temp.file("does-not-exist.json");
     let err = settings.import_from(&missing).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn import_from_keeps_the_sound_pack_unless_the_file_names_one() {
+    let temp = Temp::new();
+    let source = temp.file("legacy-workspace.json");
+    let mut settings = Settings {
+        sound_pack: SoundPack::Wood,
+        ..Default::default()
+    };
+    fs::write(&source, br#"{"Light":true}"#).unwrap();
+    settings.import_from(&source).unwrap();
+    assert_eq!(settings.sound_pack, SoundPack::Wood);
+    fs::write(&source, br#"{"SoundPack":"radio"}"#).unwrap();
+    settings.import_from(&source).unwrap();
+    assert_eq!(settings.sound_pack, SoundPack::Radio);
 }
