@@ -314,8 +314,12 @@ fn pack_levels_duration_and_identity() {
     }
     // All eleven full-volume WAVs, in Cue::ALL order, before packs were added.
     assert_eq!(
-        format!("{:x}", original.finalize()),
-        "58f89d47b019c46367d768486625a27dd44c0b2e2730e1c5ce7bf5b0ce5ca307"
+        original.finalize().as_slice(),
+        &[
+            0x58, 0xf8, 0x9d, 0x47, 0xb0, 0x19, 0xc4, 0x63, 0x67, 0xd7, 0x68, 0x48, 0x66, 0x25,
+            0xa2, 0x7d, 0xd4, 0x4c, 0x0b, 0x2e, 0x27, 0x30, 0xe1, 0xc5, 0xce, 0x7b, 0xf5, 0xb0,
+            0xce, 0x5c, 0xa3, 0x07
+        ]
     );
 }
 
@@ -336,7 +340,7 @@ fn folder_packs_overrides_and_fallbacks() {
     };
     let play = |s: &CueSettings, cue| choose(cue, false, s).unwrap().wav();
     fs::write(root.join("ignored.mp3"), b"").unwrap();
-    assert_eq!(user_packs(&root), [pack.clone()]);
+    assert_eq!(user_packs(&root), std::slice::from_ref(&pack));
     let file = wave(Cue::Undeafen, 100);
     let scaled = scale_wave(&file, 63).into_owned();
     fs::write(root.join("Ping.WaV"), &file).unwrap();
