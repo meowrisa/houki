@@ -26,6 +26,17 @@
 - Light and dark palettes, custom shortcuts, and notification sounds
 - Add-ons such as a message logger and custom backgrounds
 
+## Install and update
+
+Choose a package from [Releases](https://github.com/meowrisa/houki/releases). Apart from the Nix build, Houki contacts GitHub at startup to check for a newer version, which you can turn off under Preferences > General. You choose when to install an update.
+
+- **Windows installer** — Run `houki-<version>-win-x64-setup.exe`. It installs for your account under `%LOCALAPPDATA%\Programs\Houki` by default, adds a Start menu shortcut and offers a desktop shortcut. Updates run the installer silently in the same folder and restart Houki. Uninstalling keeps your settings and saved accounts in `%LOCALAPPDATA%\aaacord-rust-dev`.
+- **Windows portable** — Extract `houki-<version>-win-x64.zip` into a writable folder and run `houki.exe`. Updates use the ZIP to replace the packaged files in that folder. The app stays portable.
+- **Linux AppImage** — Make `houki-<version>-x86_64.AppImage` executable with `chmod +x` and run it. Keep it in a writable directory so Houki can replace the AppImage in place.
+- **Nix** — Run `nix run github:meowrisa/houki`. Nix manages updates. This build never self-updates.
+
+Before installing an update, Houki checks the download against `SHA256SUMS.txt` from the same release. This detects corruption and mismatched files. It does not protect against someone who controls the GitHub account or the release, who could replace a download and its checksum together. The builds are not code-signed, so Windows SmartScreen may warn when you run one.
+
 ## Build (Windows)
 
 - Rust with edition 2024 support
@@ -34,6 +45,8 @@
 - `libdave.dll` v1.3.0 from Discord
 
 For an offline build, extract the verified libdave archive to `.tools/dave-1.3.0/`. Keep `bin/libdave.dll` and `licenses/{libdave,boringssl,mlspp,nlohmann-json}`.
+
+The installer also needs NSIS 3. Put `makensis.exe` on `PATH` or install NSIS in its default folder, or pass `-SkipInstaller`.
 
 Run either command from the repository root.
 
@@ -52,13 +65,19 @@ The script looks for CMake in `CMAKE`, `PATH`, then Visual Studio Build Tools.
 | `-AllowDownload` | Download libdave if missing and verify its SHA-256 checksum. |
 | `-SkipTests` | Skip `cargo test --workspace`. |
 | `-SkipBenchmark` | Skip `houki.exe --bench`. |
+| `-SkipInstaller` | Build the folder and portable ZIP without NSIS. |
 | `-SkipGuardrails` | Skip checks on startup, warm tab switches, idle CPU, and private memory. |
 | `-StrictGuardrails` | Fail the build if a benchmark exceeds a limit. |
 | `-OutputDirectory <path>` | Set the unpacked directory (default `rust/artifacts/houki/`). |
 
 ### Packaged output
 
-`rust/artifacts/houki-<version>-win-x64.zip` contains:
+The script fills the unpacked directory and creates:
+
+- `rust/artifacts/houki-<version>-win-x64-setup.exe` (installer for one user)
+- `rust/artifacts/houki-<version>-win-x64.zip` (portable)
+
+Both contain:
 
 - `houki.exe`
 - `libdave.dll`
@@ -96,7 +115,7 @@ nix develop              # cargo run, cargo test --workspace
 nix develop .#windows    # cargo build --release -p aaacord
 ```
 
-`nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip` with LLVM-MinGW and Rust's `gnullvm` target. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and benchmark. After a GPUI update, regenerate shaders with `packaging/windows/compile-shaders.sh`.
+`nix build .#windows` cross-compiles the Windows installer and portable ZIP into `result/` with LLVM-MinGW and Rust's `gnullvm` target. Releases still come from `rust/build.ps1` on Windows, which also runs the tests. After a GPUI update, regenerate shaders with `packaging/windows/compile-shaders.sh`.
 
 ## Usage
 

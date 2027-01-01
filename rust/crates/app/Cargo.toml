@@ -25,9 +25,16 @@ gpui-component.workspace = true
 chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "gzip", "brotli", "deflate", "system-proxy"] }
+semver = "1"
+serde = { workspace = true }
 serde_json.workspace = true
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 unicode-segmentation = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["x11", "wayland"] }
@@ -36,7 +43,6 @@ libc = "0.2"
 # Pure protocol clients for the tray, notifications, window control and idle time.
 async-io = "2"
 futures-lite = "2"
-serde = { workspace = true }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
@@ -52,6 +58,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Input",
@@ -65,7 +72,7 @@ embed-resource = "3.0.12"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-url = "2"
+tempfile = "3"
 
 [features]
 # Enables Window::render_to_image for offscreen screenshots. Never shipped.

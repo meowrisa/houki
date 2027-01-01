@@ -2,6 +2,7 @@
 param(
     [switch]$SkipTests,
     [switch]$SkipBenchmark,
+    [switch]$SkipInstaller,
     [switch]$SkipGuardrails,
     [switch]$StrictGuardrails,
     [switch]$AllowDownload,
@@ -46,6 +47,17 @@ if (-not $env:CMAKE) {
 $stage = $null
 Push-Location $PSScriptRoot
 try {
+    if (-not $SkipInstaller) {
+        $makensis = (Get-Command makensis -CommandType Application -ErrorAction SilentlyContinue).Source
+        if (-not $makensis) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe', 'C:\Program Files\NSIS\makensis.exe' |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        }
+        if (-not $makensis) {
+            throw 'NSIS 3 is required to build the installer. Install NSIS or pass -SkipInstaller for the portable package only.'
+        }
+    }
+
     # Discord's official binary implements DAVE (loaded dynamically by aaacord-voice).
     $dave = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../.tools/dave-1.3.0'))
     $dll = Join-Path $dave 'bin/libdave.dll'
@@ -190,7 +202,27 @@ try {
         }
     }
     Move-Item -LiteralPath $pending -Destination $archive -Force
-    Get-Item -LiteralPath (Join-Path $output 'houki.exe'), $archive | Select-Object FullName, Length
+    $outputs = @((Join-Path $output 'houki.exe'), $archive)
+    if (-not $SkipInstaller) {
+        $viVersion = ($version -replace '[-+].*$', '') + '.0'
+        # NSIS warns about an output named setup.exe.
+        $setup = Join-Path $stage "houki-$version-win-x64-setup.exe"
+        $icon = Join-Path $PSScriptRoot 'crates/app/assets/houki.ico'
+        $scriptPath = Join-Path $PSScriptRoot '../packaging/windows/installer.nsi'
+        $installer = Join-Path $artifacts "houki-$version-win-x64-setup.exe"
+        & $makensis "/DVERSION=$version" "/DVI_VERSION=$viVersion" "/DSOURCE_DIR=$package" `
+            "/DICON_PATH=$icon" "/DOUT_FILE=$setup" $scriptPath
+        if ($LASTEXITCODE -ne 0) { throw 'NSIS installer build failed.' }
+
+        # Both paths are on the same volume. Keep an existing installer intact until replacement.
+        if ([IO.File]::Exists($installer)) {
+            [IO.File]::Replace($setup, $installer, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($setup, $installer)
+        }
+        $outputs += $installer
+    }
+    Get-Item -LiteralPath $outputs | Select-Object FullName, Length
 } finally {
     # Remove only the scratch directory created by this run, even after a strict failure.
     if ($stage -and (Test-Path -LiteralPath $stage)) {

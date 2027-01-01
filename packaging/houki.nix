@@ -38,6 +38,8 @@ platform.buildRustPackage {
   # The app refuses any other libdave.
   preBuild = ''
     export HOUKI_LIBDAVE_SHA256="$(sha256sum ${dave}/lib/libdave.so | cut -d' ' -f1)"
+  '' + lib.optionalString wrapped ''
+    export HOUKI_NIX_PACKAGE=1
   '';
   installPhase = ''
     runHook preInstall

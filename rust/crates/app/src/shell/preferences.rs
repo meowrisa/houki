@@ -202,6 +202,7 @@ fn image_mode_index(s: &Settings) -> usize {
 /// Events raised by Preferences controls that act outside the settings draft.
 #[derive(Clone, Debug)]
 pub enum PreferencesEvent {
+    CheckForUpdates,
     OpenAddons,
     TestAlert(Box<Settings>),
     PreviewSound {
@@ -209,7 +210,6 @@ pub enum PreferencesEvent {
         fallback: Cue,
         volume: i32,
     },
-    ImportLegacySettings,
 }
 
 /// The Preferences pages. Add-ons have their own window.
@@ -288,6 +288,7 @@ pub fn merged(draft: &Settings, live: &Settings) -> Settings {
 }
 
 pub struct Preferences {
+    pub(super) install_kind: crate::updater::InstallKind,
     store: Entity<Store>,
     page: Page,
     /// Built on the first visit: it lists devices.
@@ -354,6 +355,7 @@ impl Preferences {
             cx.new(|cx| Dropdown::new("", Vec::<SharedString>::new(), 0, cx))
         };
         let mut this = Self {
+            install_kind: crate::updater::InstallKind::current(),
             theme: empty(cx),
             chat: empty(cx),
             code: empty(cx),
@@ -1263,24 +1265,48 @@ impl Render for Preferences {
                         )),
                     &c,
                 );
-                let migration = group(
-                    "Settings",
+                let updates = group(
+                    "Updates",
                     div()
-                        .gap(px(4.))
+                        .child(div().text_size(px(12.)).text_color(c.faint).child(format!(
+                            "Houki {} · {}",
+                            env!("CARGO_PKG_VERSION"),
+                            self.install_kind.summary()
+                        )))
+                        .when(self.install_kind.supports_auto_check(), |this| {
+                            let toggle = self.check(
+                                "gen-auto-updates",
+                                "Check for updates automatically",
+                                draft.check_for_updates.0,
+                                |s, on| s.check_for_updates.0 = on,
+                                cx,
+                            );
+                            this.child(
+                                div()
+                                    .debug_selector(|| "gen-auto-updates".into())
+                                    .child(toggle),
+                            )
+                        })
+                        .when(self.install_kind.is_nix(), |this| {
+                            this.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(c.faint)
+                                    .child("Updates are managed by Nix."),
+                            )
+                        })
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(c.faint)
-                                .child("Import preferences, shortcuts, and layout."),
-                        )
-                        .child(
-                            div().flex().pt(px(2.)).child(
-                                Button::new("gen-import-legacy", "Import 0.10.0 settings…")
-                                    .compact()
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(PreferencesEvent::ImportLegacySettings);
-                                    })),
-                            ),
+                                .flex()
+                                .pt(px(2.))
+                                .debug_selector(|| "gen-check-updates".into())
+                                .child(
+                                    Button::new("gen-check-updates", "Check for updates…")
+                                        .compact()
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(PreferencesEvent::CheckForUpdates)
+                                        })),
+                                ),
                         ),
                     &c,
                 );
@@ -1298,7 +1324,7 @@ impl Render for Preferences {
                             .flex_col()
                             .gap(px(4.))
                             .child(scrolling)
-                            .child(migration),
+                            .child(updates),
                     ))
                     .into_any_element()
             }

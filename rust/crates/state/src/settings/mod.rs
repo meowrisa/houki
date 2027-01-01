@@ -12,7 +12,7 @@ pub mod wire;
 pub use crate::palette::Palette;
 pub use aaacord_types::UserStatus;
 pub use background::Background;
-pub use file::{ImportReport, default_dir, default_settings_path, legacy_settings_path};
+pub use file::{default_dir, default_settings_path};
 pub use groups::{
     SERVER_GROUP_PREFIX, ServerGroup, assign_server, create_group, delete_group, move_group,
     remove_server, rename_group, set_group_color, set_group_letter,
@@ -160,6 +160,8 @@ stored! {
         "ReportTyping" => pub report_typing: bool = false,
         /// Tells Discord which messages have been read, so its own apps agree.
         "ReportRead" => pub report_read: DefaultOn = DefaultOn(true),
+        /// Checks GitHub Releases for newer Houki versions at startup (ignored on Nix builds).
+        "CheckForUpdates" => pub check_for_updates: DefaultOn = DefaultOn(true),
         "ConnectOnStartup" => pub connect_on_startup: bool = false,
         "AutoReconnect" => pub auto_reconnect: bool = true,
         "JoinMuted" => pub join_muted: bool = false,

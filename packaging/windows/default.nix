@@ -1,6 +1,6 @@
-# The Windows x64 zip, cross-compiled from Linux. Its files match rust/build.ps1, which
+# The Windows x64 zip and installer, cross-compiled from Linux. They match rust/build.ps1, which
 # stays the native build and the one the release workflow runs.
-{ lib, stdenv, callPackage, rustPlatform, fetchurl, unzip, zip, cmake, rust, src, version }:
+{ lib, stdenv, callPackage, rustPlatform, fetchurl, unzip, zip, nsis, cmake, rust, src, version }:
 let
   llvm-mingw = callPackage ./llvm-mingw.nix { };
   target = "x86_64-pc-windows-gnullvm";
@@ -29,7 +29,7 @@ stdenv.mkDerivation (env // {
   inherit src;
   cargoRoot = "rust";
   cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/rust/Cargo.lock"; };
-  nativeBuildInputs = [ rustPlatform.cargoSetupHook rust cmake unzip zip llvm-mingw ];
+  nativeBuildInputs = [ rustPlatform.cargoSetupHook rust cmake unzip zip nsis llvm-mingw ];
   dontUseCmakeConfigure = true;
   dontFixup = true;
   buildPhase = ''
@@ -58,6 +58,12 @@ stdenv.mkDerivation (env // {
     install -Dm644 -t package/licenses rust/licenses/{twemoji,discord-emoji}.txt
     mkdir -p "$out"
     (cd package && zip -qr "$out/houki-${version}-win-x64.zip" .)
+    version="${version}"
+    vi_version="''${version%%[-+]*}.0"
+    # Keep package and icon paths relative to the source root, not the Nix store script.
+    makensis -NOCD "-DVERSION=$version" "-DVI_VERSION=$vi_version" \
+      -DSOURCE_DIR=package -DICON_PATH=rust/crates/app/assets/houki.ico \
+      "-DOUT_FILE=$out/houki-${version}-win-x64-setup.exe" ${./installer.nsi}
     cp -r package "$out/houki"
     runHook postInstall
   '';

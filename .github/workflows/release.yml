@@ -10,6 +10,11 @@ on:
         description: Release tag (defaults to v<Cargo.toml version>)
         required: false
         type: string
+      draft:
+        description: Create a draft release
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -18,129 +23,162 @@ jobs:
   build-windows:
     name: Build Windows x64
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.packages.outputs.version }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: 'rust -> target'
 
-      - name: Configure CMake
+      - name: Configure CMake and NSIS
         shell: pwsh
         run: |
           $cmake = (Get-Command cmake -ErrorAction Stop).Source
-          "CMAKE=$cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using CMake at $cmake"
+          "CMAKE=$cmake" >> $env:GITHUB_ENV
+          $nsis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) {
+            $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe', 'C:\Program Files\NSIS\makensis.exe' |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if ($nsis) {
+            (Split-Path -Parent $nsis) >> $env:GITHUB_PATH
+          } else {
+            choco install nsis -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build, test, and package
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File rust/build.ps1 -AllowDownload -SkipBenchmark
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Prepare release metadata and checksums
+      - name: Verify Windows packages
+        id: packages
         shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $cargoToml = Get-Content -LiteralPath 'rust/Cargo.toml' -Raw
-          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\]\r?\n(.*?)(?=^\[|\z)') {
+          $manifest = Get-Content -LiteralPath 'rust/Cargo.toml' -Raw
+          if ($manifest -notmatch '(?ms)^\[workspace\.package\]\r?\n(.*?)(?=^\[|\z)') {
             throw 'Could not locate [workspace.package] in rust/Cargo.toml.'
           }
           if ($Matches[1] -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') {
             throw 'Could not read version from rust/Cargo.toml.'
           }
           $version = $Matches[1]
-          $zipName = "houki-$version-win-x64.zip"
-          $zipPath = "rust/artifacts/$zipName"
-          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
-            throw "Expected release archive missing at $zipPath"
+          foreach ($suffix in '-setup.exe', '.zip') {
+            $path = "rust/artifacts/houki-$version-win-x64$suffix"
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
           }
-          $sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumsPath = 'rust/artifacts/SHA256SUMS.txt'
-          "$sha256  $zipName" | Out-File -FilePath $sumsPath -Encoding ascii -NoNewline
-          "`n" | Out-File -FilePath $sumsPath -Append -Encoding ascii -NoNewline
+          "version=$version" >> $env:GITHUB_OUTPUT
 
-          $tag = if ($env:EVENT_NAME -eq 'push') {
-            $env:REF_NAME
-          } elseif ($env:INPUT_TAG) {
-            $env:INPUT_TAG
-          } else {
-            "v$version"
-          }
-          $prerelease = if ($tag -like '*-*') { 'true' } else { 'false' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            rust/artifacts/houki-${{ steps.packages.outputs.version }}-win-x64-setup.exe
+            rust/artifacts/houki-${{ steps.packages.outputs.version }}-win-x64.zip
 
-          @(
-            "TAG=$tag"
-            "VERSION=$version"
-            "ZIP_NAME=$zipName"
-            "ZIP_PATH=$zipPath"
-            "SUMS_PATH=$sumsPath"
-            "SHA256=$sha256"
-            "PRERELEASE=$prerelease"
-          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+  build-linux-appimage:
+    name: Build Linux AppImage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v17
+      - name: Build and copy AppImage
+        id: package
+        shell: bash
+        run: |
+          nix build .#appimage
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("rust/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          appimage="houki-$version-x86_64.AppImage"
+          cp -L result "$appimage"
+          chmod 755 "$appimage"
+          echo "path=$appimage" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          if-no-files-found: error
+          path: ${{ steps.package.outputs.path }}
 
-      - name: Publish GitHub Release
-        shell: pwsh
+  publish:
+    name: Publish GitHub release
+    needs: [build-windows, build-linux-appimage]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify packages, generate checksums, and publish
+        working-directory: release-assets
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          DRAFT: ${{ inputs.draft }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          @(
-            "Windows x64 release build of **Houki** ``$env:TAG``."
-            ""
-            "> **Warning:** Houki is an unofficial third-party Discord client. Using it violates Discord's Terms of Service and may result in account restriction, suspension, or permanent ban. Read [``docs/warnings.md``](https://github.com/$env:GITHUB_REPOSITORY/blob/main/docs/warnings.md) before signing in."
-            ""
-            "### Package Contents"
-            ""
-            "- ``houki.exe`` (Windows x64 release binary)"
-            "- ``libdave.dll`` (v1.3.0)"
-            "- ``assets\twemoji-17.0.3.zip``"
-            "- ``licenses\{libdave,boringssl,mlspp,nlohmann-json,twemoji}.txt``"
-            ""
-            "### Quick Start"
-            ""
-            "- Extract ``$env:ZIP_NAME`` and run ``houki.exe``."
-            "- For offline demo mode (no network connections): ``houki.exe --demo``"
-            ""
-            "### SHA-256"
-            ""
-            '```text'
-            "$env:SHA256  $env:ZIP_NAME"
-            '```'
-          ) -join "`n" | Out-File -FilePath $notesFile -Encoding utf8
+          TAG="${RELEASE_TAG:-v$VERSION}"
+          if [[ "$TAG" == -* ]] || ! git check-ref-format "refs/tags/$TAG"; then
+            echo "Invalid release tag" >&2
+            exit 1
+          fi
 
-          $ErrorActionPreference = 'Continue'
-          gh release view $env:TAG 1>$null 2>$null
-          $exists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = 'Stop'
+          # The updater looks for assets named after the tag.
+          if [[ "${TAG#v}" != "$VERSION" ]]; then
+            echo "Tag $TAG does not match version $VERSION in rust/Cargo.toml" >&2
+            exit 1
+          fi
 
-          if ($exists) {
-            gh release upload $env:TAG $env:ZIP_PATH $env:SUMS_PATH --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit $env:TAG --title "Houki $env:TAG" --notes-file $notesFile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            $createArgs = @(
-              'release', 'create', $env:TAG,
-              $env:ZIP_PATH, $env:SUMS_PATH,
-              '--title', "Houki $env:TAG",
-              '--notes-file', $notesFile
-            )
-            if ($env:PRERELEASE -eq 'true') {
-              $createArgs += '--prerelease'
-            }
-            & gh @createArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          setup="houki-$VERSION-win-x64-setup.exe"
+          zip="houki-$VERSION-win-x64.zip"
+          appimage="houki-$VERSION-x86_64.AppImage"
+          packages=("$setup" "$zip" "$appimage")
+          for package in "${packages[@]}"; do
+            [[ -s "$package" ]] || { echo "Missing or empty $package" >&2; exit 1; }
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          assets=("${packages[@]}" SHA256SUMS.txt)
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes" <<NOTES
+          > **Warning:** Houki is an unofficial Discord client. Using it violates Discord's Terms of Service and may lead to account restrictions, suspension, or a permanent ban. Read [docs/warnings.md](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/warnings.md) before signing in.
+
+          - **Windows x64 installer** — Run \`$setup\` to install Houki for your account.
+          - **Windows x64 portable** — Extract \`$zip\` and run \`houki.exe\`.
+          - **Linux x86_64** — Download \`$appimage\`, then run \`chmod +x $appimage && ./$appimage\`.
+          - **Nix** — Run \`nix run github:$GH_REPO/$TAG\`.
+
+          \`SHA256SUMS.txt\` contains the SHA-256 checksums for all three downloads.
+          NOTES
+
+          if is_draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>view-error.txt); then
+            if [[ "$is_draft" != true ]]; then
+              echo "Release $TAG is already published. Refusing to replace its assets." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            body=$(gh release view "$TAG" --json body -q .body)
+            if [[ -z "$body" ]]; then
+              gh release edit "$TAG" --title "Houki $TAG" --notes-file "$notes"
+            fi
+          elif ! grep -q "release not found" view-error.txt; then
+            # Creating now could publish past an existing draft.
+            cat view-error.txt >&2
+            exit 1
+          else
+            args=(--title "Houki $TAG" --notes-file "$notes" --target "$GITHUB_SHA")
+            if [[ "$DRAFT" == true ]]; then args+=(--draft); fi
+            if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+            gh release create "$TAG" "${assets[@]}" "${args[@]}"
+          fi
