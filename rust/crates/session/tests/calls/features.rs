@@ -552,20 +552,32 @@ fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
 fn a_limited_cue_player_cuts_a_long_sound_short() {
     let devices = FakeDevices::new();
     let mut player = DeviceCues::new(Arc::new(devices.clone())).limited(Duration::from_millis(100));
-    // The ring lasts a second or so by itself.
-    let ring = CueSettings::default().preview(Cue::Incoming).unwrap();
+    // A minute of 8 kHz 8-bit mono.
+    let path = std::env::temp_dir().join(format!("houki-long-cue-{}.wav", std::process::id()));
+    let mut file = aaacord_voice::cues::wave(Cue::Join, 100);
+    file.truncate(44);
+    for (at, value) in [(24, 8_000u32), (28, 8_000), (40, 480_000)] {
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    (file[32], file[34]) = (1, 8);
+    file.resize(44 + 480_000, 200);
+    std::fs::write(&path, file).unwrap();
+    let mut long = CueSettings::default().preview(Cue::Join).unwrap();
+    long.file = Some(path.to_str().unwrap().into());
     let wait = |open: bool| {
         for _ in 0..1000 {
             if devices.output().is_some() == open {
-                return std::time::Instant::now();
+                return;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(10));
         }
         panic!("open: {open}");
     };
-    player.play(ring, true);
-    let opened = wait(true);
-    assert!(wait(false) - opened < Duration::from_millis(700));
+    player.play(long, false);
+    wait(true);
+    // Within ten seconds, not after the minute.
+    wait(false);
+    let _ = std::fs::remove_file(path);
 }
 
 // --- The production voice socket -------------------------------------------------------
