@@ -27,7 +27,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -100,7 +100,7 @@ enum Input {
     Command(CallCmd),
     Gateway(GatewayEvent),
     Voice { kind: Text, data: Arc<Value> },
-    Disconnected,
+    Disconnected(SystemTime),
     Closed,
     Focus(bool),
     Settings(Box<CallSettings>),
@@ -166,8 +166,8 @@ impl VoiceHook for Hook {
         });
     }
 
-    fn disconnected(&self) {
-        self.send(Input::Disconnected);
+    fn disconnected(&self, since: SystemTime) {
+        self.send(Input::Disconnected(since));
     }
 
     fn closed(&self) {
@@ -454,7 +454,7 @@ impl State {
             Input::Command(command) => self.command(command),
             Input::Gateway(event) => self.gateway(&event),
             Input::Voice { kind, data } => self.voice(kind, data),
-            Input::Disconnected => self.disconnected(),
+            Input::Disconnected(since) => self.disconnected(since),
             Input::Closed => self.gateway_closed(),
             Input::Focus(focused) => {
                 self.focused = focused;
@@ -946,10 +946,10 @@ impl State {
             | Report::Declined(Err(Error::SessionRejected(why))) => self.rejected(why),
             // The connection broke under the write: the resume publishes the latest.
             Report::StateFailed {
+                call,
                 request,
                 error: Error::NotConnected | Error::Uncertain(_),
-                ..
-            } if self.settings.auto_reconnect => {
+            } if self.settings.auto_reconnect && call == self.call => {
                 if request.channel.is_none() {
                     self.calls.leave_unsent(request);
                 }
@@ -986,12 +986,12 @@ impl State {
         self.test = None;
         self.stop_memo();
         self.failed(why.reason().into());
-        self.disconnected();
+        self.disconnected(SystemTime::now());
     }
 
     /// The gateway task ended for good.
     fn gateway_closed(&mut self) {
-        self.disconnected();
+        self.disconnected(SystemTime::now());
         let effects = self.calls.gateway_closed(now());
         self.apply(effects);
     }

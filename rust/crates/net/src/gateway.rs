@@ -23,10 +23,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const QUERY: &str = "?v=9&encoding=json";
+/// The longest silence an awake connection can have before its heartbeat notices.
+const MAX_SILENCE: Duration = Duration::from_secs(90);
 pub const DEFAULT_GATEWAY: &str = "wss://gateway.discord.gg/?v=9&encoding=json";
 /// Browser-client capabilities used by the official client. Not bot intents.
 pub const USER_CAPABILITIES: u64 = 1_734_653;
@@ -113,8 +115,10 @@ const VOICE: &[&str] = &[
 pub trait VoiceHook: Send + Sync {
     fn dispatch(&self, kind: &str, data: &Arc<Value>);
     /// The gateway connection ended. A reconnect may resume the session or start a
-    /// new one; voice connections are separate and may carry on.
-    fn disconnected(&self);
+    /// new one; voice connections are separate and may carry on. `since` is when it was
+    /// last heard from, not counting silence while the computer was awake, so a sleep
+    /// shows as time passed.
+    fn disconnected(&self, since: SystemTime);
     /// [`Session::listen`] is over: nothing will reconnect.
     fn closed(&self);
 }
@@ -283,13 +287,18 @@ struct Connection {
 }
 
 /// Clears the live writer and tells the voice hook, however the connection ends.
-struct Teardown<'a>(&'a Session);
+struct Teardown<'a> {
+    session: &'a Session,
+    contact: (SystemTime, Instant),
+}
 
 impl Drop for Teardown<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.gateway.live) = None;
-        if let Some(hook) = self.0.voice_hook() {
-            hook.disconnected();
+        *lock(&self.session.gateway.live) = None;
+        if let Some(hook) = self.session.voice_hook() {
+            // The cap is for Windows, where `Instant` runs on while asleep.
+            let (wall, at) = self.contact;
+            hook.disconnected(wall + at.elapsed().min(MAX_SILENCE));
         }
     }
 }
@@ -484,10 +493,13 @@ impl Session {
         events: &EventSender,
         first_heartbeat: Option<Duration>,
     ) -> Result<(), GatewayError> {
-        let _teardown = Teardown(self);
+        let mut teardown = Teardown {
+            session: self,
+            contact: (SystemTime::now(), Instant::now()),
+        };
         tokio::select! {
             () = self.stop.cancelled() => Ok(()),
-            result = self.drive(socket, events, first_heartbeat) => result,
+            result = self.drive(socket, events, first_heartbeat, &mut teardown.contact) => result,
         }
     }
 
@@ -496,6 +508,7 @@ impl Session {
         mut socket: Socket,
         events: &EventSender,
         first_heartbeat: Option<Duration>,
+        contact: &mut (SystemTime, Instant),
     ) -> Result<(), GatewayError> {
         let hello = timeout(HELLO_TIMEOUT, socket.receiver.receive())
             .await
@@ -544,6 +557,7 @@ impl Session {
                 frame = link.receiver.receive(), if link.pending.is_none() => {
                     let packet = parse(frame.map_err(transport_error)?)?;
                     self.packet(packet, &mut link, events).await?;
+                    *contact = (SystemTime::now(), Instant::now());
                 }
             }
         }

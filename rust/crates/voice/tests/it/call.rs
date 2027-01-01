@@ -655,3 +655,34 @@ fn local_rehearsal_needs_no_network() {
     h.leave();
     assert!(h.log.states.is_empty() && h.log.disconnects == 0);
 }
+
+#[test]
+fn late_4014_does_not_replace_a_pending_new_session_join() {
+    use aaacord_types::diag::Fault;
+    use aaacord_voice::call::Loss;
+
+    let mut h = Harness::new();
+    h.start(dm("222"), StartOptions::default());
+    h.connect("222");
+    h.event("RECONNECTING", json!({}));
+    h.event("READY", json!({"session_id":"new"}));
+    let effects = h.calls.resync(h.now);
+    h.apply(effects);
+    let effects = h.calls.transport_failed(
+        Some(Loss::Evicted),
+        Fault::Closed(4014),
+        "closed".into(),
+        h.now,
+    );
+    h.apply(effects);
+    assert_eq!(h.log.states.len(), 1);
+    h.event("READY_SUPPLEMENTAL", json!({}));
+    assert_eq!(h.log.states.len(), 2);
+    assert!(h.log.states.last().unwrap().self_mute);
+    h.self_state(Some("222"), "new");
+    h.server("222");
+    h.status(true, true, false);
+    h.tick(Duration::from_secs(6));
+    assert_eq!(h.calls.phase(), Some(Phase::Ready));
+    assert!(h.calls.gate().unwrap().muted);
+}

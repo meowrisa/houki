@@ -11,15 +11,17 @@
 //!   [`GATEWAY_GRACE`]. [`Calls::resync`] follows the dispatches replayed since.
 //! - A moved voice server is followed. What a resume cannot fix is rejoined, a few
 //!   times at growing intervals; being kicked, refused or moved is never undone.
+//! - Voice on another of the account's devices ends the call there and then, so that
+//!   nothing is sent over it.
 
 use crate::audio::{AudioGate, MicMode, VoiceOptions};
 use crate::cues::{Cue, silenced};
 use crate::gateway::{Credentials, MOVED, SERVER_CHANGED, Status, VoiceJoin, VoiceStateRequest};
 use aaacord_types::diag::{self, End, Event, Fault};
 use aaacord_types::json::Json;
-use aaacord_types::{GatewayEvent, Id};
+use aaacord_types::{GatewayEvent, Id, Text};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 pub const RING_INTERVAL: Duration = Duration::from_secs(3);
@@ -36,7 +38,21 @@ pub const REJOIN_DELAYS: [Duration; 3] = [
 ];
 /// Connected this long, a call has its rejoin attempts back.
 pub const REJOIN_RESET: Duration = Duration::from_secs(60);
-/// How long a 4014 close waits for the main gateway to say why.
+/// A call rejoins by itself no more than [`MAX_REJOINS`] times in this long.
+pub const REJOIN_WINDOW: Duration = Duration::from_secs(3600);
+pub const MAX_REJOINS: usize = 12;
+/// A call follows no more than [`MAX_MOVES`] new voice servers in this long.
+pub const MOVE_WINDOW: Duration = Duration::from_secs(60);
+pub const MAX_MOVES: usize = 5;
+/// After the first, new voice servers are followed no closer together than this.
+pub const MOVE_GAP: Duration = Duration::from_secs(2);
+/// How long a new gateway session has to say who is in voice.
+pub const ROSTER_WAIT: Duration = Duration::from_secs(3);
+/// Wall-clock time past [`GATEWAY_GRACE`] that a clock correction may account for.
+const CLOCK_SLOP: Duration = Duration::from_secs(5);
+/// Gateway sessions remembered as our own.
+const OWN_SESSIONS: usize = 8;
+/// How long a 4014 or 4022 close waits for the main gateway to say why.
 pub const EVICT_HOLD: Duration = Duration::from_secs(5);
 const JOIN_TIMED_OUT: &str = "Voice join timed out. Check channel permissions and availability.";
 const GATEWAY_LOST: &str = "Disconnected. Rejoin voice to continue.";
@@ -102,15 +118,18 @@ pub enum CallError {
 pub enum Loss {
     /// A fresh join may succeed where a resume cannot.
     Rejoin,
-    /// Close 4014: kicked, channel deleted or server moved.
+    /// Close 4014 or 4022: the main gateway may explain it.
     Evicted,
 }
 
 /// How far a call is with replacing its voice connection.
 enum Recovery {
-    /// The voice server changed: the next usable one is awaited.
-    Server,
-    /// Held after a 4014 close until the main gateway says why.
+    /// The voice server changed: the next usable one is awaited, and not used before `at`.
+    Server { at: Option<Instant> },
+    /// A new gateway session: who is in voice is awaited before joining on it. The join
+    /// stays the old one, so that a replayed kick or move still ends the call.
+    Roster { until: Instant, session: Text },
+    /// Held until the main gateway says why.
     Evicted {
         until: Instant,
         why: End,
@@ -205,16 +224,19 @@ struct Active {
     status: Status,
     restrictions: (bool, bool),
     joined_once: bool,
+    /// The mute the gateway was last told.
+    published_mute: bool,
     reconnect_announced: bool,
     joined_announced: bool,
     was_ready: bool,
     ring_on_join: bool,
     calling: bool,
     started_at: Option<Instant>,
-    /// Armed while the main gateway is away.
-    lost_deadline: Option<Instant>,
-    /// `READY` arrived: the gateway session this call joined on is gone.
-    new_session: bool,
+    /// Set while the main gateway is away, until the call is back on it.
+    gap: Option<GatewayGap>,
+    /// When the rejoins and the server moves of late were.
+    rejoins: Vec<Instant>,
+    moves: Vec<Instant>,
     recovery: Option<Recovery>,
     /// Rejoins since the call was last stable, and what started them.
     attempts: usize,
@@ -226,8 +248,13 @@ struct Active {
     server_revision: u32,
     /// Our own leave ends a private call we were alone in.
     own_end: bool,
-    /// Another of the account's sessions was seen in voice: never rejoin over it.
-    superseded: bool,
+}
+
+/// `until` ends the wait while the computer is awake; `since`, from the wall clock, also
+/// counts the time it slept.
+struct GatewayGap {
+    until: Instant,
+    since: SystemTime,
 }
 
 impl Active {
@@ -254,7 +281,11 @@ pub struct Calls {
     /// Automatic reconnection: whether a call may outlive a lost connection.
     reconnect: bool,
     /// A leave the gateway could not take, with the voice session it ends.
-    owed_leave: Option<(VoiceStateRequest, String)>,
+    owed_leave: Option<VoiceStateRequest>,
+    /// The voice session of the last leave: any other one in voice cancels it.
+    leave_session: String,
+    /// Our gateway sessions, the latest last. A voice state of one is never another device.
+    sessions: Vec<Text>,
     dnd: bool,
     options: VoiceOptions,
     rooms: Vec<PrivateRoom>,
@@ -274,6 +305,8 @@ impl Calls {
             live: false,
             reconnect: true,
             owed_leave: None,
+            leave_session: String::new(),
+            sessions: Vec::new(),
             dnd: false,
             options,
             rooms: Vec::new(),
@@ -416,6 +449,10 @@ impl Calls {
         reason: String,
         now: Instant,
     ) -> Vec<Effect> {
+        // The connection went with the old gateway session and is being replaced.
+        if self.awaiting_roster() {
+            return self.drain();
+        }
         let why = End::Voice(fault);
         let recover = self.reconnect
             && self
@@ -426,6 +463,9 @@ impl Calls {
             None => self.stop(why, Some(reason), now),
             Some(Loss::Rejoin) => self.rejoin(why, reason, now),
             Some(Loss::Evicted) => {
+                if let Fault::Closed(code) = fault {
+                    diag::record(Event::VoiceCloseHeld { code });
+                }
                 let until = now + EVICT_HOLD;
                 if let Some(active) = &mut self.current {
                     active.settle_attempts(now);
@@ -448,32 +488,58 @@ impl Calls {
     }
 
     /// Call after `READY` or `RESUMED` and the dispatches held for it: publishes what
-    /// the gateway missed, or rejoins on a new session.
+    /// the gateway missed, unless it was away too long. A new gateway session first has
+    /// to say who is in voice.
     pub fn resync(&mut self, now: Instant) -> Vec<Effect> {
         if !self.live {
             return self.drain();
         }
-        if let Some((leave, _)) = self.owed_leave.take() {
+        let gap = self.current.as_ref().and_then(|a| a.gap.as_ref());
+        if gap.is_some_and(|g| g.since.elapsed().unwrap_or_default() > GATEWAY_GRACE + CLOCK_SLOP) {
+            diag::record(Event::VoiceSleepExpired);
+            self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
+        }
+        if self.awaiting_roster() {
+            return self.drain();
+        }
+        if let Some(leave) = self.owed_leave.take() {
             self.out.push(Effect::VoiceState(leave));
         }
         let Some(active) = &mut self.current else {
             return self.drain();
         };
-        if std::mem::take(&mut active.new_session) {
-            self.rejoin_new_session(now);
-        } else {
-            match active.recovery {
-                None | Some(Recovery::Server | Recovery::Joining) => {
-                    self.publish_state();
-                    self.refresh(now);
-                }
-                // We may have been kicked, or have left: an update would join us again.
-                Some(
-                    Recovery::Evicted { .. } | Recovery::Leaving { .. } | Recovery::Waiting { .. },
-                ) => {}
+        active.gap = None;
+        match active.recovery {
+            None | Some(Recovery::Server { .. } | Recovery::Joining) => {
+                self.publish_state();
+                self.refresh(now);
             }
+            // We may have been kicked, or have left: an update would join us again.
+            Some(
+                Recovery::Roster { .. }
+                | Recovery::Evicted { .. }
+                | Recovery::Leaving { .. }
+                | Recovery::Waiting { .. },
+            ) => {}
         }
         self.drain()
+    }
+
+    /// The main gateway connection is gone, last heard from at `since`, not counting
+    /// silence while the computer was awake.
+    pub fn gateway_lost(&mut self, since: SystemTime, now: Instant) -> Vec<Effect> {
+        self.set_live_inner(false, now);
+        // The earliest wins: failed attempts to reconnect report later times.
+        if let Some(gap) = self.current.as_mut().and_then(|a| a.gap.as_mut()) {
+            gap.since = gap.since.min(since);
+        }
+        self.drain()
+    }
+
+    fn awaiting_roster(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|a| matches!(a.recovery, Some(Recovery::Roster { .. })))
     }
 
     /// Whether the main gateway is connected.
@@ -498,20 +564,28 @@ impl Calls {
                 && active.join.is_some()
             {
                 if reconnect {
-                    active.lost_deadline = Some(now + GATEWAY_GRACE);
+                    // A gap still waiting for its roster keeps its first deadline.
+                    if !matches!(active.recovery, Some(Recovery::Roster { .. })) {
+                        active.gap = None;
+                    }
+                    active.gap.get_or_insert_with(|| GatewayGap {
+                        until: now + GATEWAY_GRACE,
+                        since: SystemTime::now(),
+                    });
                     active.calling = false;
                 } else {
                     self.stop(End::GatewayLost, Some(GATEWAY_LOST.into()), now);
                 }
             }
         } else if let Some(active) = &mut self.current {
-            active.lost_deadline = None;
             // The answer may have been waiting for the gateway.
             if active.join_deadline.is_some() {
                 active.join_deadline = Some(now + JOIN_TIMEOUT);
             }
-            if let Some(Recovery::Evicted { until, .. }) = &mut active.recovery {
-                *until = now + EVICT_HOLD;
+            match &mut active.recovery {
+                Some(Recovery::Evicted { until, .. }) => *until = now + EVICT_HOLD,
+                Some(Recovery::Roster { until, .. }) => *until = now + ROSTER_WAIT,
+                _ => {}
             }
         }
         self.refresh_incoming(now);
@@ -577,6 +651,8 @@ impl Calls {
             }
         }
         let request = join.as_ref().map(|j| j.state_request(true, gate.deafened));
+        self.owed_leave = None;
+        self.leave_session.clear();
         self.current = Some(Active {
             target,
             join,
@@ -586,14 +662,16 @@ impl Calls {
             status: Status::default(),
             restrictions: (false, false),
             joined_once: false,
+            published_mute: true,
             reconnect_announced: false,
             joined_announced: false,
             was_ready: false,
             ring_on_join,
             calling: false,
             started_at: local.then_some(now),
-            lost_deadline: None,
-            new_session: false,
+            gap: None,
+            rejoins: Vec::new(),
+            moves: Vec::new(),
             recovery: None,
             attempts: 0,
             first_loss: None,
@@ -601,7 +679,6 @@ impl Calls {
             lost_at: None,
             server_revision: 0,
             own_end: false,
-            superseded: false,
         });
         match request {
             Some(request) => {
@@ -677,7 +754,7 @@ impl Calls {
     /// A leave the gateway dropped, to send when it is back.
     pub fn leave_unsent(&mut self, leave: VoiceStateRequest) {
         if self.current.is_none() && self.reconnect {
-            self.owed_leave = Some((leave, String::new()));
+            self.owed_leave = Some(leave);
         }
     }
 
@@ -777,19 +854,34 @@ impl Calls {
         if kind == "CALL_DELETE" && self.own_end(data.str_("channel_id")) {
             return self.drain();
         }
+        if kind == "VOICE_STATE_UPDATE" {
+            self.observe_session(data, "");
+        }
+        // Also a roster replayed by a resume, which is not sent again.
+        if matches!(kind, "READY_SUPPLEMENTAL" | "GUILD_CREATE" | "CALL_CREATE")
+            && self.awaiting_roster()
+        {
+            self.roster(data);
+        }
         if matches!(
             kind,
             "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_DELETE"
-        ) && let Some(join) = self.current.as_mut().and_then(|a| a.join.as_mut())
+        ) && let Some(active) = &mut self.current
+            && let Some(join) = &mut active.join
         {
-            join.receive(kind, data);
-        }
-        if kind == "VOICE_STATE_UPDATE" {
-            self.disown_leave(data);
-            self.note_other_session(data);
+            // The old join must hear nothing of the new session or of its servers.
+            let not_ours = matches!(&active.recovery, Some(Recovery::Roster { session, .. })
+                if kind == "VOICE_SERVER_UPDATE"
+                    || (!session.is_empty() && data.str_("session_id") == &**session));
+            if !not_ours {
+                join.receive(kind, data);
+            }
         }
         match kind {
             "READY" => self.ready(data, now),
+            "READY_SUPPLEMENTAL" if self.live && self.awaiting_roster() => {
+                self.rejoin_new_session(now);
+            }
             "RESUMED" => self.set_live_inner(true, now),
             "RECONNECTING" => self.set_live_inner(false, now),
             "GUILD_CREATE" => {
@@ -864,13 +956,15 @@ impl Calls {
     fn call_deadline(&self) -> Option<Instant> {
         let active = self.current.as_ref()?;
         if !self.live {
-            return active.lost_deadline;
+            return active.gap.as_ref().map(|gap| gap.until);
         }
-        active.join_deadline.or(match active.recovery {
+        match active.recovery {
+            Some(Recovery::Roster { until, .. }) => Some(until),
+            Some(Recovery::Server { at: Some(at) }) => Some(at),
             Some(Recovery::Evicted { until, .. }) => Some(until),
             Some(Recovery::Leaving { at } | Recovery::Waiting { at }) => Some(at),
-            _ => None,
-        })
+            _ => active.join_deadline,
+        }
     }
 
     fn deadline_passed(&mut self, now: Instant) {
@@ -880,12 +974,20 @@ impl Calls {
         let Some(active) = &mut self.current else {
             return;
         };
-        match active.recovery.take() {
+        match &active.recovery {
             None => self.stop(End::JoinTimedOut, Some(JOIN_TIMED_OUT.into()), now),
-            Some(Recovery::Server) => {
+            Some(Recovery::Roster { .. }) => self.rejoin_new_session(now),
+            Some(Recovery::Server { at: Some(_) }) => {
+                active.recovery = Some(Recovery::Server { at: None });
+                self.follow_join(now);
+            }
+            Some(Recovery::Server { at: None }) => {
                 self.stop(End::ServerChanged, Some(SERVER_CHANGED.into()), now)
             }
-            Some(Recovery::Evicted { why, reason, .. }) => self.stop(why, Some(reason), now),
+            Some(Recovery::Evicted { why, reason, .. }) => {
+                let (why, reason) = (*why, reason.clone());
+                self.stop(why, Some(reason), now);
+            }
             Some(Recovery::Joining) => {
                 self.rejoin(End::JoinTimedOut, JOIN_TIMED_OUT.into(), now);
             }
@@ -900,10 +1002,12 @@ impl Calls {
 
     /// Op 4 for the channel we want to be in, with the current mute and deafen.
     fn publish_state(&mut self) {
-        if let Some(active) = &self.current
+        if let Some(active) = &mut self.current
             && let Some(join) = &active.join
+            && join.ended().is_none()
         {
-            let request = join.state_request(active.gate.wire_muted(), active.gate.deafened);
+            active.published_mute = active.gate.wire_muted();
+            let request = join.state_request(active.published_mute, active.gate.deafened);
             self.out.push(Effect::VoiceState(request));
         }
     }
@@ -914,26 +1018,12 @@ impl Calls {
     /// Discord is assumed to send no new voice server for the channel we are already
     /// in, so a rejoin has to leave it first.
     fn rejoin(&mut self, why: End, reason: String, now: Instant) {
+        if !self.may_rejoin(why, reason, now) {
+            return;
+        }
         let Some(active) = &mut self.current else {
             return;
         };
-        if active.superseded {
-            // The other session has the voice now: send it nothing.
-            if let Some(join) = &mut active.join {
-                join.end(MOVED);
-            }
-            return self.stop(End::Moved, Some(MOVED.into()), now);
-        }
-        active.settle_attempts(now);
-        let (why, first) = active.first_loss.get_or_insert((why, reason)).clone();
-        if active.attempts >= REJOIN_DELAYS.len() {
-            diag::record(Event::VoiceRejoinsExhausted);
-            return self.stop(why, Some(first), now);
-        }
-        active.attempts += 1;
-        diag::record(Event::VoiceRejoin {
-            attempt: active.attempts,
-        });
         active.join_deadline = None;
         let delay = REJOIN_DELAYS[active.attempts - 1];
         active.recovery = Some(Recovery::Leaving { at: now + delay });
@@ -971,99 +1061,126 @@ impl Calls {
     }
 
     fn ready(&mut self, data: &serde_json::Value, now: Instant) {
-        let moved = self.current.as_ref().is_some_and(|a| {
-            let Some(join) = &a.join else {
-                return false;
-            };
-            // Another device joined, in any server: an account has one voice session.
-            let listed = data
-                .list("guilds")
-                .iter()
-                .flat_map(|g| g.list("voice_states"))
-                .any(|s| {
-                    let session = s.str_("session_id");
-                    s.str_("user_id") == &*self.self_id
-                        && !s.str_("channel_id").is_empty()
-                        && !session.is_empty()
-                        && !join.session_id().is_empty()
-                        && session != join.session_id()
-                });
-            a.superseded || listed
-        });
-        if moved {
-            if let Some(join) = self.current.as_mut().and_then(|a| a.join.as_mut()) {
-                join.end(MOVED);
+        let session: Text = data.str_("session_id").into();
+        if !session.is_empty() {
+            if self.sessions.len() == OWN_SESSIONS {
+                self.sessions.remove(0);
             }
-            self.owed_leave = None;
-        } else if let Some(active) = &mut self.current
+            self.sessions.push(session.clone());
+        }
+        // A leave for the old gateway session has no place on a new one.
+        self.owed_leave = None;
+        self.set_live_inner(true, now);
+        if let Some(active) = &mut self.current
             && active.join.is_some()
         {
-            active.new_session = true;
-        }
-        self.set_live_inner(true, now);
-    }
-
-    /// Another session is in voice now: our pending leave is not ours to send.
-    fn disown_leave(&mut self, data: &serde_json::Value) {
-        if self.owed_leave.as_ref().is_some_and(|(_, session)| {
-            data.str_("user_id") == &*self.self_id
-                && !data.str_("channel_id").is_empty()
-                && data.str_("session_id") != session
-        }) {
-            self.owed_leave = None;
+            active.join_deadline = None;
+            active.recovery = Some(Recovery::Roster {
+                until: now + ROSTER_WAIT,
+                session,
+            });
+            self.roster(data);
+            self.replace_transport(now);
         }
     }
 
-    fn note_other_session(&mut self, data: &serde_json::Value) {
-        if data.str_("user_id") != &*self.self_id || data.str_("channel_id").is_empty() {
+    /// The voice states a new gateway session lists: ours may be another device's.
+    fn roster(&mut self, data: &serde_json::Value) {
+        let channel = data.str_("channel_id");
+        let guilds = data.list("guilds").iter();
+        for state in guilds
+            .flat_map(|g| g.list("voice_states"))
+            .chain(data.list("voice_states"))
+        {
+            self.observe_session(state, channel);
+        }
+    }
+
+    /// A voice state, in `channel` if it names none itself. Ours from another device ends
+    /// the join before any leave, join or mute update can go out over it.
+    fn observe_session(&mut self, data: &serde_json::Value, channel: &str) {
+        let session = data.str_("session_id");
+        let channel = match data.str_("channel_id") {
+            "" => channel,
+            own => own,
+        };
+        if data.str_("user_id") != &*self.self_id || channel.is_empty() || session.is_empty() {
             return;
         }
-        let session = data.str_("session_id");
-        if let Some(active) = &mut self.current
-            && let Some(join) = &active.join
-            && !session.is_empty()
-            && !join.known_session().is_empty()
-            && session != join.known_session()
-        {
-            active.superseded = true;
+        let ours = self.sessions.iter().any(|own| &**own == session);
+        if !ours && session != self.leave_session {
+            self.owed_leave = None;
         }
+        let Some(active) = &mut self.current else {
+            return;
+        };
+        let Some(join) = active.join.as_mut().filter(|j| j.ended().is_none()) else {
+            return;
+        };
+        let new = match &active.recovery {
+            Some(Recovery::Roster { session, .. }) => Some(&**session),
+            _ => None,
+        };
+        if session == join.known_session() || new == Some(session) {
+            if channel != &**join.channel() {
+                join.end(MOVED);
+            }
+        } else if !ours
+            && !join.stale_session(session)
+            && (!join.known_session().is_empty() || new.is_some())
+        {
+            diag::record(Event::VoiceSuperseded);
+            join.end(MOVED);
+        }
+    }
+
+    /// Whether the call may rejoin by itself, counting it if so. If not, the call ends
+    /// with what first went wrong.
+    fn may_rejoin(&mut self, why: End, reason: String, now: Instant) -> bool {
+        let Some(active) = &mut self.current else {
+            return false;
+        };
+        active.settle_attempts(now);
+        let (why, first) = active.first_loss.get_or_insert((why, reason)).clone();
+        active
+            .rejoins
+            .retain(|at| now.saturating_duration_since(*at) < REJOIN_WINDOW);
+        if active.attempts >= REJOIN_DELAYS.len() || active.rejoins.len() >= MAX_REJOINS {
+            diag::record(Event::VoiceRejoinsExhausted);
+            self.stop(why, Some(first), now);
+            return false;
+        }
+        active.rejoins.push(now);
+        active.attempts += 1;
+        diag::record(Event::VoiceRejoin {
+            attempt: active.attempts,
+        });
+        true
     }
 
     /// The old voice session went with the gateway session: join again, muted.
     fn rejoin_new_session(&mut self, now: Instant) {
+        let Some(active) = &self.current else {
+            return;
+        };
+        // Over already: another device has the voice, or a replayed kick or move.
+        if active.join.as_ref().is_none_or(|j| j.ended().is_some()) {
+            return;
+        }
+        if active.joined_once && !self.may_rejoin(End::GatewayLost, GATEWAY_LOST.into(), now) {
+            return;
+        }
         let Some(active) = &mut self.current else {
             return;
         };
-        // The old session cannot tell us any more whether that was a kick.
-        if let Some(Recovery::Evicted { why, reason, .. }) = &active.recovery {
-            let (why, reason) = (*why, reason.clone());
-            return self.stop(why, Some(reason), now);
-        }
-        let Some(join) = &active.join else {
+        let Some(Recovery::Roster { session, .. }) = active.recovery.take() else {
             return;
         };
-        let next = join.renewed();
-        active.join = Some(next);
+        active.gap = None;
+        active.join = active.join.as_ref().map(|j| j.renewed(session));
         active.own_end = false;
-        active.recovery = None;
-        if active.joined_once {
-            active.settle_attempts(now);
-            let (why, first) = active
-                .first_loss
-                .get_or_insert_with(|| (End::GatewayLost, GATEWAY_LOST.into()))
-                .clone();
-            if active.attempts >= REJOIN_DELAYS.len() {
-                diag::record(Event::VoiceRejoinsExhausted);
-                return self.stop(why, Some(first), now);
-            }
-            active.attempts += 1;
-            diag::record(Event::VoiceRejoin {
-                attempt: active.attempts,
-            });
-            active.recovery = Some(Recovery::Joining);
-        }
+        active.recovery = active.joined_once.then_some(Recovery::Joining);
         active.join_deadline = Some(now + JOIN_TIMEOUT);
-        self.replace_transport(now);
         self.publish_state();
     }
 
@@ -1073,7 +1190,9 @@ impl Calls {
             return;
         };
         active.status = Status {
-            resuming: true,
+            // A call that never connected keeps the chosen mute state.
+            resuming: active.joined_once
+                || !matches!(active.recovery, Some(Recovery::Roster { .. })),
             ..Status::default()
         };
         self.out.push(Effect::EndStreams);
@@ -1158,14 +1277,10 @@ impl Calls {
         next.muted = muted || next.server_muted || next.server_deafened;
         next.deafened = deafened;
         next.holding = false;
-        let publish = active
-            .join
-            .as_ref()
-            .filter(|j| joined(active) && j.ended().is_none() && self.live)
-            .map(|j| j.state_request(next.wire_muted(), deafened));
+        let publish = joined(active) && self.live;
         self.apply_gate(next);
-        if let Some(request) = publish {
-            self.out.push(Effect::VoiceState(request));
+        if publish {
+            self.publish_state();
         }
         self.update_ringing(now);
     }
@@ -1196,9 +1311,27 @@ impl Calls {
                 awaiting: !join.ready(),
             });
             active.settle_attempts(now);
-            active.recovery = Some(Recovery::Server);
+            active
+                .moves
+                .retain(|at| now.saturating_duration_since(*at) < MOVE_WINDOW);
+            if active.moves.len() >= MAX_MOVES {
+                diag::record(Event::VoiceMoveLimit);
+                return self.stop(End::ServerChanged, Some(SERVER_CHANGED.into()), now);
+            }
+            let at = active
+                .moves
+                .last()
+                .map(|last| *last + MOVE_GAP)
+                .filter(|at| *at > now);
+            // We stay in the channel and have the new credentials: asking for them with
+            // an op 4 could move us again. Only a changed mute needs one.
+            let mute_changed = self.live && !active.published_mute;
+            active.recovery = Some(Recovery::Server { at });
             active.join_deadline = Some(now + JOIN_TIMEOUT);
             self.replace_transport(now);
+            if mute_changed {
+                self.publish_state();
+            }
         }
         let Some(active) = &mut self.current else {
             return;
@@ -1207,7 +1340,7 @@ impl Calls {
             return;
         };
         if active.join_deadline.is_some() {
-            if !join.ready() {
+            if !join.ready() || matches!(active.recovery, Some(Recovery::Server { at: Some(_) })) {
                 return;
             }
             let Some(credentials) = join.credentials() else {
@@ -1218,12 +1351,10 @@ impl Calls {
             active.restrictions = restrictions;
             active.server_revision = join.server_revision();
             active.own_end = false;
-            let moved = matches!(active.recovery.take(), Some(Recovery::Server));
-            self.out.push(Effect::Connect(credentials));
-            // Still in the channel: the gateway has not heard our state since.
-            if moved && self.live {
-                self.publish_state();
+            if matches!(active.recovery.take(), Some(Recovery::Server { .. })) {
+                active.moves.push(now);
             }
+            self.out.push(Effect::Connect(credentials));
             self.out.push(Effect::Restrictions {
                 muted: restrictions.0,
                 deafened: restrictions.1,
@@ -1260,15 +1391,14 @@ impl Calls {
             join.server_deafened(),
         );
         // While a join or a recovery is pending, an update could join us again.
-        let publish = (next.wire_muted() != active.gate.wire_muted()
-            && join.ended().is_none()
+        let publish = join.ended().is_none()
+            && next.wire_muted() != active.published_mute
             && active.join_deadline.is_none()
             && active.recovery.is_none()
-            && live)
-            .then(|| join.state_request(next.wire_muted(), next.deafened));
+            && live;
         self.apply_gate(next);
-        if let Some(request) = publish {
-            self.out.push(Effect::VoiceState(request));
+        if publish {
+            self.publish_state();
         }
 
         let Some(active) = &mut self.current else {
@@ -1377,12 +1507,16 @@ impl Calls {
         self.out.push(Effect::Audio(active.gate));
         if let Some(join) = &active.join {
             self.out.push(Effect::Disconnect);
-            if join.ended().is_none() || join.release_channel() {
+            // While a roster is awaited we are in no channel on the new gateway session,
+            // and another device may be.
+            if !matches!(active.recovery, Some(Recovery::Roster { .. }))
+                && (join.ended().is_none() || join.release_channel())
+            {
+                join.known_session().clone_into(&mut self.leave_session);
                 if self.live {
                     self.out.push(Effect::VoiceState(join.leave_request()));
                 } else if self.reconnect {
-                    let session = join.session_id().into();
-                    self.owed_leave = Some((join.leave_request(), session));
+                    self.owed_leave = Some(join.leave_request());
                 }
             }
         }

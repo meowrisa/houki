@@ -5,7 +5,7 @@ use crate::test_support::{FakeHttp, FakeSockets, Peer, Reply, identity, ok, sess
 use crate::transport::{BoxFuture, SocketReceiver};
 use std::collections::VecDeque;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::task::JoinHandle;
 
 fn hello(interval: u64) -> Value {
@@ -308,17 +308,44 @@ async fn binary_and_oversized_frames_are_refused() {
 }
 
 #[derive(Default)]
-struct Hook(Mutex<Vec<String>>);
+struct Hook(Mutex<Vec<String>>, Mutex<Vec<SystemTime>>);
 
 impl VoiceHook for Hook {
     fn dispatch(&self, kind: &str, _: &Arc<Value>) {
         self.0.lock().unwrap().push(kind.into());
     }
-    fn disconnected(&self) {
+    fn disconnected(&self, since: SystemTime) {
         self.0.lock().unwrap().push("gone".into());
+        self.1.lock().unwrap().push(since);
     }
     fn closed(&self) {
         self.0.lock().unwrap().push("closed".into());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_voice_hook_hears_the_last_contact_and_the_time_awake_since() {
+    // Seconds of silence, and how many of them can have been spent awake.
+    for (silent, awake) in [(30, 30), (3600, 90)] {
+        let sockets = FakeSockets::default();
+        let session = session_with(&FakeHttp::always("{}"), &sockets);
+        let hook = Arc::new(Hook::default());
+        session.set_voice_hook(Some(hook.clone()));
+        let mut run = connect(session, sockets, 32);
+        run.peer.feed(ready(1));
+        run.event().await;
+        let contact = SystemTime::now();
+        tokio::time::advance(Duration::from_secs(silent)).await;
+        run.session.close();
+        run.task.await.unwrap().unwrap();
+        let since = hook.1.lock().unwrap()[0];
+        let counted = since
+            .duration_since(contact - Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            (awake..=awake + 1).contains(&counted.as_secs()),
+            "{counted:?}"
+        );
     }
 }
 

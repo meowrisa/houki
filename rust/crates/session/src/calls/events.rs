@@ -8,6 +8,7 @@ use aaacord_types::{GatewayEvent, Id, Text};
 use aaacord_voice::call::CallTarget;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// Voice dispatches held while the gateway is not ready.
 const HELD: usize = 512;
@@ -29,7 +30,10 @@ impl State {
                 self.live = false;
                 self.feed(event);
             }
-            "READY_SUPPLEMENTAL" => self.supplemental(data),
+            "READY_SUPPLEMENTAL" => {
+                self.supplemental(data);
+                self.feed(event);
+            }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => self.private_channel(data),
             "CHANNEL_DELETE" => {
                 if let Some(id) = data.id("id") {
@@ -263,9 +267,15 @@ impl State {
         if let Some(held) = &mut self.held {
             if held.len() == HELD {
                 // A missed kick or move of ours must survive a busy replay.
-                let other = held
-                    .iter()
-                    .position(|(_, data)| data.str_("user_id") != &*self.self_id);
+                let other = held.iter().position(|(kind, data)| {
+                    &**kind == "VOICE_STATE_UPDATE" && data.str_("user_id") != &*self.self_id
+                });
+                if other.is_none()
+                    && &*kind == "VOICE_STATE_UPDATE"
+                    && data.str_("user_id") != &*self.self_id
+                {
+                    return;
+                }
                 held.remove(other.unwrap_or(0));
             }
             held.push((kind, data));
@@ -296,12 +306,12 @@ impl State {
     }
 
     /// The main gateway connection is gone. A call keeps its own for a while.
-    pub fn disconnected(&mut self) {
+    pub fn disconnected(&mut self, since: SystemTime) {
         self.live = false;
         // A resume that broke off does not replay what it already delivered.
         self.held.get_or_insert_with(Vec::new);
         self.deleted_calls.clear();
-        let effects = self.calls.set_live(false, now());
+        let effects = self.calls.gateway_lost(since, now());
         self.apply(effects);
     }
 }

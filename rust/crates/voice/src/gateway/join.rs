@@ -153,14 +153,16 @@ impl VoiceJoin {
     /// The same channel again, on the same gateway session.
     pub fn again(&self) -> Self {
         let mut next = self.fresh();
+        next.stale = self.stale.clone();
         next.expected = self.known_session().into();
         next
     }
 
     /// The same channel again, on a new gateway session.
-    pub fn renewed(&self) -> Self {
+    pub fn renewed(&self, session: Text) -> Self {
         let mut next = self.fresh();
         next.stale = self.known_session().into();
+        next.expected = session;
         next
     }
 
@@ -171,6 +173,10 @@ impl VoiceJoin {
         } else {
             &self.session_id
         }
+    }
+
+    pub(crate) fn stale_session(&self, session: &str) -> bool {
+        !session.is_empty() && session == &*self.stale
     }
 
     /// Changes whenever the voice server does.
@@ -281,7 +287,7 @@ impl VoiceJoin {
     fn own_state(&mut self, data: &Value) {
         let channel = data.str_("channel_id");
         let session = data.str_("session_id");
-        if !session.is_empty() && session == &*self.stale {
+        if self.stale_session(session) {
             return;
         }
         // Another device took the account's voice while we were rejoining.

@@ -56,6 +56,12 @@ pub enum Event {
         attempt: usize,
     },
     VoiceRejoinsExhausted,
+    VoiceCloseHeld {
+        code: u16,
+    },
+    VoiceSuperseded,
+    VoiceMoveLimit,
+    VoiceSleepExpired,
     VoiceRecovered {
         seconds: u64,
     },

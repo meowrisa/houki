@@ -89,7 +89,8 @@ impl SessionError {
     /// refusals, downgrades, being removed and device failures are final.
     pub fn loss(&self) -> Option<Loss> {
         match self {
-            Self::Socket(SocketError::Closed(4014)) => Some(Loss::Evicted),
+            // Removed, or the voice server changed: the main gateway may say which.
+            Self::Socket(SocketError::Closed(4014 | 4022)) => Some(Loss::Evicted),
             // A refused resume, a session the server forgot and a group we lost.
             Self::Resume
             | Self::Socket(SocketError::Closed(4006 | 4009))

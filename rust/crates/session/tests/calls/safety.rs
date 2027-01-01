@@ -9,6 +9,7 @@ use aaacord_voice::audio::MicMode;
 use aaacord_voice::cues::Cue;
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 fn leaves(client: &Client) -> usize {
     client
@@ -425,7 +426,7 @@ async fn without_reconnect_losing_the_gateway_ends_the_call_without_sending_anyt
         if reconnecting_event {
             me.gateway("RECONNECTING", json!({})).await;
         } else {
-            me.signal.hook().disconnected();
+            me.signal.hook().disconnected(SystemTime::now());
             settle().await;
         }
         assert_eq!(me.phase(), None);

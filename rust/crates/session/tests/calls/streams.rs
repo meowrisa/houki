@@ -15,6 +15,7 @@ use aaacord_types::Access;
 use aaacord_voice::stream::STREAM_JOIN_TIMEOUT;
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 const MY_KEY: &str = "guild:100:12345:101";
 const PEER_KEY: &str = "guild:100:12345:102";
@@ -812,7 +813,7 @@ async fn a_stream_never_outlives_its_account_or_gateway() {
     let server = crate::support::server();
     let mut me = joined(&server).await;
     me.send(go_live(1, false)).await;
-    me.signal.hook().disconnected();
+    me.signal.hook().disconnected(SystemTime::now());
     settle().await;
     assert!(sharing(&mut me).is_some(), "a gap alone keeps it");
     me.signal.hook().closed();
@@ -826,13 +827,13 @@ async fn a_share_survives_a_resume_and_a_stop_made_meanwhile_is_sent() {
     let server = server();
     let mut me = joined(&server).await;
     me.send(go_live(1, false)).await;
-    me.signal.hook().disconnected();
+    me.signal.hook().disconnected(SystemTime::now());
     settle().await;
     me.gateway("RECONNECTING", json!({})).await;
     me.gateway("RESUMED", json!({})).await;
     assert!(sharing(&mut me).is_some());
 
-    me.signal.hook().disconnected();
+    me.signal.hook().disconnected(SystemTime::now());
     settle().await;
     me.send(CallCmd::StopStream).await;
     assert!(sharing(&mut me).is_none());
@@ -848,7 +849,7 @@ async fn a_share_ends_when_the_voice_session_is_replaced() {
         let mut me = joined(&server).await;
         me.send(go_live(1, false)).await;
         if new_session {
-            me.signal.hook().disconnected();
+            me.signal.hook().disconnected(SystemTime::now());
             settle().await;
             me.signal.renew_session();
             me.gateway("READY", ready_payload(ME)).await;

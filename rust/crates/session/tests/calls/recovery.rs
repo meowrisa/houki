@@ -9,6 +9,7 @@ use aaacord_voice::audio::MicMode;
 use aaacord_voice::cues::Cue;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
 
 const GATEWAY_LOST: &str = "Disconnected. Rejoin voice to continue.";
 const MOVED: &str = "Left or moved out of the voice channel.";
@@ -49,7 +50,7 @@ async fn alone(server: &Server) -> Client {
 
 /// The gateway socket ended and `listen` is about to retry.
 async fn drop_gateway(me: &mut Client) {
-    me.signal.hook().disconnected();
+    me.signal.hook().disconnected(SystemTime::now());
     settle().await;
     me.gateway("RECONNECTING", json!({ "seconds": 2 })).await;
 }
@@ -444,18 +445,275 @@ async fn a_kick_after_a_transport_loss_is_never_rejoined() {
         assert_eq!((joins(&me), leaves(&me)), (1, 0));
     }
 
-    // A 4014 that a new gateway session can no longer explain.
+    // Even a new session must respect a replayed kick.
     let server = server();
     let mut me = alone(&server).await;
     drop_gateway(&mut me).await;
     lock(&server).close(ME, 4014);
     settle().await;
+    me.signal.own_state(Some(GUILD), None, json!({}));
+    renew(&mut me).await;
+    wait(6000).await;
+    assert_eq!(me.failures(), [MOVED]);
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+}
+
+async fn renew(me: &mut Client) {
     me.signal.renew_session();
-    me.gateway("READY", ready_payload(ME)).await;
-    wait(60_000).await;
+    let mut ready = ready_payload(ME);
+    ready["session_id"] = me.signal.session_id().into();
+    me.gateway("READY", ready).await;
+}
+
+/// A `READY_SUPPLEMENTAL` listing us in `channel` on the voice session `session`.
+fn supplemental(channel: &str, session: &str) -> Value {
+    json!({"guilds":[{"id":GUILD,"voice_states":[
+        {"user_id":ME,"channel_id":channel,"session_id":session}
+    ]}]})
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_session_explains_4014_and_costs_one_attempt() {
+    let server = server();
+    let mut me = alone(&server).await;
+    for attempt in 1..=4 {
+        drop_gateway(&mut me).await;
+        lock(&server).close(ME, 4014);
+        settle().await;
+        renew(&mut me).await;
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        wait(500).await;
+        if attempt <= 3 {
+            assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+            assert!(me.muted());
+            assert_eq!((joins(&me), leaves(&me)), (attempt + 1, 0));
+        }
+    }
     assert!(me.call().is_none());
-    assert_eq!(me.failures(), [closed(4014)]);
-    assert_eq!(joins(&me), 1);
+    assert_eq!(joins(&me), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_waits_for_voice_states_before_rejoining() {
+    for guild in [GUILD, "200"] {
+        let server = server();
+        let mut me = alone(&server).await;
+        drop_gateway(&mut me).await;
+        renew(&mut me).await;
+        me.gateway(
+            "READY_SUPPLEMENTAL",
+            json!({"guilds":[{"id":guild,"voice_states":[
+                {"user_id":ME,"channel_id":OTHER_ROOM,"session_id":"phone"}
+            ]}]}),
+        )
+        .await;
+        wait(6000).await;
+        assert_eq!((joins(&me), leaves(&me)), (1, 0));
+        assert_eq!(me.failures(), [MOVED]);
+        assert!(me.call().is_none());
+    }
+}
+
+fn phone(me: &Client) {
+    me.signal.dispatch(
+        "VOICE_STATE_UPDATE",
+        json!({
+            "guild_id": GUILD, "channel_id": OTHER_ROOM, "user_id": ME, "session_id": "phone"
+        }),
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_takeover_cancels_a_new_session() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    phone(&me);
+    renew(&mut me).await;
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert_eq!(me.failures(), [MOVED]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_takeover_during_backoff_cancels_the_leave() {
+    let server = server();
+    let mut me = alone(&server).await;
+    lock(&server).close(ME, 4006);
+    settle().await;
+    phone(&me);
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert!(me.call().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_takeover_after_leaving_cancels_the_join() {
+    let server = server();
+    let mut me = alone(&server).await;
+    lock(&server).close(ME, 4006);
+    wait(1500).await;
+    phone(&me);
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 1));
+    assert!(me.call().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replayed_takeover_cancels_a_pending_leave() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    lock(&server).close(ME, 4006);
+    wait(20000).await;
+    phone(&me);
+    me.gateway("RESUMED", json!({})).await;
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert!(me.call().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_close_never_leaves_for_another_device() {
+    let server = server();
+    let mut me = alone(&server).await;
+    phone(&me);
+    settle().await;
+    lock(&server).close(ME, 4014);
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert!(me.call().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_4022_waits_for_a_replacement_server_or_an_end() {
+    for case in 0..3 {
+        let server = server();
+        let mut me = alone(&server).await;
+        lock(&server).close(ME, 4022);
+        wait(300).await;
+        assert!(me.call().is_some());
+        match case {
+            0 => me
+                .signal
+                .move_server(GUILD, json!("moved.discord.media"), "second"),
+            1 => me.gateway("CHANNEL_DELETE", json!({"id":ROOM})).await,
+            _ => {}
+        }
+        wait(6000).await;
+        assert_eq!(joins(&me), 1);
+        match case {
+            0 => {
+                assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+                assert!(me.muted());
+            }
+            1 => assert!(me.call().is_none()),
+            _ => assert_eq!(me.failures(), [closed(4022)]),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_moves_do_not_solicit_another_move() {
+    let server = server();
+    let me = alone(&server).await;
+    me.signal
+        .move_server(GUILD, json!("moved.discord.media"), "second");
+    wait(100).await;
+    assert_eq!(me.sockets.opened.load(Ordering::SeqCst), 2);
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_server_moves_are_spaced_and_bounded() {
+    let server = server();
+    let mut me = alone(&server).await;
+    for i in 0..8 {
+        me.signal
+            .move_server(GUILD, json!("moved.discord.media"), &format!("t{i}"));
+        wait(200).await;
+        if i == 1 {
+            assert_eq!(me.sockets.opened.load(Ordering::SeqCst), 2);
+        }
+        if i > 0 {
+            wait(2000).await;
+        }
+    }
+    assert_eq!(me.failures(), [SERVER_CHANGED]);
+    assert!(me.call().is_none());
+    assert!(!me.calls.has_active_timer());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_minute_connected_does_not_restore_the_hourly_budget() {
+    let server = server();
+    let mut me = alone(&server).await;
+    for _ in 0..13 {
+        wait(61000).await;
+        lock(&server).close(ME, 4006);
+        wait(3000).await;
+    }
+    assert_eq!(joins(&me), 13);
+    assert!(me.call().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_join_keeps_its_mute_choice_across_ready() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    assert!(!me.muted());
+    drop_gateway(&mut me).await;
+    me.signal.answer.store(true, Ordering::SeqCst);
+    renew(&mut me).await;
+    wait(4000).await;
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    assert!(!me.muted());
+    assert!(me.signal.states().iter().all(|s| s.self_mute));
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_replayed_state_does_not_cancel_a_refused_leave() {
+    let server = server();
+    let mut me = alone(&server).await;
+    *lock(&me.signal.refuse_state) = Some(Error::NotConnected);
+    me.send(CallCmd::Leave).await;
+    *lock(&me.signal.refuse_state) = None;
+    drop_gateway(&mut me).await;
+    me.signal.own_state(Some(GUILD), Some(ROOM), json!({}));
+    me.gateway("RESUMED", json!({})).await;
+    assert_eq!(leaves(&me), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replay_overflow_preserves_server_updates_and_call_deletes() {
+    for private in [false, true] {
+        let server = server();
+        let mut me = Client::new(&server).await;
+        me.join(if private { dm() } else { guild_room(ROOM) }).await;
+        wait(100).await;
+        drop_gateway(&mut me).await;
+        if private {
+            me.signal.dispatch("CALL_DELETE", json!({"channel_id":DM}));
+        } else {
+            me.signal
+                .move_server(GUILD, json!("moved.discord.media"), "second");
+        }
+        for _ in 0..520 {
+            me.signal.dispatch(
+                "VOICE_STATE_UPDATE",
+                json!({"user_id":PEER,"guild_id":GUILD,"channel_id":OTHER_ROOM}),
+            );
+        }
+        me.gateway("RESUMED", json!({})).await;
+        wait(500).await;
+        if private {
+            assert!(me.call().is_none())
+        } else {
+            assert_eq!(me.sockets.opened.load(Ordering::SeqCst), 2)
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -536,4 +794,217 @@ async fn without_auto_reconnect_a_loss_ends_the_call() {
         wait(60_000).await;
         assert_eq!(joins(&me), 1, "{loss}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_drop_during_supplemental_does_not_extend_grace() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    wait(58000).await;
+    renew(&mut me).await;
+    drop_gateway(&mut me).await;
+    wait(2500).await;
+    assert!(me.call().is_none());
+    assert_eq!(joins(&me), 1);
+    assert_eq!(me.failures(), [GATEWAY_LOST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replacement_ready_restarts_only_the_supplemental_wait() {
+    let server = server();
+    let (mut me, _peer) = pair(&server, Setup::default()).await;
+    let before = joins(&me);
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    wait(1500).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    me.send(CallCmd::Mute(false)).await;
+    wait(1000).await;
+    assert_eq!(joins(&me), before);
+    assert!(me.muted() && me.devices.mic().is_none());
+    me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+    wait(500).await;
+    assert_eq!(joins(&me), before + 1);
+    assert_eq!(me.phase(), Some(Phase::Ready));
+    assert!(me.muted() && me.devices.mic().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_or_losing_access_during_supplemental_cancels_recovery() {
+    for case in 0..4 {
+        let server = server();
+        let mut me = alone(&server).await;
+        drop_gateway(&mut me).await;
+        let old = me.signal.session_id();
+        renew(&mut me).await;
+        match case {
+            0 => me.send(CallCmd::Leave).await,
+            1 => me.calls.access(ROOM.into(), None),
+            2 => me
+                .signal
+                .own_state(Some(GUILD), None, json!({"session_id":old})),
+            _ => me
+                .signal
+                .own_state(Some(GUILD), Some(OTHER_ROOM), json!({"session_id":old})),
+        }
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        wait(6000).await;
+        assert_eq!(joins(&me), 1);
+        assert!(me.call().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn echoes_of_both_gateway_sessions_allow_later_recovery() {
+    let server = server();
+    let mut me = alone(&server).await;
+    let old = me.signal.session_id();
+    drop_gateway(&mut me).await;
+    me.signal.renew_session();
+    let new = me.signal.session_id();
+    let mut ready = ready_payload(ME);
+    ready["session_id"] = json!(new);
+    me.gateway("READY", ready).await;
+    me.signal.own_state(Some(GUILD), Some(ROOM), json!({}));
+    me.gateway(
+        "READY_SUPPLEMENTAL",
+        json!({"guilds":[{"voice_states":[
+            {"user_id":ME,"channel_id":ROOM,"session_id":old},
+            {"user_id":ME,"channel_id":ROOM,"session_id":new}
+        ]}]}),
+    )
+    .await;
+    wait(500).await;
+    me.signal
+        .own_state(Some(GUILD), Some(ROOM), json!({"session_id":old}));
+    lock(&server).close(ME, 4006);
+    // The second rejoin waits longer; the leave is echoed between it and the join.
+    wait(5500).await;
+    assert_eq!((joins(&me), leaves(&me)), (2, 1));
+    me.signal.own_state(Some(GUILD), None, json!({}));
+    wait(1500).await;
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    assert_eq!((joins(&me), leaves(&me)), (3, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overnight_gap_expires_even_when_monotonic_time_stopped() {
+    for seconds in [-3600i64, 3, 3600] {
+        let server = server();
+        let mut me = alone(&server).await;
+        let now = SystemTime::now();
+        let offset = Duration::from_secs(seconds.unsigned_abs());
+        me.signal.hook().disconnected(if seconds < 0 {
+            now + offset
+        } else {
+            now - offset
+        });
+        settle().await;
+        renew(&mut me).await;
+        wait(4000).await;
+        if seconds == 3600 {
+            assert!(me.call().is_none());
+            assert_eq!(joins(&me), 1);
+        } else {
+            assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_grace_is_not_spent_waiting_for_the_roster() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    wait(59_000).await;
+    renew(&mut me).await;
+    wait(2000).await;
+    me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+    wait(500).await;
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    assert_eq!(joins(&me), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_roster_replayed_by_a_resume_is_still_read() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    drop_gateway(&mut me).await;
+    me.gateway("READY_SUPPLEMENTAL", supplemental(OTHER_ROOM, "phone"))
+        .await;
+    me.gateway("RESUMED", json!({})).await;
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert_eq!(me.failures(), [MOVED]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_earlier_session_of_ours_is_not_another_device() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    // The join reaches Discord, but its answer is lost with the session.
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    let lost = me.signal.session_id();
+    drop_gateway(&mut me).await;
+    me.signal.answer.store(true, Ordering::SeqCst);
+    renew(&mut me).await;
+    me.gateway("READY_SUPPLEMENTAL", supplemental(ROOM, &lost))
+        .await;
+    wait(500).await;
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    assert!(me.failures().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_device_in_our_private_call_is_seen_in_its_roster() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    me.join(dm()).await;
+    wait(100).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    me.gateway(
+        "CALL_CREATE",
+        json!({"channel_id":DM,"voice_states":[{"user_id":ME,"session_id":"phone"}]}),
+    )
+    .await;
+    wait(6000).await;
+    assert_eq!((joins(&me), leaves(&me)), (1, 0));
+    assert_eq!(me.failures(), [MOVED]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_move_tells_the_gateway_we_are_muted_once() {
+    let server = server();
+    let (mut me, _peer) = pair(&server, Setup::default()).await;
+    let before = me.signal.states().len();
+    me.signal
+        .move_server(GUILD, json!("moved.discord.media"), "second");
+    wait(500).await;
+    let states = me.signal.states();
+    assert_eq!(states.len(), before + 1);
+    assert!(states[before].self_mute && states[before].channel.is_some());
+    assert!(me.muted() && me.devices.mic().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_replayed_join_does_not_cancel_the_leave_of_an_unanswered_one() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    drop_gateway(&mut me).await;
+    me.send(CallCmd::Leave).await;
+    me.signal.own_state(Some(GUILD), Some(ROOM), json!({}));
+    me.gateway("RESUMED", json!({})).await;
+    assert_eq!(leaves(&me), 1);
 }
