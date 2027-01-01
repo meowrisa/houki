@@ -40,7 +40,7 @@ impl SoundPack {
     pub fn folder(name: &str) -> Option<Self> {
         if name.trim().is_empty()
             || name == "."
-            || name.contains("..")
+            || name == ".."
             || name.contains(['/', '\\', ':'])
             || name.chars().any(char::is_control)
             || name.encode_utf16().count() > 255
@@ -125,7 +125,8 @@ mod tests {
         assert_eq!(read("  RaDio "), SoundPack::Radio);
         for pack in SoundPack::BUILTINS
             .into_iter()
-            .chain([SoundPack::Local, SoundPack::Folder("Wood 桜".into())])
+            .chain([SoundPack::Local])
+            .chain(["Wood 桜", "Wait.. what", "..."].map(|name| SoundPack::Folder(name.into())))
         {
             let settings = Settings {
                 sound_pack: pack.clone(),

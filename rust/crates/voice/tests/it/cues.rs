@@ -403,13 +403,68 @@ fn folder_packs_overrides_and_fallbacks() {
     fs::write(temp.join("join.wav"), &file).unwrap();
     s.pack = SoundPack::Folder("..".into());
     assert_eq!(play(&s, Cue::Join), wave(Cue::Join, 63));
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&temp, &folder).unwrap();
-        s.pack = pack;
-        assert_eq!(play(&s, Cue::Join), wave(Cue::Join, 63));
-        assert_eq!(user_packs(&root), [SoundPack::Local]);
-    }
+    // Two dots inside a name are not a way out of the folder.
+    let dotted = root.join("Wait.. what");
+    fs::create_dir(&dotted).unwrap();
+    let listed = SoundPack::folder("Wait.. what").unwrap();
+    assert_eq!(user_packs(&root), [SoundPack::Local, listed.clone()]);
+    fs::write(dotted.join("join.wav"), &file).unwrap();
+    s.pack = listed;
+    s.join_sound.clear();
+    assert_eq!(play(&s, Cue::Join), scaled);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_folders_and_files_play_but_pipes_and_devices_are_not_opened() {
+    use aaacord_voice::cues::{SoundPack, user_packs};
+    use std::{fs, os::unix::fs::symlink};
+    let temp = std::env::temp_dir().join(format!("houki-cue-links-{}", std::process::id()));
+    let (root, elsewhere) = (temp.join("sounds"), temp.join("elsewhere"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let file = wave(Cue::Undeafen, 100);
+    fs::write(elsewhere.join("real.wav"), &file).unwrap();
+    symlink(elsewhere.join("real.wav"), elsewhere.join("join.wav")).unwrap();
+    symlink(&elsewhere, root.join("Linked")).unwrap();
+    symlink(elsewhere.join("real.wav"), root.join("leave.wav")).unwrap();
+    symlink(temp.join("gone"), root.join("Broken")).unwrap();
+    let linked = SoundPack::Folder("Linked".into());
+    assert_eq!(user_packs(&root), [SoundPack::Local, linked.clone()]);
+    let mut s = CueSettings {
+        pack: linked,
+        sounds_dir: Some(root.clone()),
+        ..Default::default()
+    };
+    let play = |s: &CueSettings, cue| choose(cue, false, s).unwrap().wav();
+    assert_eq!(play(&s, Cue::Join), file);
+    s.pack = SoundPack::Local;
+    assert_eq!(play(&s, Cue::Leave), file);
+
+    // A pipe nobody writes to, and a device without an end.
+    let pipe = root.join("ping.wav");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    symlink("/dev/zero", root.join("mute.wav")).unwrap();
+    symlink(&pipe, root.join("unmute.wav")).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for cue in [Cue::Ping, Cue::Mute, Cue::Unmute] {
+            assert_eq!(play(&s, cue), wave(cue, 100), "{cue:?}");
+        }
+        s.ping_sound = pipe.to_str().unwrap().into();
+        assert_eq!(play(&s, Cue::Ping), wave(Cue::Ping, 100));
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a pipe or device was opened");
     fs::remove_dir_all(temp).unwrap();
 }
 

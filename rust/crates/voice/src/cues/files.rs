@@ -1,5 +1,6 @@
 //! Folder discovery and playback both run off the UI thread. Resolve names
-//! afresh on each play so replacing a WAV takes effect immediately.
+//! afresh on each play so replacing a WAV takes effect immediately. Symlinks
+//! and junctions are followed, both for pack folders and for the files in them.
 
 use super::{Cue, MAX_DATA, Sound, SoundPack, builtin_wave, readable, scale_wave};
 use std::{fs, io::Read, path::Path};
@@ -11,14 +12,15 @@ pub fn user_packs(root: &Path) -> Vec<SoundPack> {
         return folders;
     };
     for entry in entries.flatten() {
-        let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else {
+        let (Ok(meta), Ok(name)) = (fs::metadata(entry.path()), entry.file_name().into_string())
+        else {
             continue;
         };
-        if kind.is_dir()
+        if meta.is_dir()
             && let Some(pack) = SoundPack::folder(&name)
         {
             folders.push(pack);
-        } else if kind.is_file()
+        } else if meta.is_file()
             && Path::new(&name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
@@ -34,6 +36,7 @@ pub fn user_packs(root: &Path) -> Vec<SoundPack> {
 }
 
 fn load(path: &Path, volume: i32) -> Option<Vec<u8>> {
+    // Looked at before opening: a link may lead to a pipe or device that never ends.
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_DATA as u64 {
         return None;
@@ -82,15 +85,16 @@ impl Sound {
 
     fn folder_wave(&self, volume: i32) -> Option<Vec<u8>> {
         let root = self.sounds_dir.as_deref()?;
-        // Only descend into real directories returned by the filesystem.
-        // Never append a settings string to the path or follow links in a pack.
+        // Only descend into directories returned by the filesystem. Never
+        // append a settings string to the path.
         let dir = match &self.pack {
             SoundPack::Local => root.to_owned(),
             SoundPack::Folder(name) => fs::read_dir(root)
                 .ok()?
                 .flatten()
                 .find(|e| {
-                    e.file_name() == name.as_str() && e.file_type().is_ok_and(|t| t.is_dir())
+                    e.file_name() == name.as_str()
+                        && fs::metadata(e.path()).is_ok_and(|m| m.is_dir())
                 })?
                 .path(),
             _ => return None,
@@ -100,9 +104,6 @@ impl Sound {
         let mut fallback = None;
         for entry in fs::read_dir(dir).ok()?.flatten() {
             let name = entry.file_name();
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
-            }
             if name.eq_ignore_ascii_case(&primary) {
                 if let Some(wav) = load(&entry.path(), volume) {
                     return Some(wav);
@@ -110,6 +111,7 @@ impl Sound {
             } else if alternate
                 .as_ref()
                 .is_some_and(|a| name.eq_ignore_ascii_case(a))
+                && fs::metadata(entry.path()).is_ok_and(|m| m.is_file())
             {
                 fallback = Some(entry.path());
             }
