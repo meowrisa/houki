@@ -114,6 +114,16 @@ Run normally (opens sign-in if no account is saved, or connects according to you
 .\rust\artifacts\houki\houki.exe
 ```
 
+### Sound packs
+
+In **Preferences → Notifications → Sounds**, pick Houki (the default), Radio, Blip, Messenger or Wood and chimes. Test sounds before clicking **Apply**. Individual choices take priority. **Reset overrides** returns them to the selected pack.
+
+Click **Open folder** to add your own packs. The folder is beside `workspace.json` at `%LOCALAPPDATA%\aaacord-rust-dev\sounds` on Windows or `~/.config/houki/sounds` on Linux (`$XDG_CONFIG_HOME/houki/sounds` if set). Make one subfolder per pack, or drop WAVs directly in the folder for **My sounds**. Click **Refresh** to update the list.
+
+Use `ping.wav`, `mention.wav`, `join.wav`, `leave.wav`, `disconnect.wav`, `mute.wav`, `unmute.wav`, `deafen.wav`, `undeafen.wav`, `incoming.wav` and `outgoing.wav`. Case doesn’t matter. WAV only, up to 32 MiB per file, with 8/16/24/32-bit PCM or 32-bit float audio. Convert MP3 and OGG first.
+
+Missing or unreadable overrides fall back to the pack. For missing, oversized or unreadable pack files, Houki tries mention → ping, disconnect → leave, outgoing → incoming, deafen → mute and undeafen → unmute, then plays the original Houki sound for that event.
+
 ### CLI flags
 
 ```text
