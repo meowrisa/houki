@@ -250,3 +250,65 @@ fn mute_sounds_have_their_own_switch_under_the_voice_master() {
         assert_eq!(choose(cue, false, &settings), None);
     }
 }
+
+#[test]
+fn pack_levels_duration_and_identity() {
+    use aaacord_voice::cues::{SoundPack, builtin_wave};
+    use sha2::{Digest, Sha256};
+
+    let mut hashes = std::collections::HashSet::new();
+    let mut original = Sha256::new();
+    for pack in SoundPack::BUILTINS {
+        let mut ping = 0.;
+        for cue in Cue::ALL {
+            let bytes = builtin_wave(&pack, cue, 100);
+            assert_eq!(bytes, builtin_wave(&pack, cue, 100));
+            assert!(hashes.insert(Sha256::digest(&bytes)), "{pack:?} {cue:?}");
+            let pcm = parse_wave(&bytes).unwrap();
+            let houki = pack == SoundPack::Houki;
+            if houki {
+                original.update(&bytes);
+            }
+            assert_eq!(pcm.rate, if houki { 24000 } else { 48000 });
+            assert_eq!(pcm.channels, 1);
+            let samples = pcm.samples;
+            let ms = samples.len() * 1000 / pcm.rate as usize;
+            let range = match cue {
+                Cue::Incoming | Cue::Outgoing if houki => 850..=2500,
+                Cue::Incoming | Cue::Outgoing => 1000..=2500,
+                Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => 70..=250,
+                Cue::Ping | Cue::Mention => 100..=600,
+                _ => 100..=800,
+            };
+            assert!(range.contains(&ms), "{pack:?} {cue:?}: {ms}");
+            assert_eq!((samples[0], samples[samples.len() - 1]), (0, 0));
+            assert!(peak(&bytes) < 16000);
+            assert!((peak(&builtin_wave(&pack, cue, 50)) * 2 - peak(&bytes)).abs() <= 2);
+            let mean = samples.iter().map(|&s| f64::from(s)).sum::<f64>() / samples.len() as f64;
+            assert!(mean.abs() < 1., "{pack:?} {cue:?}: {mean}");
+            let active: Vec<_> = samples
+                .chunks(pcm.rate as usize / 100)
+                .map(|block| {
+                    block
+                        .iter()
+                        .map(|&s| (f64::from(s) / 32768.).powi(2))
+                        .sum::<f64>()
+                        / block.len() as f64
+                })
+                .filter(|&energy| energy > 0.0001)
+                .collect();
+            let rms = (active.iter().sum::<f64>() / active.len() as f64).sqrt();
+            assert!((0.060..0.110).contains(&rms), "{pack:?} {cue:?}: {rms}");
+            match cue {
+                Cue::Ping => ping = rms,
+                Cue::Mention => assert!(rms > ping),
+                _ => {}
+            }
+        }
+    }
+    // All eleven full-volume WAVs, in Cue::ALL order, before packs were added.
+    assert_eq!(
+        format!("{:x}", original.finalize()),
+        "58f89d47b019c46367d768486625a27dd44c0b2e2730e1c5ce7bf5b0ce5ca307"
+    );
+}

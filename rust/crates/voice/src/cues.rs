@@ -1,6 +1,10 @@
 //! Notification sounds: which one plays ([`resolve`]), short original chimes
 //! synthesized on demand, and WAV scaling and parsing for custom files.
 
+mod packs;
+pub use aaacord_state::settings::SoundPack;
+pub use packs::builtin_wave;
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -49,6 +53,10 @@ impl Cue {
             Self::Incoming => "Incoming",
             Self::Outgoing => "Outgoing",
         }
+    }
+
+    pub fn filename(self) -> String {
+        format!("{}.wav", self.name().to_ascii_lowercase())
     }
 
     pub fn label(self) -> &'static str {
@@ -319,6 +327,15 @@ pub fn wave(cue: Cue, volume: i32) -> Vec<u8> {
             samples[at * RATE / 1000 + i] += envelope * (phase.sin() + 0.12 * (2.0 * phase).sin());
         }
     }
+    mono_wave(
+        RATE,
+        samples
+            .into_iter()
+            .map(|sample| (sample * 6900.0 * gain) as i16),
+    )
+}
+
+fn mono_wave(rate: usize, samples: impl ExactSizeIterator<Item = i16>) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut file = Vec::with_capacity(44 + data as usize);
     file.extend_from_slice(b"RIFF");
@@ -327,14 +344,14 @@ pub fn wave(cue: Cue, volume: i32) -> Vec<u8> {
     file.extend_from_slice(&16u32.to_le_bytes());
     file.extend_from_slice(&1u16.to_le_bytes());
     file.extend_from_slice(&1u16.to_le_bytes());
-    file.extend_from_slice(&(RATE as u32).to_le_bytes());
-    file.extend_from_slice(&(RATE as u32 * 2).to_le_bytes());
+    file.extend_from_slice(&(rate as u32).to_le_bytes());
+    file.extend_from_slice(&(rate as u32 * 2).to_le_bytes());
     file.extend_from_slice(&2u16.to_le_bytes());
     file.extend_from_slice(&16u16.to_le_bytes());
     file.extend_from_slice(b"data");
     file.extend_from_slice(&data.to_le_bytes());
     for sample in samples {
-        file.extend_from_slice(&((sample * 6900.0 * gain) as i16).to_le_bytes());
+        file.extend_from_slice(&sample.to_le_bytes());
     }
     file
 }
