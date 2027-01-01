@@ -23,7 +23,7 @@ use crate::{
 };
 use aaacord_state::{
     Settings, palette,
-    settings::{Alerts, FollowNew, UserStatus},
+    settings::{Alerts, Corner, FollowNew, UserStatus},
     shortcuts::{self, Action, Chord},
 };
 use aaacord_voice::cues::{self, Cue};
@@ -63,6 +63,13 @@ const STATUS_OPTIONS: [(UserStatus, &str); 4] = [
 const IDLE_MINUTES: [i32; 6] = [0, 5, 10, 15, 30, 60];
 
 const IMAGE_MODES: [&str; 3] = ["Manual only", "Avatars and emoji", "All Discord images"];
+
+const CORNERS: [(Corner, &str); 4] = [
+    (Corner::BottomRight, "Bottom right"),
+    (Corner::BottomLeft, "Bottom left"),
+    (Corner::TopRight, "Top right"),
+    (Corner::TopLeft, "Top left"),
+];
 
 /// Callback used by the Notifications `Browse…` button so tests stay offline and headless.
 pub type SoundPicker = Rc<dyn Fn(&str) -> Option<String>>;
@@ -303,6 +310,7 @@ pub struct Preferences {
     presence: Entity<Dropdown>,
     away_after: Entity<Dropdown>,
     image_mode: Entity<Dropdown>,
+    popup_corner: Entity<Dropdown>,
     sounds: [Entity<Dropdown>; 6],
     sound_picker: Option<SoundPicker>,
     shortcut_capture: ChordCapture,
@@ -362,6 +370,7 @@ impl Preferences {
             presence: empty(cx),
             away_after: empty(cx),
             image_mode: empty(cx),
+            popup_corner: empty(cx),
             sounds: std::array::from_fn(|_| empty(cx)),
             sound_picker: None,
             shortcut_capture: ChordCapture::default(),
@@ -631,6 +640,22 @@ impl Preferences {
                 .compact()
         });
 
+        let corner_at = CORNERS
+            .iter()
+            .position(|(corner, _)| *corner == self.draft.popup_corner)
+            .unwrap_or(0);
+        self.popup_corner = cx.new(|cx| {
+            Dropdown::new(
+                "Popup corner",
+                CORNERS.map(|(_, label)| label),
+                corner_at,
+                cx,
+            )
+            .width(px(220.))
+            .fill()
+            .compact()
+        });
+
         for index in 0..SOUNDS.len() {
             self.build_sound_dropdown(index, cx);
         }
@@ -685,6 +710,12 @@ impl Preferences {
             }
             cx.notify();
         });
+        let corner = cx.subscribe(&self.popup_corner, |this, _, event: &DropdownEvent, cx| {
+            if let Some(&(corner, _)) = CORNERS.get(event.0) {
+                this.draft.popup_corner = corner;
+                cx.notify();
+            }
+        });
         self._choices = vec![
             theme_choice,
             chat,
@@ -694,6 +725,7 @@ impl Preferences {
             presence,
             away,
             image_mode,
+            corner,
         ];
         cx.notify();
     }
@@ -1843,6 +1875,14 @@ impl Render for Preferences {
                             |s, on| s.popup = on,
                             cx,
                         ))
+                        .child(if frame::can_place_popups(cx) {
+                            field("Popup corner", COLUMN_LABEL, self.popup_corner.clone())
+                        } else {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c.faint)
+                                .child("The system decides where notifications go.")
+                        })
                         .children(frame::can_flash(cx).then(|| {
                             self.check(
                                 "notif-flash",

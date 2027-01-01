@@ -8,11 +8,11 @@ use crate::{
     ui::tooltip,
 };
 use gpui::{
-    AnyElement, App, Bounds, FocusHandle, FontWeight, ImageSource, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, RenderImage, RenderOnce, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, img, prelude::FluentBuilder as _,
-    px, rgb, size,
+    AnyElement, App, Bounds, DisplayId, FocusHandle, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, RenderImage,
+    RenderOnce, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, img,
+    prelude::FluentBuilder as _, px, rgb, size,
 };
 use std::sync::Arc;
 
@@ -198,7 +198,8 @@ pub fn show_and_activate(window: &Window, was_maximized: bool) {
         use windows::Win32::UI::WindowsAndMessaging::{
             SW_RESTORE, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindowAsync,
         };
-        let cmd = if was_maximized {
+        // Restoring a window that is maximized on the screen would shrink it.
+        let cmd = if was_maximized || window.is_maximized() {
             SW_SHOWMAXIMIZED
         } else {
             SW_RESTORE
@@ -232,6 +233,107 @@ pub fn is_minimized(window: &Window) -> bool {
         let _ = window;
         false
     }
+}
+
+/// The monitor a popup beside `main` goes on, where the platform tells: the part windows
+/// may use in screen pixels, its scale, and GPUI's id for it. `None` without a real window.
+pub fn popup_monitor(main: &Window) -> Option<(Bounds<Pixels>, f32, Option<DisplayId>)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Graphics::Gdi::{
+                GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+            },
+            UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        };
+        let handle = hwnd(main)?;
+        // MonitorFromWindow uses the pre-minimize bounds for a minimized window.
+        // SAFETY: the handle belongs to this live window.
+        let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTOPRIMARY) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (mut dpi, mut other) = (0, 0);
+        // SAFETY: both are given room of the size they ask for.
+        unsafe {
+            GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other).ok()?;
+        }
+        let work = info.rcWork;
+        let area = Bounds::new(
+            gpui::point(px(work.left as f32), px(work.top as f32)),
+            size(
+                px((work.right - work.left) as f32),
+                px((work.bottom - work.top) as f32),
+            ),
+        );
+        // GPUI names a display by its monitor handle.
+        let id = DisplayId::new(monitor.0 as u64);
+        Some((area, dpi as f32 / 96., Some(id)))
+    }
+    // GPUI's X11 display is every monitor at once, and knows of no panel.
+    #[cfg(target_os = "linux")]
+    return linux::usable_area(main).map(|area| (area, main.scale_factor(), None));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = main;
+        None
+    }
+}
+
+/// Whether a popup can be put in a corner of the screen. A Wayland compositor without the
+/// layer shell places windows itself.
+pub fn can_place_popups(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wayland(cx) || crate::platform::linux::toplevels::layer_shell();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        true
+    }
+}
+
+/// Moves a popup just made to `bounds`, in screen pixels. GPUI is a little off on X11, and
+/// Windows rescales a window moved to a monitor with another DPI than the one it was made on.
+pub fn pin(window: &Window, bounds: Bounds<Pixels>, cx: &App) {
+    let whole = |side: Pixels| f32::from(side).round() as i32;
+    let (x, y) = (whole(bounds.origin.x), whole(bounds.origin.y));
+    #[cfg(windows)]
+    if let Some(handle) = hwnd(window) {
+        use windows::Win32::{
+            Foundation::RECT,
+            UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
+        };
+        let (width, height) = (whole(bounds.size.width), whole(bounds.size.height));
+        // Once GPUI is done: the move calls back into it.
+        cx.foreground_executor()
+            .spawn(async move {
+                let wanted = RECT {
+                    left: x,
+                    top: y,
+                    right: x + width,
+                    bottom: y + height,
+                };
+                // A move that changes the DPI is answered with a rescale; the next holds.
+                for _ in 0..2 {
+                    let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+                    let mut now = RECT::default();
+                    // SAFETY: a window that is gone by now is refused.
+                    let held = unsafe {
+                        SetWindowPos(handle, None, x, y, width, height, flags).is_ok()
+                            && GetWindowRect(handle, &mut now).is_ok()
+                    };
+                    if !held || now == wanted {
+                        break;
+                    }
+                }
+            })
+            .detach();
+    }
+    #[cfg(target_os = "linux")]
+    linux::move_to(window, x, y);
+    let _ = (x, y, window, cx);
 }
 
 /// Flashes the window's taskbar button `count` times.

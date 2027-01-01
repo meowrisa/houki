@@ -6,9 +6,9 @@ mod common;
 use aaacord_state::alerts::{AlertContext, Ping, should_alert};
 use aaacord_state::palette::ServerGroupPalette;
 use aaacord_state::settings::{
-    AccountTabs, Alerts, Layout, MicMode, Palette, ServerGroup, Settings, ShareOptions, UserStatus,
-    assign_server, create_group, delete_group, move_group, rename_group, set_group_color,
-    set_group_letter, sound,
+    AccountTabs, Alerts, Corner, Layout, MicMode, Palette, ServerGroup, Settings, ShareOptions,
+    UserStatus, assign_server, create_group, delete_group, move_group, rename_group,
+    set_group_color, set_group_letter, sound,
 };
 use aaacord_state::shortcuts::Key;
 use aaacord_state::{IndexSet, Room};
@@ -640,4 +640,26 @@ fn reads_are_reported_unless_turned_off() {
     assert!(read("{}").report_read.0);
     let off = read(r#"{"ReportRead":false}"#);
     assert_eq!(serde_json::to_value(&off).unwrap()["ReportRead"], false);
+}
+
+#[test]
+fn the_popup_corner_defaults_to_bottom_right_and_round_trips() {
+    for json in [
+        "{}",
+        r#"{"PopupCorner":null}"#,
+        r#"{"PopupCorner":99}"#,
+        r#"{"PopupCorner":"top"}"#,
+    ] {
+        assert_eq!(read(json).popup_corner, Corner::BottomRight, "{json}");
+    }
+    let saved = serde_json::to_value(Settings::default()).unwrap();
+    assert!(saved.get("PopupCorner").is_none());
+    for corner in [Corner::BottomLeft, Corner::TopRight, Corner::TopLeft] {
+        let settings = Settings {
+            popup_corner: corner,
+            ..Default::default()
+        };
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(Settings::from_json(&saved).unwrap().popup_corner, corner);
+    }
 }

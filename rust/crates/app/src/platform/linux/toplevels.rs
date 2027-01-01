@@ -148,24 +148,37 @@ fn run() -> Option<()> {
     Some(())
 }
 
+/// Whether the compositor offers any of `interfaces`.
+fn advertises(interfaces: &[&str]) -> bool {
+    let Ok(conn) = Connection::connect_to_env() else {
+        return false;
+    };
+    let Ok((globals, _queue)) = registry_queue_init::<State>(&conn) else {
+        return false;
+    };
+    globals.contents().with_list(|list| {
+        list.iter()
+            .any(|global| interfaces.contains(&global.interface.as_str()))
+    })
+}
+
 /// Whether the compositor lets a minimized window ask to come back at all. Without either
 /// protocol, and without a taskbar, a window Houki minimized could be gone for good.
 pub fn restorable() -> bool {
     static RESTORABLE: OnceLock<bool> = OnceLock::new();
     *RESTORABLE.get_or_init(|| {
-        let Ok(conn) = Connection::connect_to_env() else {
-            return false;
-        };
-        let Ok((globals, _queue)) = registry_queue_init::<State>(&conn) else {
-            return false;
-        };
-        globals.contents().with_list(|list| {
-            list.iter().any(|global| {
-                global.interface == XdgActivationV1::interface().name
-                    || global.interface == ZwlrForeignToplevelManagerV1::interface().name
-            })
-        })
+        advertises(&[
+            XdgActivationV1::interface().name,
+            ZwlrForeignToplevelManagerV1::interface().name,
+        ])
     })
+}
+
+/// Whether the compositor lets a window be anchored to a corner of the screen. GNOME's
+/// does not.
+pub fn layer_shell() -> bool {
+    static LAYER_SHELL: OnceLock<bool> = OnceLock::new();
+    *LAYER_SHELL.get_or_init(|| advertises(&["zwlr_layer_shell_v1"]))
 }
 
 /// Restores from a thread of its own; does nothing where the protocol is missing.

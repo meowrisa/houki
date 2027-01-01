@@ -19,7 +19,7 @@ pub use groups::{
 };
 pub use layout::{AccountTabs, Layout, SavedMessage};
 pub use options::{MicMode, ShareOptions, VoiceOptions, sound};
-pub use switch::{DefaultOff, DefaultOn};
+pub use switch::{Corner, DefaultOff, DefaultOn};
 
 use crate::shortcuts::Chord;
 use indexmap::IndexMap;
@@ -185,6 +185,7 @@ stored! {
         "NotificationsFavoritesOnly" => pub notifications_favorites_only: DefaultOff = DefaultOff(false),
         "Flash" => pub flash: bool = true,
         "Popup" => pub popup: bool = false,
+        "PopupCorner" => pub popup_corner: Corner = Corner::BottomRight,
         "TrayNotify" => pub tray_notify: bool = false,
         "NotifySound" => pub notify_sound: bool = true,
         "SoundVolume" => pub sound_volume: i32 = 100,

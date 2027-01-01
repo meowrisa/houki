@@ -3,7 +3,7 @@
 //! back depends on an activation token.
 
 use super::{toplevels, wayland, x11};
-use gpui::{App, Global, Window, WindowId};
+use gpui::{App, Bounds, Global, Pixels, Window, WindowId};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::{
     collections::HashMap,
@@ -99,6 +99,21 @@ pub fn is_minimized(window: &Window) -> bool {
 pub fn set_topmost(window: &Window, topmost: bool) {
     if let Some(Native::X11(id)) = native(window) {
         x11::set_above(id, topmost);
+    }
+}
+
+/// Places a window nothing else manages, in screen pixels. Wayland has no such thing.
+pub fn move_to(window: &Window, x: i32, y: i32) {
+    if let Some(Native::X11(id)) = native(window) {
+        x11::move_to(id, x, y);
+    }
+}
+
+/// The X11 area for a popup beside `main`: see [`x11::usable_area`].
+pub fn usable_area(main: &Window) -> Option<Bounds<Pixels>> {
+    match native(main)? {
+        Native::X11(id) => x11::usable_area(Some(id)),
+        Native::Wayland { .. } => None,
     }
 }
 

@@ -1,7 +1,7 @@
 //! Desktop notification toast, balloon, taskbar flash, and alert throttling.
 //! Handles formatting, throttling, and compact floating toast display.
 
-use crate::theme::theme;
+use crate::theme::{Theme, theme};
 use aaacord_state::{
     Layout, Settings,
     alerts::{self as state_alerts, AlertContext},
@@ -12,8 +12,8 @@ use aaacord_types::{Id, Post};
 use aaacord_voice::cues::Cue;
 use gpui::{
     Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    ParentElement as _, Pixels, Render, Role, Size, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, size,
 };
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,10 @@ pub const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 pub const MAX_BALLOON_LEN: usize = 200;
 /// Logical width of the floating toast card.
 pub const TOAST_WIDTH: f32 = 325.;
+/// Lines of the message the card shows.
+const TOAST_BODY_LINES: usize = 2;
+/// What the card adds to its lines of text: border, padding and the gap under the title.
+const TOAST_CHROME: f32 = 23.;
 
 /// The setting for the system's own notifications.
 pub const DESKTOP_NOTIFICATION: &str = if cfg!(target_os = "linux") {
@@ -200,6 +204,14 @@ impl ToastView {
         Self { payload }
     }
 
+    /// The card's size, which is its window's. It is the same for every message, so a
+    /// window in a bottom corner stays where it is when the next one arrives.
+    pub fn size(theme: &Theme) -> Size<Pixels> {
+        let line = theme.metrics.line_height(theme.metrics.ui_text);
+        let height = f32::from(line) * (TOAST_BODY_LINES + 1) as f32 + TOAST_CHROME;
+        size(px(TOAST_WIDTH), px(height.ceil()))
+    }
+
     pub fn payload(&self) -> &AlertPayload {
         &self.payload
     }
@@ -223,7 +235,8 @@ impl Render for ToastView {
             .role(Role::Alert)
             .aria_label(label)
             .flex()
-            .w(px(TOAST_WIDTH))
+            .size_full()
+            .overflow_hidden()
             .bg(c.panel)
             .border_1()
             .border_color(c.line)
@@ -247,10 +260,9 @@ impl Render for ToastView {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .justify_center()
                     .gap(px(3.))
                     .px(px(12.))
-                    .pt(px(8.))
-                    .pb(px(10.))
                     .font_family(theme.fonts.ui.clone())
                     .text_size(ui_text)
                     .line_height(line)
@@ -266,6 +278,8 @@ impl Render for ToastView {
                         div()
                             .w_full()
                             .min_w_0()
+                            .line_clamp(TOAST_BODY_LINES)
+                            .text_ellipsis()
                             .text_color(c.ink)
                             .child(self.payload.text.clone()),
                     ),

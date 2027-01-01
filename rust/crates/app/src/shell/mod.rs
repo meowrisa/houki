@@ -22,6 +22,7 @@ mod sidebar;
 mod status;
 mod tabs;
 pub mod tiling;
+mod toast;
 pub mod tray;
 mod voice;
 mod windows;
@@ -192,7 +193,7 @@ pub struct Shell {
     #[cfg(target_os = "linux")]
     desktop: linux::Desktop,
     alerts: alerts::AlertManager,
-    toast: Pane<alerts::ToastView>,
+    toast: toast::Toast,
     toast_dismiss: Option<Task<()>>,
     idle: idle::IdleWatcher,
     #[cfg(test)]
@@ -393,7 +394,7 @@ impl Shell {
             #[cfg(target_os = "linux")]
             desktop: Default::default(),
             alerts: alerts::AlertManager::new(false),
-            toast: Pane::Closed,
+            toast: Default::default(),
             toast_dismiss: None,
             idle: idle::IdleWatcher::new(idle::system_probe()),
             #[cfg(test)]
@@ -771,62 +772,35 @@ impl Shell {
                 self.preview_sound(&choice, cue, i32::from(sound.volume), cx);
             }
         }
+        let notified = planned.balloon.is_some();
         if let Some((title, text)) = planned.balloon {
-            #[cfg(not(target_os = "linux"))]
-            self.tray.show_balloon(&title, &text);
-            #[cfg(target_os = "linux")]
-            self.notify_desktop(title, text, payload.room_id.clone(), cx);
+            self.notify_system(title, text, payload.room_id.clone(), cx);
         }
         if planned.toast {
-            self.show_toast(payload, cx);
+            let note = toast::Note {
+                payload,
+                corner: settings.popup_corner,
+                notified,
+            };
+            self.show_toast(note, cx);
         }
     }
 
-    fn show_toast(&mut self, payload: alerts::AlertPayload, cx: &mut Context<Self>) {
-        if !self.interactive {
-            return;
-        }
-        if let Pane::Window { view, .. } = &self.toast
-            && let Some(entity) = view.upgrade()
+    /// A notification of the system's own: a tray balloon, or on Linux the desktop's.
+    fn notify_system(
+        &mut self,
+        title: String,
+        text: String,
+        room: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_os = "linux"))]
         {
-            entity.update(cx, |v, cx| v.set_payload(payload, cx));
-        } else if !matches!(self.toast, Pane::Opening(_)) {
-            self.toast = Pane::Opening(0);
-            let initial = payload.clone();
-            self.spawn_window(
-                voice::Spec {
-                    title: "Houki".into(),
-                    framed: true,
-                    size: (alerts::TOAST_WIDTH, 86.),
-                    min: (alerts::TOAST_WIDTH, 60.),
-                    escape_closes: true,
-                    topmost: true,
-                },
-                move |_, cx| cx.new(|_| alerts::ToastView::new(initial)),
-                |this, window, view, cx| {
-                    if let Some(entity) = view.upgrade() {
-                        cx.subscribe(&entity, |this, _, event: &alerts::ToastEvent, cx| {
-                            this.toast_dismiss = None;
-                            this.toast.close(cx);
-                            if let alerts::ToastEvent::Open(Some(room)) = event {
-                                this.open(room.clone(), cx);
-                                this.show_main(cx);
-                            }
-                        })
-                        .detach();
-                    }
-                    this.toast = Pane::Window { window, view };
-                },
-                cx,
-            );
+            let _ = (room, cx);
+            self.tray.show_balloon(&title, &text);
         }
-        self.toast_dismiss = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(alerts::TOAST_LIFETIME).await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.toast.close(cx);
-                shell.toast_dismiss = None;
-            });
-        }));
+        #[cfg(target_os = "linux")]
+        self.notify_desktop(title, text, room, cx);
     }
 
     /// Draws the caption as focused or not, for screenshots that never have focus.
