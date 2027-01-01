@@ -1,8 +1,8 @@
 //! Cue PCM, stored choices, WAV scaling and the preference matrix.
 
 use aaacord_voice::cues::{
-    Clip, Cue, CueSettings, NONE, Source, WaveError, choice_label, choices, choose,
-    normalize_choice, parse_wave, resolve, scale_wave, silenced, wave,
+    Clip, Cue, CueSettings, NONE, WaveError, choice_label, choices, choose, normalize_choice,
+    parse_wave, resolve, scale_wave, silenced, wave,
 };
 
 fn sample(wav: &[u8], index: usize) -> i16 {
@@ -49,7 +49,7 @@ fn choices_normalize() {
     }
     assert_eq!(normalize_choice(&format!("{}.wav", "a".repeat(257))), "");
     assert_eq!(choice_label(r"C:\sounds\a.wav"), "Custom: a.wav");
-    assert_eq!(choice_label(""), "Default (built-in)");
+    assert_eq!(choice_label(""), "From sound pack");
     assert_eq!(choice_label("cue:Incoming"), "Incoming call");
     assert_eq!(choices("").len(), 13);
     let custom = choices(r"C:\sounds\a.wav");
@@ -86,6 +86,12 @@ fn volume_scales_generated_and_custom_waves() {
             24,
             vec![0, 0, 100, 0, 0, 0x9c],
             vec![0, 0, 50, 0, 0, 0xce],
+        ),
+        (
+            1,
+            32,
+            (-800_000i32).to_le_bytes().to_vec(),
+            (-400_000i32).to_le_bytes().to_vec(),
         ),
         (
             3,
@@ -149,11 +155,11 @@ fn preference_matrix() {
         disconnect_sound: "cue:Disconnect".into(),
         ..CueSettings::default()
     };
-    let play = |settings: &CueSettings, cue| choose(cue, false, settings).map(|s| s.source);
-    let builtin = |c| Some(Source::Builtin(c));
+    let play = |settings: &CueSettings, cue| choose(cue, false, settings).map(|s| (s.cue, s.file));
+    let builtin = |c| Some((c, None));
     assert_eq!(
         play(&settings, Cue::Join),
-        Some(Source::File(custom.into()))
+        Some((Cue::Join, Some(custom.into())))
     );
     assert_eq!(play(&settings, Cue::Ping), builtin(Cue::Ping));
     assert_eq!(play(&settings, Cue::Mention), builtin(Cue::Mention));
@@ -178,8 +184,8 @@ fn preference_matrix() {
 
     let mut settings = CueSettings::default();
     assert_eq!(
-        choose(Cue::Leave, true, &settings).unwrap().source,
-        Source::Builtin(Cue::Disconnect)
+        choose(Cue::Leave, true, &settings).unwrap().cue,
+        Cue::Disconnect
     );
     settings.notify_sound = false;
     assert_eq!(play(&settings, Cue::Ping), None);
@@ -311,4 +317,94 @@ fn pack_levels_duration_and_identity() {
         format!("{:x}", original.finalize()),
         "58f89d47b019c46367d768486625a27dd44c0b2e2730e1c5ce7bf5b0ce5ca307"
     );
+}
+
+#[test]
+fn folder_packs_overrides_and_fallbacks() {
+    use aaacord_voice::cues::{SoundPack, builtin_wave, user_packs};
+    use std::fs;
+    let temp = std::env::temp_dir().join(format!("houki-cues-{}", std::process::id()));
+    let root = temp.join("sounds");
+    let folder = root.join("Radio");
+    fs::create_dir_all(&folder).unwrap();
+    let pack = SoundPack::Folder("Radio".into());
+    let mut s = CueSettings {
+        sound_volume: 63,
+        pack: pack.clone(),
+        sounds_dir: Some(root.clone()),
+        ..Default::default()
+    };
+    let play = |s: &CueSettings, cue| choose(cue, false, s).unwrap().wav();
+    fs::write(root.join("ignored.mp3"), b"").unwrap();
+    assert_eq!(user_packs(&root), [pack.clone()]);
+    let file = wave(Cue::Undeafen, 100);
+    let scaled = scale_wave(&file, 63).into_owned();
+    fs::write(root.join("Ping.WaV"), &file).unwrap();
+    assert_eq!(user_packs(&root), [SoundPack::Local, pack.clone()]);
+    s.pack = SoundPack::Local;
+    assert_eq!(play(&s, Cue::Ping), scaled);
+    s.pack = pack.clone();
+    for (cue, alternate) in [
+        (Cue::Mention, "pING.WaV"),
+        (Cue::Outgoing, "INCOMING.wav"),
+        (Cue::Disconnect, "Leave.wav"),
+        (Cue::Deafen, "mute.wav"),
+        (Cue::Undeafen, "unmute.wav"),
+    ] {
+        let primary = folder.join(cue.filename());
+        let backup = folder.join(alternate);
+        assert_eq!(play(&s, cue), wave(cue, 63));
+        fs::write(&backup, &file).unwrap();
+        assert_eq!(play(&s, cue), scaled);
+        fs::write(&primary, b"RIFF").unwrap();
+        assert_eq!(play(&s, cue), scaled);
+        let other = wave(Cue::Join, 100);
+        fs::write(&primary, &other).unwrap();
+        assert_eq!(play(&s, cue), scale_wave(&other, 63).as_ref());
+        fs::File::options()
+            .write(true)
+            .open(&primary)
+            .unwrap()
+            .set_len(32 * 1024 * 1024 + 1)
+            .unwrap();
+        assert_eq!(play(&s, cue), scaled);
+        fs::write(&backup, b"broken").unwrap();
+        assert_eq!(play(&s, cue), wave(cue, 63));
+        fs::remove_file(primary).unwrap();
+        fs::remove_file(backup).unwrap();
+    }
+    fs::write(folder.join("join.WAV"), &file).unwrap();
+    s.ping_sound = "cue:Join".into();
+    assert_eq!(play(&s, Cue::Ping), scaled);
+    s.ping_sound = "none".into();
+    assert!(s.preview(Cue::Ping).is_none());
+    let custom = temp.join("custom.wav");
+    s.join_sound = custom.to_str().unwrap().into();
+    assert_eq!(play(&s, Cue::Join), scaled);
+    fs::write(&custom, b"broken").unwrap();
+    assert_eq!(play(&s, Cue::Join), scaled);
+    let other = wave(Cue::Leave, 100);
+    fs::write(&custom, &other).unwrap();
+    assert_eq!(play(&s, Cue::Join), scale_wave(&other, 63).as_ref());
+    fs::remove_file(custom).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(play(&s, Cue::Join), wave(Cue::Join, 63));
+    s.pack = SoundPack::Blip;
+    assert_eq!(play(&s, Cue::Join), builtin_wave(&s.pack, Cue::Join, 63));
+    s.disconnect_sound = s.join_sound.clone();
+    assert_eq!(
+        choose(Cue::Leave, true, &s).unwrap().wav(),
+        builtin_wave(&s.pack, Cue::Disconnect, 63)
+    );
+    fs::write(temp.join("join.wav"), &file).unwrap();
+    s.pack = SoundPack::Folder("..".into());
+    assert_eq!(play(&s, Cue::Join), wave(Cue::Join, 63));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&temp, &folder).unwrap();
+        s.pack = pack;
+        assert_eq!(play(&s, Cue::Join), wave(Cue::Join, 63));
+        assert_eq!(user_packs(&root), [SoundPack::Local]);
+    }
+    fs::remove_dir_all(temp).unwrap();
 }

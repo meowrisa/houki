@@ -187,6 +187,7 @@ pub struct Shell {
     tools_dock: Option<(Entity<tiling::ToolsDock>, Subscription)>,
     split_open_flag: Rc<Cell<bool>>,
     interactive: bool,
+    cues: aaacord_session::calls::DeviceCues,
     tray: tray::TrayController,
     tray_task: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -388,6 +389,9 @@ impl Shell {
             tools_dock: None,
             split_open_flag,
             interactive: false,
+            cues: aaacord_session::calls::DeviceCues::new(std::sync::Arc::new(
+                aaacord_voice::devices::SystemAudio,
+            )),
             tray: tray::TrayController::new(false),
             tray_task: None,
             #[cfg(target_os = "linux")]
@@ -626,58 +630,19 @@ impl Shell {
         self.sync_idle_watcher(cx);
     }
 
-    pub(super) fn preview_sound(
-        &self,
-        choice: &str,
-        fallback: aaacord_voice::cues::Cue,
-        volume: i32,
-        cx: &App,
-    ) {
+    fn play_sound(&mut self, sound: Option<aaacord_voice::cues::Sound>, preview: bool, cx: &App) {
+        use aaacord_session::calls::CuePlayer;
         if !self.interactive {
             return;
         }
-        use aaacord_voice::cues;
-        let normalized = cues::normalize_choice(choice);
-        if normalized == cues::NONE || volume <= 0 {
-            return;
+        if let Some(sound) = sound {
+            self.cues
+                .set_output(&self.store.read(cx).settings().audio.output);
+            // Treat previews as interruptible, even when testing a silent choice next.
+            self.cues.play(sound, preview);
+        } else if preview {
+            self.cues.stop_ring();
         }
-        let wav = if normalized.is_empty() {
-            cues::wave(fallback, volume)
-        } else if let Some(cue) = cues::parse_cue(&normalized) {
-            cues::wave(cue, volume)
-        } else {
-            let Ok(bytes) = std::fs::read(&normalized) else {
-                return;
-            };
-            cues::scale_wave(&bytes, volume).into_owned()
-        };
-        let output = self.store.read(cx).settings().audio.output.clone();
-        std::thread::Builder::new()
-            .name("aaacord-cue".into())
-            .spawn(move || {
-                use aaacord_voice::devices::AudioDevices as _;
-                let Ok(mut clip) = cues::Clip::from_wave(&wav) else {
-                    return;
-                };
-                let (done_tx, done_rx) = std::sync::mpsc::channel();
-                let lost_tx = done_tx.clone();
-                let devices = aaacord_voice::devices::SystemAudio;
-                let Ok(_stream) = devices.play(
-                    &output,
-                    Box::new(move |out| {
-                        if !clip.fill(out) {
-                            let _ = done_tx.send(());
-                        }
-                    }),
-                    Box::new(move || {
-                        let _ = lost_tx.send(());
-                    }),
-                ) else {
-                    return;
-                };
-                let _ = done_rx.recv_timeout(std::time::Duration::from_secs(10));
-            })
-            .ok();
     }
 
     /// The alert for a message that just arrived, unless the settings or what the reader is
@@ -731,27 +696,7 @@ impl Shell {
             });
         }
         if let Some(cue) = planned.play_cue {
-            let cue_settings = aaacord_voice::cues::CueSettings {
-                notify_sound: settings.notify_sound,
-                sound_volume: settings.sound_volume,
-                notify_none: settings.notify_none,
-                message_pings: settings.message_pings,
-                ring_sounds: settings.ring_sounds,
-                voice_sounds: settings.voice_sounds,
-                disconnect_sounds: settings.disconnect_sounds,
-                ping_enabled: settings.ping_sound_enabled,
-                mention_enabled: settings.mention_sound_enabled,
-                join_enabled: settings.join_sound_enabled,
-                leave_enabled: settings.leave_sound_enabled,
-                mute_enabled: settings.mute_sounds.0,
-                call_enabled: settings.call_sound_enabled,
-                ping_sound: settings.ping_sound.clone(),
-                mention_sound: settings.mention_sound.clone(),
-                join_sound: settings.join_sound.clone(),
-                leave_sound: settings.leave_sound.clone(),
-                disconnect_sound: settings.disconnect_sound.clone(),
-                call_sound: settings.call_sound.clone(),
-            };
+            let cue_settings = aaacord_voice::cues::CueSettings::from(settings);
             let dnd = settings.presence == aaacord_types::UserStatus::DoNotDisturb;
             let deafened = self
                 .voice
@@ -764,11 +709,7 @@ impl Shell {
             if let Some(sound) =
                 aaacord_voice::cues::resolve(cue, false, dnd, deafened, &cue_settings)
             {
-                let choice = match sound.source {
-                    aaacord_voice::cues::Source::Builtin(c) => format!("cue:{}", c.name()),
-                    aaacord_voice::cues::Source::File(path) => path,
-                };
-                self.preview_sound(&choice, cue, i32::from(sound.volume), cx);
+                self.play_sound(Some(sound), false, cx);
             }
         }
         if let Some((title, text)) = planned.balloon {

@@ -1,15 +1,11 @@
 //! Notification sounds. The engine decides which one with [`aaacord_voice::cues::choose`];
 //! a [`CuePlayer`] makes the noise.
 
-use aaacord_voice::cues::{Clip, Sound, Source, parse_wave, scale_wave, wave};
+use aaacord_voice::cues::{Clip, Sound};
 use aaacord_voice::devices::{AudioDevices, AudioStream};
-use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
-
-/// Largest custom sound file read.
-const MAX_FILE: u64 = 32 * 1024 * 1024;
 
 /// One sound at a time, as Windows `SoundPlayer` behaves. Both calls return at once.
 pub trait CuePlayer: Send {
@@ -80,31 +76,9 @@ struct Playing {
     ring: bool,
 }
 
-fn load(sound: &Sound) -> Option<(Clip, Duration)> {
-    let volume = i32::from(sound.volume);
-    let bytes = match &sound.source {
-        Source::Builtin(cue) => wave(*cue, volume),
-        Source::File(path) => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .ok()?
-                .take(MAX_FILE + 1)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if bytes.len() as u64 > MAX_FILE {
-                return None;
-            }
-            scale_wave(&bytes, volume).into_owned()
-        }
-    };
-    let pcm = parse_wave(&bytes).ok()?;
-    let frames = pcm.samples.len() as u64 / u64::from(pcm.channels.max(1));
-    let length = Duration::from_millis(frames * 1000 / u64::from(pcm.rate.max(1)));
-    Some((Clip::from_wave(&bytes).ok()?, length))
-}
-
 fn start(devices: &dyn AudioDevices, sound: &Sound, ring: bool, output: &str) -> Option<Playing> {
-    let (clip, length) = load(sound)?;
+    let clip = Clip::from_wave(&sound.wav()).ok()?;
+    let length = clip.duration();
     let open = |id: &str| {
         let mut clip = clip.clone();
         devices.play(

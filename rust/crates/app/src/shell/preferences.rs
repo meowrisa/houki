@@ -204,11 +204,7 @@ fn image_mode_index(s: &Settings) -> usize {
 pub enum PreferencesEvent {
     OpenAddons,
     TestAlert(Box<Settings>),
-    PreviewSound {
-        choice: String,
-        fallback: Cue,
-        volume: i32,
-    },
+    PreviewSound(Option<cues::Sound>),
     ImportLegacySettings,
 }
 
@@ -720,14 +716,14 @@ impl Preferences {
 
     /// Emits [`PreferencesEvent::PreviewSound`] for one of the 6 sound rows.
     pub fn preview_sound(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some((kind, _, fallback)) = SOUNDS.get(index).copied() {
-            let choice = cues::normalize_choice(kind.value(&self.draft));
-            cx.emit(PreferencesEvent::PreviewSound {
-                choice,
-                fallback,
-                volume: self.draft.sound_volume,
-            });
+        if let Some((_, _, cue)) = SOUNDS.get(index).copied() {
+            self.preview_cue(cue, cx);
         }
+    }
+
+    fn preview_cue(&self, cue: Cue, cx: &mut Context<Self>) {
+        let settings = cues::CueSettings::from(&self.draft);
+        cx.emit(PreferencesEvent::PreviewSound(settings.preview(cue)));
     }
 
     /// Resets a single sound row to its built-in default (`""`).
@@ -2285,11 +2281,12 @@ mod tests {
         });
         assert!(matches!(
             events.borrow().last(),
-            Some(PreferencesEvent::PreviewSound {
-                choice,
-                fallback: Cue::Ping,
+            Some(PreferencesEvent::PreviewSound(Some(cues::Sound {
+                file: Some(choice),
+                cue: Cue::Ping,
                 volume: 65,
-            }) if choice == r"C:\sounds\ping.wav"
+                ..
+            }))) if choice == r"C:\sounds\ping.wav"
         ));
 
         // Apply persists Notifications sound settings (not clobbered by Voice).

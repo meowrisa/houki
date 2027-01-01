@@ -690,12 +690,8 @@ impl Shell {
                                 );
                                 this.dispatch_alert(settings, false, payload, cx);
                             }
-                            PreferencesEvent::PreviewSound {
-                                choice,
-                                fallback,
-                                volume,
-                            } => {
-                                this.preview_sound(choice, *fallback, *volume, cx);
+                            PreferencesEvent::PreviewSound(sound) => {
+                                this.play_sound(sound.clone(), true, cx);
                             }
                             PreferencesEvent::ImportLegacySettings => {
                                 let main = this.voice.main;

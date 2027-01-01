@@ -1,9 +1,13 @@
 //! Notification sounds: which one plays ([`resolve`]), short original chimes
 //! synthesized on demand, and WAV scaling and parsing for custom files.
 
+mod files;
 mod packs;
+use aaacord_state::Settings;
 pub use aaacord_state::settings::SoundPack;
+pub use files::user_packs;
 pub use packs::builtin_wave;
+use std::path::PathBuf;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -68,8 +72,7 @@ impl Cue {
     }
 }
 
-/// The stored choice for silence.
-pub const NONE: &str = "none";
+pub use aaacord_state::settings::sound::{NONE, normalize as normalize_choice};
 
 /// Parses `Ping` or `cue:Ping`, ignoring case.
 pub fn parse_cue(value: &str) -> Option<Cue> {
@@ -84,39 +87,10 @@ pub fn parse_cue(value: &str) -> Option<Cue> {
         .find(|c| c.name().eq_ignore_ascii_case(name))
 }
 
-/// A stored choice: empty (default), `none`, `cue:Name` or a local `.wav` path.
-/// Network paths, control characters and other extensions become the default.
-pub fn normalize_choice(value: &str) -> String {
-    let text = value.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    if text.eq_ignore_ascii_case(NONE) {
-        return NONE.into();
-    }
-    if let Some(cue) = parse_cue(text) {
-        return format!("cue:{}", cue.name());
-    }
-    let wav = text
-        .len()
-        .checked_sub(4)
-        .and_then(|at| text.get(at..))
-        .is_some_and(|e| e.eq_ignore_ascii_case(".wav"));
-    if !wav
-        || text.encode_utf16().count() > 260
-        || text.chars().any(|c| c.is_control() || c == '|')
-        || text.starts_with(r"\\")
-        || text.starts_with("//")
-    {
-        return String::new();
-    }
-    text.into()
-}
-
 pub fn choice_label(value: &str) -> String {
     let value = normalize_choice(value);
     if value.is_empty() {
-        "Default (built-in)".into()
+        "From sound pack".into()
     } else if value == NONE {
         "None".into()
     } else if let Some(cue) = parse_cue(&value) {
@@ -129,7 +103,7 @@ pub fn choice_label(value: &str) -> String {
 
 /// The preference list: every built-in choice, plus the current custom file.
 pub fn choices(current: &str) -> Vec<(String, String)> {
-    let mut list = vec![(String::new(), "Default (built-in)".to_owned())];
+    let mut list = vec![(String::new(), "From sound pack".to_owned())];
     list.extend(
         Cue::ALL
             .iter()
@@ -147,6 +121,8 @@ pub fn choices(current: &str) -> Vec<(String, String)> {
 /// Sound preferences, named after the 0.10.0 settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CueSettings {
+    pub pack: SoundPack,
+    pub sounds_dir: Option<PathBuf>,
     pub notify_sound: bool,
     pub sound_volume: i32,
     pub notify_none: bool,
@@ -171,26 +147,34 @@ pub struct CueSettings {
 
 impl Default for CueSettings {
     fn default() -> Self {
+        Self::from(&Settings::default())
+    }
+}
+
+impl From<&Settings> for CueSettings {
+    fn from(settings: &Settings) -> Self {
         Self {
-            notify_sound: true,
-            sound_volume: 100,
-            notify_none: false,
-            message_pings: true,
-            ring_sounds: true,
-            voice_sounds: true,
-            disconnect_sounds: true,
-            ping_enabled: true,
-            mention_enabled: true,
-            join_enabled: true,
-            leave_enabled: true,
-            mute_enabled: true,
-            call_enabled: true,
-            ping_sound: String::new(),
-            mention_sound: String::new(),
-            join_sound: String::new(),
-            leave_sound: String::new(),
-            disconnect_sound: String::new(),
-            call_sound: String::new(),
+            pack: settings.sound_pack.clone(),
+            sounds_dir: settings.sounds_dir.clone(),
+            notify_sound: settings.notify_sound,
+            sound_volume: settings.sound_volume,
+            notify_none: settings.notify_none,
+            message_pings: settings.message_pings,
+            ring_sounds: settings.ring_sounds,
+            voice_sounds: settings.voice_sounds,
+            disconnect_sounds: settings.disconnect_sounds,
+            ping_enabled: settings.ping_sound_enabled,
+            mention_enabled: settings.mention_sound_enabled,
+            join_enabled: settings.join_sound_enabled,
+            leave_enabled: settings.leave_sound_enabled,
+            mute_enabled: settings.mute_sounds.0,
+            call_enabled: settings.call_sound_enabled,
+            ping_sound: settings.ping_sound.clone(),
+            mention_sound: settings.mention_sound.clone(),
+            join_sound: settings.join_sound.clone(),
+            leave_sound: settings.leave_sound.clone(),
+            disconnect_sound: settings.disconnect_sound.clone(),
+            call_sound: settings.call_sound.clone(),
         }
     }
 }
@@ -207,63 +191,64 @@ pub fn silenced(cue: Cue, dnd: bool, deafened: bool) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Source {
-    Builtin(Cue),
-    /// A custom WAV file the caller reads.
-    File(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sound {
-    pub source: Source,
+    /// The pack cue also serves as fallback for an unreadable override.
+    pub cue: Cue,
+    pub pack: SoundPack,
+    pub sounds_dir: Option<PathBuf>,
+    pub file: Option<String>,
     /// 1 to 100.
     pub volume: u8,
 }
 
-/// Applies the preferences. `disconnect` marks a leave caused by sign-out or an
-/// account switch. Muted rooms are decided by the caller.
-pub fn choose(cue: Cue, disconnect: bool, settings: &CueSettings) -> Option<Sound> {
-    let s = settings;
-    if s.notify_none {
-        return None;
-    }
-    let mut fallback = cue;
-    let (enabled, choice) = match cue {
-        Cue::Ping => (
-            s.notify_sound && s.message_pings && s.ping_enabled,
-            &*s.ping_sound,
-        ),
-        Cue::Mention => (
-            s.notify_sound && s.message_pings && s.mention_enabled,
-            &*s.mention_sound,
-        ),
-        Cue::Join => (s.voice_sounds && s.join_enabled, &*s.join_sound),
-        Cue::Leave if !disconnect => (s.voice_sounds && s.leave_enabled, &*s.leave_sound),
-        Cue::Leave | Cue::Disconnect => {
-            if s.disconnect_sound.is_empty() {
-                fallback = Cue::Disconnect;
-            }
-            (s.voice_sounds && s.disconnect_sounds, &*s.disconnect_sound)
+impl CueSettings {
+    /// Preview bypasses the notification and voice switches, but keeps
+    /// overrides (including explicit silence) and the volume.
+    pub fn preview(&self, cue: Cue) -> Option<Sound> {
+        let choice = normalize_choice(match cue {
+            Cue::Ping => &self.ping_sound,
+            Cue::Mention => &self.mention_sound,
+            Cue::Join => &self.join_sound,
+            Cue::Leave => &self.leave_sound,
+            Cue::Disconnect => &self.disconnect_sound,
+            Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => "",
+            Cue::Incoming | Cue::Outgoing => &self.call_sound,
+        });
+        let volume = self.sound_volume.clamp(0, 100) as u8;
+        if choice == NONE || volume == 0 {
+            return None;
         }
-        Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => {
-            (s.voice_sounds && s.mute_enabled, "")
-        }
-        Cue::Incoming | Cue::Outgoing => (s.ring_sounds && s.call_enabled, &*s.call_sound),
-    };
-    if !enabled {
-        return None;
+        let selected = parse_cue(&choice);
+        Some(Sound {
+            cue: selected.unwrap_or(cue),
+            pack: self.pack.clone(),
+            sounds_dir: self.sounds_dir.clone(),
+            file: (!choice.is_empty() && selected.is_none()).then_some(choice),
+            volume,
+        })
     }
-    let choice = normalize_choice(choice);
-    let volume = s.sound_volume.clamp(0, 100) as u8;
-    if choice == NONE || volume == 0 {
-        return None;
-    }
-    let source = if choice.is_empty() {
-        Source::Builtin(fallback)
+}
+
+/// Applies the preferences. A leave on sign-out or account switch is a disconnect.
+pub fn choose(cue: Cue, disconnect: bool, s: &CueSettings) -> Option<Sound> {
+    let cue = if cue == Cue::Leave && disconnect {
+        Cue::Disconnect
     } else {
-        parse_cue(&choice).map_or(Source::File(choice), Source::Builtin)
+        cue
     };
-    Some(Sound { source, volume })
+    let enabled = match cue {
+        Cue::Ping => s.notify_sound && s.message_pings && s.ping_enabled,
+        Cue::Mention => s.notify_sound && s.message_pings && s.mention_enabled,
+        Cue::Join => s.voice_sounds && s.join_enabled,
+        Cue::Leave => s.voice_sounds && s.leave_enabled,
+        Cue::Disconnect => s.voice_sounds && s.disconnect_sounds,
+        Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => s.voice_sounds && s.mute_enabled,
+        Cue::Incoming | Cue::Outgoing => s.ring_sounds && s.call_enabled,
+    };
+    if s.notify_none || !enabled {
+        return None;
+    }
+    s.preview(cue)
 }
 
 /// [`silenced`] then [`choose`].
@@ -410,7 +395,7 @@ fn layout(wav: &[u8]) -> Option<Layout> {
 }
 
 /// A copy of a WAV file at `volume` percent. Files that are not recognised 8, 16 or
-/// 24-bit PCM or 32-bit float pass through unchanged.
+/// 24-bit or 32-bit PCM or 32-bit float pass through unchanged.
 pub fn scale_wave(wav: &[u8], volume: i32) -> Cow<'_, [u8]> {
     let volume = volume.clamp(0, 100);
     let layout = if volume >= 100 { None } else { layout(wav) };
@@ -440,6 +425,12 @@ pub fn scale_wave(wav: &[u8], volume: i32) -> Cow<'_, [u8]> {
                 s.copy_from_slice(&scaled.to_le_bytes()[..3]);
             }
         }
+        (1, 32) => {
+            for s in data.as_chunks_mut::<4>().0 {
+                let scaled = (f64::from(i32::from_le_bytes(*s)) * factor).round_ties_even() as i32;
+                s.copy_from_slice(&scaled.to_le_bytes());
+            }
+        }
         (3, 32) => {
             for s in data.as_chunks_mut::<4>().0 {
                 let value = f32::from_le_bytes([s[0], s[1], s[2], s[3]]) * factor as f32;
@@ -466,15 +457,25 @@ pub struct Pcm {
     pub samples: Vec<i16>,
 }
 
-/// Reads 8, 16, 24 or 32-bit PCM and 32-bit float WAV.
-pub fn parse_wave(wav: &[u8]) -> Result<Pcm, WaveError> {
+fn readable(wav: &[u8]) -> Result<Layout, WaveError> {
     let layout = layout(wav).ok_or(WaveError)?;
     if !(1..=8).contains(&layout.channels)
         || !(8_000..=192_000).contains(&layout.rate)
         || layout.data.len() > MAX_DATA
+        || !matches!(
+            (layout.format, layout.bits),
+            (1, 8 | 16 | 24 | 32) | (3, 32)
+        )
+        || layout.data.len() < usize::from(layout.channels * (layout.bits / 8))
     {
         return Err(WaveError);
     }
+    Ok(layout)
+}
+
+/// Reads 8, 16, 24 or 32-bit PCM and 32-bit float WAV.
+pub fn parse_wave(wav: &[u8]) -> Result<Pcm, WaveError> {
+    let layout = readable(wav)?;
     let data = &wav[layout.data];
     let mut samples: Vec<i16> = match (layout.format, layout.bits) {
         (1, 8) => data.iter().map(|&s| (i16::from(s) - 128) << 8).collect(),
@@ -554,6 +555,10 @@ impl Clip {
             samples: parse_wave(wav)?.to_render().into(),
             position: 0,
         })
+    }
+
+    pub fn duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.samples.len() as f64 / 96_000.)
     }
 
     /// Fills `out` with the next samples, padding with silence. `false` when done.

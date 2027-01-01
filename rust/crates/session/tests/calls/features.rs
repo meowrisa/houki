@@ -13,7 +13,7 @@ use aaacord_session::calls::{CuePlayer, DeviceCues, GuardedConnector};
 use aaacord_session::transport::TransportGuard;
 use aaacord_state::shortcuts::Key;
 use aaacord_voice::audio::MicMode;
-use aaacord_voice::cues::{Cue, Sound, Source};
+use aaacord_voice::cues::{Cue, CueSettings};
 use aaacord_voice::devices::fake::FakeDevices;
 use aaacord_voice::gateway::{SocketError, voice_endpoint};
 use aaacord_voice::transport::{Connector, SignalMessage};
@@ -516,10 +516,7 @@ async fn the_local_rehearsal_stays_closed_until_unmuted() {
 fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
     let devices = FakeDevices::new();
     let mut player = DeviceCues::new(Arc::new(devices.clone()));
-    let sound = |cue| Sound {
-        source: Source::Builtin(cue),
-        volume: 80,
-    };
+    let sound = |cue| CueSettings::default().preview(cue).unwrap();
     let until = |open: bool| {
         for _ in 0..500 {
             if devices.output().is_some() == open {
@@ -543,16 +540,12 @@ fn the_cue_player_plays_one_sound_at_a_time_and_closes_the_device() {
     player.play(sound(Cue::Join), false);
     assert!(until(true));
     assert!(until(false));
-    // A missing file is silent.
-    player.play(
-        Sound {
-            source: Source::File("does-not-exist.wav".into()),
-            volume: 80,
-        },
-        false,
-    );
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(devices.output(), None);
+    // A missing override plays the pack cue.
+    let mut missing = sound(Cue::Join);
+    missing.file = Some("does-not-exist.wav".into());
+    player.play(missing, false);
+    assert!(until(true));
+    assert!(until(false));
 }
 
 // --- The production voice socket -------------------------------------------------------
