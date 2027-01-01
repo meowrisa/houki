@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod bus_tests;
+pub mod hotkeys;
 pub mod idle;
 pub mod locale;
 pub mod notify;

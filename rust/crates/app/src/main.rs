@@ -235,6 +235,7 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
                         true
                     } else {
                         shell.release_tray();
+                        shell.release_hotkeys();
                         shell.close(window, cx);
                         false
                     }

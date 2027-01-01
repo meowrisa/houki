@@ -3425,3 +3425,141 @@ fn live_activity_invite_respects_first_send_confirmation(cx: &mut TestAppContext
     });
     assert!(sent_after, "confirmed session sends immediately");
 }
+
+#[gpui::test]
+fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut TestAppContext) {
+    use crate::shell::hotkeys::{
+        HotkeyEvent,
+        HotkeySource::{self, Intercepted, Passive},
+    };
+    use aaacord_session::calls::contract::{CallCmd, CallSnapshot, CallTarget, CallUpdate, Phase};
+
+    fn hotkey(
+        shell: &Entity<Shell>,
+        action: Action,
+        source: HotkeySource,
+        cx: &mut VisualTestContext,
+    ) {
+        let event = HotkeyEvent { action, source };
+        cx.update(|_, cx| shell.update(cx, |s, cx| s.handle_global_hotkey(event, cx)));
+        cx.run_until_parked();
+    }
+    fn focus(shell: &Entity<Shell>, id: gpui::WindowId, active: bool, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| shell.update(cx, |s, cx| s.window_focus(id, active, cx)));
+    }
+
+    let (shell, store, cx) = open(Settings::default(), cx);
+    let voice_id = add_voice_channel(&store, cx);
+    let (center, sent) = attach_recording_sink(&shell, cx);
+    let main = cx.update(|window, _| window.window_handle().window_id());
+    let joining = |cx: &mut VisualTestContext| {
+        store.read_with(cx, |s, _| {
+            (s.settings().join_muted, s.settings().join_deafened)
+        })
+    };
+    let toggles = || {
+        let toggles: Vec<&str> = sent
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                CallCmd::Mute(_) => Some("mute"),
+                CallCmd::Deafen(_) => Some("deafen"),
+                _ => None,
+            })
+            .collect();
+        sent.borrow_mut().clear();
+        toggles
+    };
+
+    // Out of a call, the choice for the next one changes.
+    focus(&shell, main, false, cx);
+    assert!(!shell.read_with(cx, |s, _| s.has_focus()));
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(joining(cx), (true, false));
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(joining(cx), (false, false));
+    hotkey(&shell, Action::DeafenVoice, Passive, cx);
+    assert!(joining(cx).1);
+    hotkey(&shell, Action::DeafenVoice, Passive, cx);
+    assert!(!joining(cx).1);
+
+    // A focused window handles the key itself, unless the desktop keeps it from us.
+    focus(&shell, main, true, cx);
+    let before = joining(cx);
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    hotkey(&shell, Action::DeafenVoice, Passive, cx);
+    assert_eq!(joining(cx), before);
+    hotkey(&shell, Action::MuteVoice, Intercepted, cx);
+    assert_eq!(joining(cx).0, !before.0);
+
+    center.update(cx, |c, cx| {
+        let target = CallTarget::Guild {
+            guild: "studio".into(),
+            channel: voice_id,
+        };
+        c.apply(
+            CallUpdate::Snapshot(Arc::new(CallSnapshot {
+                call: Some(sample_call_state(target, Phase::Ready)),
+                ..CallSnapshot::default()
+            })),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    toggles();
+
+    focus(&shell, main, false, cx);
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(toggles(), ["mute"]);
+    hotkey(&shell, Action::DeafenVoice, Passive, cx);
+    assert_eq!(toggles(), ["deafen"]);
+    focus(&shell, main, true, cx);
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    hotkey(&shell, Action::DeafenVoice, Passive, cx);
+    assert!(toggles().is_empty());
+    hotkey(&shell, Action::MuteVoice, Intercepted, cx);
+    assert_eq!(toggles(), ["mute"]);
+    hotkey(&shell, Action::DeafenVoice, Intercepted, cx);
+    assert_eq!(toggles(), ["deafen"]);
+
+    // Nothing toggles while Preferences waits for a shortcut.
+    cx.update(|_, cx| shell.update(cx, |s, cx| s.open_voice_settings(cx)));
+    cx.run_until_parked();
+    let (preferences, page) = shell.read_with(cx, |s, cx| {
+        let voice::Pane::Window { window, view } = &s.preferences else {
+            panic!("Preferences has its own window");
+        };
+        let view = view.upgrade().expect("Preferences");
+        (
+            *window,
+            view.read(cx).voice_page().cloned().expect("voice page"),
+        )
+    });
+    cx.update(|_, cx| {
+        preferences
+            .update(cx, |_, window, cx| {
+                page.update(cx, |page, cx| {
+                    page.begin_shortcut_capture(Action::MuteVoice, window, cx);
+                });
+            })
+            .expect("the Preferences window");
+    });
+    cx.run_until_parked();
+    focus(&shell, preferences.window_id(), false, cx);
+    focus(&shell, main, false, cx);
+    assert!(shell.read_with(cx, |s, cx| s.capturing_key(cx) && !s.has_focus()));
+    toggles();
+    for source in [Passive, Intercepted] {
+        hotkey(&shell, Action::MuteVoice, source, cx);
+        hotkey(&shell, Action::DeafenVoice, source, cx);
+    }
+    assert!(toggles().is_empty());
+
+    cx.update(|_, cx| {
+        let _ = preferences.update(cx, |_, window, _| window.remove_window());
+    });
+    cx.run_until_parked();
+    focus(&shell, main, false, cx);
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(toggles(), ["mute"]);
+}

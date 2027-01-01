@@ -2,7 +2,10 @@
 //! which side a modifier is on nor that a digit came from the number pad, so the physical
 //! state of the allowed keys is read from the system while a capture is open.
 
-use aaacord_state::{settings::VoiceOptions, shortcuts::Key};
+use aaacord_state::{
+    settings::VoiceOptions,
+    shortcuts::{Chord, Key},
+};
 use std::rc::Rc;
 
 /// Which talk keys are held down right now.
@@ -79,6 +82,70 @@ pub fn background_note(on: bool) -> Option<String> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn background_note(_: bool) -> Option<String> {
+    None
+}
+
+/// What to say under the voice keybinds on this desktop, if anything.
+#[cfg(target_os = "linux")]
+pub fn keybinds_note(mute: &Chord, deafen: &Chord) -> Option<String> {
+    use aaacord_session::calls::keyboard::{self, VoiceBackground};
+    let assigned = !mute.is_empty() || !deafen.is_empty();
+    if !keyboard::is_wayland() {
+        // XWayland shows an X client only the keys of X windows.
+        let xwayland =
+            assigned && keyboard::is_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some();
+        return xwayland.then(|| "Only sees keys pressed in X11 apps here.".into());
+    }
+    match &*keyboard::voice_background().borrow() {
+        VoiceBackground::Unavailable(why) => Some(why.clone()),
+        VoiceBackground::Binding if assigned => Some("Waiting for the desktop…".into()),
+        VoiceBackground::Bound {
+            mute: muting,
+            deafen: deafening,
+        } => bound_note([("mute", mute, muting), ("deafen", deafen, deafening)]),
+        _ => None,
+    }
+}
+
+/// The desktop's triggers, which it may have chosen itself and keeps when ours change.
+#[cfg(target_os = "linux")]
+fn bound_note(shortcuts: [(&str, &Chord, &Option<String>); 2]) -> Option<String> {
+    let assigned: Vec<_> = shortcuts
+        .iter()
+        .filter(|(_, chord, _)| !chord.is_empty())
+        .collect();
+    if assigned.is_empty() {
+        return None;
+    }
+    // Some desktops, Hyprland among them, never say what the trigger is.
+    let triggers: Vec<String> = assigned
+        .iter()
+        .filter_map(|(name, _, trigger)| {
+            let trigger = trigger.as_deref().filter(|t| !t.is_empty())?;
+            Some(format!("{name} {trigger}"))
+        })
+        .collect();
+    // A portal can only be offered one key with its modifiers.
+    let several = assigned
+        .iter()
+        .filter(|(_, chord, _)| chord.is_multi())
+        .count();
+    let change = if several == 0 {
+        "Change these in the desktop’s settings."
+    } else if several == assigned.len() {
+        "Set several-key shortcuts in the desktop’s settings."
+    } else {
+        "Set several-key shortcuts, and change others, in the desktop’s settings."
+    };
+    Some(if triggers.is_empty() {
+        change.into()
+    } else {
+        format!("Desktop shortcuts: {}\n{change}", triggers.join(", "))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn keybinds_note(_: &Chord, _: &Chord) -> Option<String> {
     None
 }
 
@@ -170,6 +237,47 @@ mod tests {
             Captured::Key(Key::RIGHT_CTRL)
         );
         assert_eq!(judge(None, &[]), Captured::Ignore);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_keybinds_note_sends_changes_to_the_desktop() {
+        use aaacord_state::shortcuts::Mods;
+        let one = Chord::new(Key::M, Mods::CONTROL);
+        let two = Chord::from_keys(&[Key::K, Key::D], Mods::CONTROL);
+        let none = Chord::default();
+        let said = |trigger: &str| Some(trigger.to_owned());
+        let note = |mute: (&Chord, Option<String>), deafen: (&Chord, Option<String>)| {
+            bound_note([("mute", mute.0, &mute.1), ("deafen", deafen.0, &deafen.1)])
+        };
+        assert_eq!(
+            note((&one, said("F9")), (&one, said("F10"))).as_deref(),
+            Some(
+                "Desktop shortcuts: mute F9, deafen F10\n\
+                 Change these in the desktop’s settings."
+            )
+        );
+        // Bound without saying to what.
+        assert_eq!(
+            note((&one, said("")), (&one, said(""))).as_deref(),
+            Some("Change these in the desktop’s settings.")
+        );
+        assert_eq!(
+            note((&one, None), (&one, said("F10"))).as_deref(),
+            Some("Desktop shortcuts: deafen F10\nChange these in the desktop’s settings.")
+        );
+        assert_eq!(
+            note((&two, said("")), (&none, None)).as_deref(),
+            Some("Set several-key shortcuts in the desktop’s settings.")
+        );
+        assert_eq!(
+            note((&one, said("F9")), (&two, said(""))).as_deref(),
+            Some(
+                "Desktop shortcuts: mute F9\n\
+                 Set several-key shortcuts, and change others, in the desktop’s settings."
+            )
+        );
+        assert_eq!(note((&none, None), (&none, None)), None);
     }
 
     #[cfg(target_os = "linux")]

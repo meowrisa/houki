@@ -164,3 +164,38 @@ fn real_wayland() {
 }
 
 mod window;
+
+#[test]
+fn desktop_chords_use_xkb_names() {
+    use aaacord_state::shortcuts::{Chord, Key, Mods};
+    use xkbcommon::xkb;
+    let ctrl = Mods::CONTROL;
+    let shift = Mods::SHIFT;
+    for (key, mods, expected) in [
+        (Key::M, ctrl | shift, "CTRL+SHIFT+m"),
+        (Key::D, ctrl | shift, "CTRL+SHIFT+d"),
+        (Key::F9, Mods::NONE, "F9"),
+        (Key::OEM_COMMA, ctrl, "CTRL+comma"),
+        (Key(19), Mods::ALT, "ALT+Page_Up"),
+        (Key::NUM_PAD_0, ctrl, "CTRL+KP_0"),
+        (Key::D9, ctrl | shift | Mods::ALT, "CTRL+SHIFT+ALT+9"),
+    ] {
+        assert_eq!(
+            portal::chord_trigger(&Chord::new(key, mods)).as_deref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(portal::chord_trigger(&Chord::default()), None);
+    assert_eq!(
+        portal::chord_trigger(&Chord::from_keys(&[Key::M, Key::D], ctrl)),
+        None
+    );
+    for vk in 0..=0xFF {
+        if let Some(key) = Key::from_virtual_key(vk) {
+            let name = portal::trigger(vk).unwrap();
+            let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_NO_FLAGS);
+            assert_ne!(sym.raw(), 0, "{name}");
+            assert_eq!(key_for_keysym(sym.raw()), Some(key), "{name}");
+        }
+    }
+}

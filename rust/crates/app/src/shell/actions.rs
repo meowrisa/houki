@@ -271,6 +271,7 @@ impl Shell {
             Cmd::Exit => {
                 self.exiting = true;
                 self.release_tray();
+                self.release_hotkeys();
                 self.close(window, cx);
                 cx.quit();
             }

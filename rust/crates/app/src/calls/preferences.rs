@@ -273,6 +273,9 @@ pub struct VoicePreferences {
     probe: KeyProbe,
     metering: bool,
     width: Option<f32>,
+    /// Redraws for the desktop's answers, ended with the page.
+    #[cfg(target_os = "linux")]
+    _desktop: Vec<Task<()>>,
     _events: Vec<Subscription>,
     _choices: Vec<Subscription>,
 }
@@ -280,15 +283,25 @@ pub struct VoicePreferences {
 /// Lives while the page is drawn.
 struct Shown;
 
-/// Redraws when the desktop answers about the background shortcut.
+/// Redraws when the desktop answers about the background shortcuts.
 #[cfg(target_os = "linux")]
-fn watch_background_shortcut(cx: &mut Context<VoicePreferences>) {
+fn watch_background_shortcuts(cx: &mut Context<VoicePreferences>) -> Vec<Task<()>> {
     use aaacord_session::calls::keyboard;
     if !keyboard::is_wayland() {
-        return;
+        return Vec::new();
     }
     keyboard::probe_background();
-    let mut state = keyboard::background();
+    vec![
+        redraw_on_change(keyboard::background(), cx),
+        redraw_on_change(keyboard::voice_background(), cx),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn redraw_on_change<T: Send + Sync + 'static>(
+    mut state: tokio::sync::watch::Receiver<T>,
+    cx: &mut Context<VoicePreferences>,
+) -> Task<()> {
     cx.spawn(async move |page, cx| {
         while state.changed().await.is_ok() {
             if page.update(cx, |_, cx| cx.notify()).is_err() {
@@ -296,7 +309,6 @@ fn watch_background_shortcut(cx: &mut Context<VoicePreferences>) {
             }
         }
     })
-    .detach();
 }
 
 impl VoicePreferences {
@@ -348,13 +360,17 @@ impl VoicePreferences {
             probe: talk_key::physical(),
             metering: false,
             width: None,
+            #[cfg(target_os = "linux")]
+            _desktop: Vec::new(),
             _events: events,
             _choices: Vec::new(),
         };
         this.build(cx);
         this.center.update(cx, |c, _| c.send(CallCmd::ListDevices));
         #[cfg(target_os = "linux")]
-        watch_background_shortcut(cx);
+        {
+            this._desktop = watch_background_shortcuts(cx);
+        }
         this
     }
 
@@ -1271,6 +1287,13 @@ impl Render for VoicePreferences {
                     )),
             );
         }
+        let note = talk_key::keybinds_note(
+            &Action::MuteVoice.chord(&draft),
+            &Action::DeafenVoice.chord(&draft),
+        );
+        keybinds_body = keybinds_body.when_some(note, |body, note| {
+            body.child(div().text_color(c.faint).child(note))
+        });
         let keybinds = group("Keybinds", keybinds_body).debug_selector(|| "voice-keybinds".into());
 
         let entity = cx.entity();
