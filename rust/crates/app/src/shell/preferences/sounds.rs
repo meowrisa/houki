@@ -42,13 +42,7 @@ fn pack_label(pack: &SoundPack) -> String {
         && SoundPack::BUILTINS
             .iter()
             .chain([&SoundPack::Local])
-            .any(|other| {
-                let full = other.label();
-                let short = full.split(" (").next().unwrap_or(full);
-                [full, short]
-                    .iter()
-                    .any(|taken| taken.eq_ignore_ascii_case(name.trim()))
-            })
+            .any(|other| other.label().eq_ignore_ascii_case(name.trim()))
     {
         format!("{label} (folder)")
     } else {
@@ -328,8 +322,7 @@ mod tests {
         })
     }
 
-    const BUILT_IN: &str = "Houki|Radio (TeamSpeak style)|Blip (Discord style)\
-        |Messenger (MSN style)|Wood and chimes";
+    const BUILT_IN: &str = "Houki|Radio|Blip|Messenger|Wood and chimes";
 
     #[gpui::test]
     fn a_scan_updates_the_open_list_and_only_then_calls_a_pack_missing(cx: &mut TestAppContext) {

@@ -28,9 +28,9 @@ impl SoundPack {
     pub fn label(&self) -> &str {
         match self {
             Self::Houki => "Houki",
-            Self::Radio => "Radio (TeamSpeak style)",
-            Self::Blip => "Blip (Discord style)",
-            Self::Messenger => "Messenger (MSN style)",
+            Self::Radio => "Radio",
+            Self::Blip => "Blip",
+            Self::Messenger => "Messenger",
             Self::Wood => "Wood and chimes",
             Self::Local => "My sounds",
             Self::Folder(name) => name,
