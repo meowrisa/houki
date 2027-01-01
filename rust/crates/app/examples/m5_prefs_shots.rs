@@ -1,5 +1,5 @@
 //! Hidden-window screenshots for Preferences & Message Log:
-//! - `m5-prefs-{general,messages,privacy,notifications,shortcuts}-{dark,light}.png`
+//! - `m5-prefs-{general,messages,privacy,notifications,sounds,shortcuts}-{dark,light}.png`
 //! - `m5-message-log-{dark,light}.png`
 //!
 //! `cargo run -p aaacord --features shots --example m5_prefs_shots`
@@ -153,6 +153,7 @@ mod shots {
                         ("messages", PreferencesPage::Messages),
                         ("privacy", PreferencesPage::Privacy),
                         ("notifications", PreferencesPage::Notifications),
+                        ("sounds", PreferencesPage::Notifications),
                         ("shortcuts", PreferencesPage::Shortcuts),
                     ];
                     for (suffix, palette, light) in [
@@ -180,6 +181,9 @@ mod shots {
                                         let mut prefs = Preferences::new(store, window, cx);
                                         prefs.assume_active(true);
                                         prefs.show_page(page, window, cx);
+                                        if slug == "sounds" {
+                                            prefs.scroll_notifications();
+                                        }
                                         prefs
                                     })
                                     .into()
