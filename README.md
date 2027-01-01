@@ -20,7 +20,8 @@
 - Markdown, threads, forums, pins, and search
 - Attachments, voice memos, slash commands, emoji, GIFs, and stickers
 - End-to-end encrypted voice, with push to talk, noise reduction, and a mixer
-- Go Live: share a screen or window with sound, or watch a stream
+- Go Live: share a screen or window with sound, or watch several streams at once
+- Rich presence, game invites, and Spotify listen along
 - Multiple accounts, friends, and profiles
 - Light and dark palettes, custom shortcuts, and notification sounds
 - Add-ons such as a message logger and custom backgrounds
