@@ -26,8 +26,9 @@ use std::time::{Duration, Instant, SystemTime};
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 pub const RING_INTERVAL: Duration = Duration::from_secs(3);
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a call outlives the main gateway connection.
-pub const GATEWAY_GRACE: Duration = Duration::from_secs(60);
+/// How long a call outlives the main gateway connection: longer than the longest wait
+/// before a reconnect.
+pub const GATEWAY_GRACE: Duration = Duration::from_secs(90);
 /// Between the leave and the join of a rejoin.
 pub const REJOIN_GAP: Duration = Duration::from_secs(1);
 /// The wait before each automatic rejoin; there are no more than these.
@@ -40,7 +41,7 @@ pub const REJOIN_DELAYS: [Duration; 3] = [
 pub const REJOIN_RESET: Duration = Duration::from_secs(60);
 /// A call rejoins by itself no more than [`MAX_REJOINS`] times in this long.
 pub const REJOIN_WINDOW: Duration = Duration::from_secs(3600);
-pub const MAX_REJOINS: usize = 12;
+pub const MAX_REJOINS: usize = 24;
 /// A call follows no more than [`MAX_MOVES`] new voice servers in this long.
 pub const MOVE_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_MOVES: usize = 5;
@@ -127,7 +128,7 @@ enum Recovery {
     /// The voice server changed: the next usable one is awaited, and not used before `at`.
     Server { at: Option<Instant> },
     /// A new gateway session: who is in voice is awaited before joining on it. The join
-    /// stays the old one, so that a replayed kick or move still ends the call.
+    /// stays the old one, so that a move still ends the call.
     Roster { until: Instant, session: Text },
     /// Held until the main gateway says why.
     Evicted {
@@ -863,17 +864,28 @@ impl Calls {
         {
             self.roster(data);
         }
+        let own_state = kind == "VOICE_STATE_UPDATE" && data.str_("user_id") == &*self.self_id;
+        let outdated = own_state && self.outdated_session(data.str_("session_id"));
         if matches!(
             kind,
             "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_DELETE"
         ) && let Some(active) = &mut self.current
             && let Some(join) = &mut active.join
         {
-            // The old join must hear nothing of the new session or of its servers.
-            let not_ours = matches!(&active.recovery, Some(Recovery::Roster { session, .. })
-                if kind == "VOICE_SERVER_UPDATE"
-                    || (!session.is_empty() && data.str_("session_id") == &**session));
-            if !not_ours {
+            let not_ours = match &active.recovery {
+                // The old join must hear nothing of the new session or of its servers, nor
+                // of its own state being cleaned up.
+                Some(Recovery::Roster { session, .. }) => {
+                    kind == "VOICE_SERVER_UPDATE"
+                        || (own_state
+                            && (data.str_("channel_id").is_empty()
+                                || data.str_("session_id") == &**session))
+                }
+                // Sent before our leave, or its echo.
+                Some(Recovery::Waiting { .. }) => own_state,
+                _ => false,
+            };
+            if !not_ours && !outdated {
                 join.receive(kind, data);
             }
         }
@@ -1084,6 +1096,18 @@ impl Calls {
         }
     }
 
+    /// A gateway session of ours from before the latest, and not the one the call is on.
+    fn outdated_session(&self, session: &str) -> bool {
+        let join = self.current.as_ref().and_then(|a| a.join.as_ref());
+        join.is_none_or(|j| j.known_session() != session)
+            && self
+                .sessions
+                .iter()
+                .rev()
+                .skip(1)
+                .any(|own| &**own == session)
+    }
+
     /// The voice states a new gateway session lists: ours may be another device's.
     fn roster(&mut self, data: &serde_json::Value) {
         let channel = data.str_("channel_id");
@@ -1167,7 +1191,7 @@ impl Calls {
         if active.join.as_ref().is_none_or(|j| j.ended().is_some()) {
             return;
         }
-        if active.joined_once && !self.may_rejoin(End::GatewayLost, GATEWAY_LOST.into(), now) {
+        if !self.may_rejoin(End::GatewayLost, GATEWAY_LOST.into(), now) {
             return;
         }
         let Some(active) = &mut self.current else {

@@ -372,7 +372,7 @@ async fn a_new_gateway_session_rejoins_without_leaving() {
 async fn a_gateway_that_does_not_come_back_ends_the_call() {
     let (mut live, wire) = Live::start().await;
     Loss::Close(1001).apply(&wire);
-    live.pass(55_000).await;
+    live.pass(85_000).await;
     live.audio_flows().await;
     live.pass(6000).await;
     assert!(live.me.call().is_none());

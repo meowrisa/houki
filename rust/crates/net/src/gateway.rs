@@ -27,13 +27,11 @@ use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const QUERY: &str = "?v=9&encoding=json";
-/// The longest silence an awake connection can have before its heartbeat notices.
-const MAX_SILENCE: Duration = Duration::from_secs(90);
 pub const DEFAULT_GATEWAY: &str = "wss://gateway.discord.gg/?v=9&encoding=json";
 /// Browser-client capabilities used by the official client. Not bot intents.
 pub const USER_CAPABILITIES: u64 = 1_734_653;
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(18);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(18);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_TIMEOUT: Duration = Duration::from_secs(40);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -290,6 +288,8 @@ struct Connection {
 struct Teardown<'a> {
     session: &'a Session,
     contact: (SystemTime, Instant),
+    /// The longest silence a connection in use can have.
+    quiet: Duration,
 }
 
 impl Drop for Teardown<'_> {
@@ -298,7 +298,7 @@ impl Drop for Teardown<'_> {
         if let Some(hook) = self.session.voice_hook() {
             // The cap is for Windows, where `Instant` runs on while asleep.
             let (wall, at) = self.contact;
-            hook.disconnected(wall + at.elapsed().min(MAX_SILENCE));
+            hook.disconnected(wall + at.elapsed().min(self.quiet));
         }
     }
 }
@@ -496,10 +496,11 @@ impl Session {
         let mut teardown = Teardown {
             session: self,
             contact: (SystemTime::now(), Instant::now()),
+            quiet: HELLO_TIMEOUT,
         };
         tokio::select! {
             () = self.stop.cancelled() => Ok(()),
-            result = self.drive(socket, events, first_heartbeat, &mut teardown.contact) => result,
+            result = self.drive(socket, events, first_heartbeat, &mut teardown) => result,
         }
     }
 
@@ -508,7 +509,7 @@ impl Session {
         mut socket: Socket,
         events: &EventSender,
         first_heartbeat: Option<Duration>,
-        contact: &mut (SystemTime, Instant),
+        teardown: &mut Teardown<'_>,
     ) -> Result<(), GatewayError> {
         let hello = timeout(HELLO_TIMEOUT, socket.receiver.receive())
             .await
@@ -521,6 +522,7 @@ impl Session {
         let sink: Sink = Arc::new(tokio::sync::Mutex::new(socket.sender));
         write(&sink, Frame::Text(self.login().to_string())).await?;
         let interval = Duration::from_millis(interval.unsigned_abs());
+        teardown.quiet = interval * 2;
         let first =
             first_heartbeat.unwrap_or_else(|| interval.mul_f64(rand::thread_rng().r#gen::<f64>()));
         let mut link = Connection {
@@ -557,7 +559,7 @@ impl Session {
                 frame = link.receiver.receive(), if link.pending.is_none() => {
                     let packet = parse(frame.map_err(transport_error)?)?;
                     self.packet(packet, &mut link, events).await?;
-                    *contact = (SystemTime::now(), Instant::now());
+                    teardown.contact = (SystemTime::now(), Instant::now());
                 }
             }
         }

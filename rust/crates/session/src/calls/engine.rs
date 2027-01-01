@@ -273,6 +273,8 @@ pub(super) struct State {
     pub live: bool,
     /// Voice dispatches held until `READY` or `RESUMED` has seeded the state.
     pub held: Option<Vec<(Text, Arc<Value>)>>,
+    /// How many of them, from the first, came on a connection that has ended since.
+    pub missed: usize,
     /// Registered DMs and group DMs.
     pub private: HashMap<Id, bool>,
     /// (guild or empty, user) to where they are and how.
@@ -324,6 +326,7 @@ impl CallEngine {
             self_id: "".into(),
             live: false,
             held: Some(Vec::new()),
+            missed: 0,
             private: HashMap::new(),
             members: HashMap::new(),
             deleted_calls: HashSet::new(),

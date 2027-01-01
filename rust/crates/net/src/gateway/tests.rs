@@ -326,7 +326,7 @@ impl VoiceHook for Hook {
 #[tokio::test(start_paused = true)]
 async fn the_voice_hook_hears_the_last_contact_and_the_time_awake_since() {
     // Seconds of silence, and how many of them can have been spent awake.
-    for (silent, awake) in [(30, 30), (3600, 90)] {
+    for (silent, awake) in [(30, 30), (3600, 350)] {
         let sockets = FakeSockets::default();
         let session = session_with(&FakeHttp::always("{}"), &sockets);
         let hook = Arc::new(Hook::default());

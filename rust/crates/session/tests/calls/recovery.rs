@@ -92,7 +92,7 @@ async fn a_gateway_that_stays_away_ends_the_call_and_leaves_once_back() {
     // Another failed attempt does not extend the deadline.
     drop_gateway(&mut me).await;
     assert!(me.call().is_some());
-    wait(31_000).await;
+    wait(61_000).await;
     assert!(me.call().is_none());
     assert_eq!(me.failures(), [GATEWAY_LOST]);
     assert_eq!(me.sockets.open.load(Ordering::SeqCst), 0);
@@ -452,6 +452,8 @@ async fn a_kick_after_a_transport_loss_is_never_rejoined() {
     lock(&server).close(ME, 4014);
     settle().await;
     me.signal.own_state(Some(GUILD), None, json!({}));
+    settle().await;
+    drop_gateway(&mut me).await;
     renew(&mut me).await;
     wait(6000).await;
     assert_eq!(me.failures(), [MOVED]);
@@ -648,12 +650,12 @@ async fn repeated_server_moves_are_spaced_and_bounded() {
 async fn a_minute_connected_does_not_restore_the_hourly_budget() {
     let server = server();
     let mut me = alone(&server).await;
-    for _ in 0..13 {
+    for _ in 0..25 {
         wait(61000).await;
         lock(&server).close(ME, 4006);
         wait(3000).await;
     }
-    assert_eq!(joins(&me), 13);
+    assert_eq!(joins(&me), 25);
     assert!(me.call().is_none());
 }
 
@@ -801,7 +803,7 @@ async fn a_second_drop_during_supplemental_does_not_extend_grace() {
     let server = server();
     let mut me = alone(&server).await;
     drop_gateway(&mut me).await;
-    wait(58000).await;
+    wait(88_000).await;
     renew(&mut me).await;
     drop_gateway(&mut me).await;
     wait(2500).await;
@@ -833,7 +835,7 @@ async fn a_replacement_ready_restarts_only_the_supplemental_wait() {
 
 #[tokio::test(start_paused = true)]
 async fn leaving_or_losing_access_during_supplemental_cancels_recovery() {
-    for case in 0..4 {
+    for case in 0..3 {
         let server = server();
         let mut me = alone(&server).await;
         drop_gateway(&mut me).await;
@@ -842,18 +844,103 @@ async fn leaving_or_losing_access_during_supplemental_cancels_recovery() {
         match case {
             0 => me.send(CallCmd::Leave).await,
             1 => me.calls.access(ROOM.into(), None),
-            2 => me
-                .signal
-                .own_state(Some(GUILD), None, json!({"session_id":old})),
             _ => me
                 .signal
                 .own_state(Some(GUILD), Some(OTHER_ROOM), json!({"session_id":old})),
         }
         me.gateway("READY_SUPPLEMENTAL", json!({})).await;
         wait(6000).await;
-        assert_eq!(joins(&me), 1);
+        assert_eq!((joins(&me), leaves(&me)), (1, 0));
         assert!(me.call().is_none());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_old_session_being_cleaned_up_is_not_a_kick() {
+    // Held for READY, before the roster, and after it.
+    for case in 0..3 {
+        let server = server();
+        let mut me = alone(&server).await;
+        let old = json!({"session_id": me.signal.session_id()});
+        drop_gateway(&mut me).await;
+        if case == 0 {
+            me.signal.own_state(Some(GUILD), None, old.clone());
+        }
+        renew(&mut me).await;
+        if case == 1 {
+            me.signal.own_state(Some(GUILD), None, old.clone());
+        }
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        if case == 2 {
+            me.signal.own_state(Some(GUILD), None, old);
+        }
+        wait(20_000).await;
+        assert_eq!(me.phase(), Some(Phase::WaitingForPeers), "{case}");
+        assert!(me.muted());
+        assert_eq!((joins(&me), leaves(&me)), (2, 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_state_in_flight_at_the_leave_does_not_end_the_rejoin() {
+    let server = server();
+    let mut me = alone(&server).await;
+    lock(&server).close(ME, 4006);
+    wait(1100).await;
+    assert_eq!(leaves(&me), 1);
+    me.signal.own_state(Some(GUILD), Some(ROOM), json!({}));
+    me.signal.own_state(Some(GUILD), None, json!({}));
+    wait(10_000).await;
+    assert_eq!(me.phase(), Some(Phase::WaitingForPeers));
+    assert_eq!((joins(&me), leaves(&me)), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_before_last_is_not_another_device() {
+    let server = server();
+    let mut me = alone(&server).await;
+    drop_gateway(&mut me).await;
+    renew(&mut me).await;
+    let first = json!({"session_id": me.signal.session_id()});
+    for _ in 0..2 {
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        wait(500).await;
+        drop_gateway(&mut me).await;
+        renew(&mut me).await;
+    }
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+    me.signal.own_state(Some(GUILD), Some(ROOM), first);
+    settle().await;
+    assert!(me.call().is_some(), "{:?}", me.failures());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_first_join_is_not_sent_forever() {
+    let server = server();
+    let mut me = Client::new(&server).await;
+    me.signal.answer.store(false, Ordering::SeqCst);
+    me.join(guild_room(ROOM)).await;
+    for _ in 0..10 {
+        drop_gateway(&mut me).await;
+        renew(&mut me).await;
+        me.gateway("READY_SUPPLEMENTAL", json!({})).await;
+        wait(500).await;
+    }
+    assert!(me.call().is_none());
+    assert_eq!(joins(&me), 4);
+}
+
+/// The longest wait before a reconnect, its jitter and the connection itself.
+#[test]
+fn a_call_outlives_the_longest_gateway_backoff() {
+    use aaacord_net::gateway::{CONNECT_TIMEOUT, backoff_seconds};
+    let longest = (0..20)
+        .flat_map(|n| [backoff_seconds(0, true, n), backoff_seconds(4008, true, n)])
+        .max()
+        .unwrap();
+    let back = Duration::from_secs(longest + 1) + CONNECT_TIMEOUT;
+    assert!(back < aaacord_voice::call::GATEWAY_GRACE, "{back:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -918,7 +1005,7 @@ async fn the_grace_is_not_spent_waiting_for_the_roster() {
     let server = server();
     let mut me = alone(&server).await;
     drop_gateway(&mut me).await;
-    wait(59_000).await;
+    wait(89_000).await;
     renew(&mut me).await;
     wait(2000).await;
     me.gateway("READY_SUPPLEMENTAL", json!({})).await;
