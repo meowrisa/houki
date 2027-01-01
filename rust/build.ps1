@@ -107,7 +107,8 @@ try {
         @{ Source = (Join-Path $daveLicenses 'boringssl'); Relative = 'licenses\boringssl.txt' },
         @{ Source = (Join-Path $daveLicenses 'mlspp'); Relative = 'licenses\mlspp.txt' },
         @{ Source = (Join-Path $daveLicenses 'nlohmann-json'); Relative = 'licenses\nlohmann-json.txt' },
-        @{ Source = (Join-Path $PSScriptRoot 'licenses/twemoji.txt'); Relative = 'licenses\twemoji.txt' }
+        @{ Source = (Join-Path $PSScriptRoot 'licenses/twemoji.txt'); Relative = 'licenses\twemoji.txt' },
+        @{ Source = (Join-Path $PSScriptRoot 'licenses/discord-emoji.txt'); Relative = 'licenses\discord-emoji.txt' }
     )
 
     $exe = Join-Path $package 'houki.exe'

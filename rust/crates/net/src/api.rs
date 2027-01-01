@@ -16,7 +16,10 @@ mod threads;
 mod uploads;
 
 pub use activity::{ActivityInviteDraft, ResolvedActivity, RpcApplication, activity_payload};
-pub use favorites::{CustomStatus, FavoriteGif, decode_custom_status, decode_favorite_gifs};
+pub use favorites::{
+    CustomStatus, EmojiFrecencyEntry, FavoriteGif, FrecencySettings, decode_custom_status,
+    decode_frecency_settings,
+};
 pub use guilds::{Directory, InviteInfo, parse_invite_code};
 pub use interactions::{
     CommandRef, CommandValue, ModalSubmit, PathOption, Target, new_interaction_nonce,

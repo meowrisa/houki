@@ -37,12 +37,19 @@ enum Scene {
     Attachments,
     Components,
     Deleted,
+    ContextMenu,
 }
 
 type SceneSpec = (&'static str, Scene, (f32, f32), &'static [bool]);
 
 /// Name, scene, size and the themes to draw.
-const SCENES: [SceneSpec; 9] = [
+const SCENES: [SceneSpec; 10] = [
+    (
+        "context-menu",
+        Scene::ContextMenu,
+        (520., 460.),
+        &[false, true],
+    ),
     ("relay", Scene::Relay, (800., 538.), &[false]),
     ("rich", Scene::Rich, (580., 300.), &[false, true]),
     ("markdown", Scene::Markdown, (620., 760.), &[false, true]),
@@ -475,7 +482,7 @@ fn fill(store: &Entity<Store>, posts: Vec<Post>, cx: &mut App) {
 fn prepare(store: &Entity<Store>, scene: Scene, picture: &Path, cx: &mut App) {
     let posts = match scene {
         Scene::Relay => return,
-        Scene::Rich => lounge(false),
+        Scene::ContextMenu | Scene::Rich => lounge(false),
         Scene::Markdown => markdown(),
         Scene::Hidden | Scene::Revealed => spoilers(picture),
         Scene::Embeds => embeds(picture),
@@ -545,11 +552,26 @@ async fn capture(
     let keep = built.clone();
     let opening = cx.update(|cx| {
         theme::install(cx, Default::default(), light);
-        let settings = Settings {
+        let mut settings = Settings {
             light,
             reveal_all_spoilers: scene == Scene::Revealed,
             ..Default::default()
         };
+        if scene == Scene::ContextMenu {
+            settings.emoji_usage.extend(
+                [
+                    ("🐱", 12),
+                    ("😭", 10),
+                    ("👀", 8),
+                    ("💜", 6),
+                    ("🔥", 5),
+                    ("✅", 4),
+                    ("✨", 3),
+                    ("👍", 2),
+                ]
+                .map(|(token, count)| (token.to_owned(), count)),
+            );
+        }
         let store = cx.new(|_| Store::demo(settings, None));
         prepare(&store, scene, picture, cx);
         cx.open_window(options, move |window, cx| {
@@ -564,7 +586,14 @@ async fn capture(
     let (view, store) = built.borrow_mut().take().ok_or("nothing was built")?;
     settle(window, cx).await;
     window
-        .update(cx, |_, _, cx| arrange(scene, &view, &store, cx))
+        .update(cx, |_, window, cx| {
+            arrange(scene, &view, &store, cx);
+            if scene == Scene::ContextMenu {
+                view.update(cx, |view, cx| {
+                    view.open_menu_for("4", point(px(170.), px(56.)), window, cx)
+                });
+            }
+        })
         .map_err(|e| e.to_string())?;
     settle(window, cx).await;
     let image = window

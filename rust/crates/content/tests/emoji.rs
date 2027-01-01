@@ -54,7 +54,15 @@ fn bundled_archive_covers_the_catalog() {
             "{emoji}"
         );
     }
+    let mut names = std::collections::HashSet::new();
+    for (key, emoji) in discord_shortcodes() {
+        assert!(names.insert(key), "{key} is listed twice");
+        assert_eq!(read_emoji(emoji, 0), Some(emoji.len()), "{key}");
+        assert!(archive.contains(emoji), "{key}");
+        assert_eq!(resolve_discord_emoji_key(key).as_deref(), Some(emoji));
+    }
     for emoji in COMMON {
+        assert!(discord_shortcodes().any(|(_, v)| v == *emoji), "{emoji}");
         assert!(archive.contains(emoji), "{emoji}");
     }
     assert!(archive.png("x").is_none() && !archive.contains("../../etc"));
@@ -121,4 +129,72 @@ fn catalog_search_and_usage() {
     assert_eq!(usage.len(), 200);
     assert_eq!(frequent_entries(&usage).len(), 32);
     assert_eq!(frequent_entries(&usage)[0].token, "😂");
+}
+
+#[test]
+fn discord_settings_keys_and_labels() {
+    for (key, token) in [
+        ("cat", "🐱"),
+        (" :CAT: ", "🐱"),
+        ("sob", "😭"),
+        ("eyes", "👀"),
+        ("purple_heart", "💜"),
+        ("+1", "👍"),
+        ("thumbsup", "👍"),
+        ("heart", "❤️"),
+        ("white_check_mark", "✅"),
+        ("thumbsup::skin-tone-3", "👍🏽"),
+        (":v::skin-tone-1:", "✌🏻"),
+        ("😭", "😭"),
+        ("100", "💯"),
+        ("1234", "🔢"),
+        ("moyai", "🗿"),
+        ("rose", "🌹"),
+        ("flag_jp", "🇯🇵"),
+        ("rainbow_flag", "🏳️‍🌈"),
+        ("frowning", "😦"),
+        ("slight_smile", "🙂"),
+        // Discord's names, not the picker's: its cross, up and calendar are others.
+        ("cross", "✝️"),
+        ("up", "🆙"),
+        ("calendar", "📆"),
+        ("cityscape", "🏙️"),
+        ("thermometer", "🌡️"),
+        ("thumbsup_tone3", "👍🏽"),
+        ("v_tone5", "✌🏿"),
+        ("woman_technologist::skin-tone-2", "👩🏼‍💻"),
+        ("people_holding_hands_tone1", "🧑🏻‍🤝‍🧑🏻"),
+        ("kiss", "💋"),
+        ("kiss_tone1", "💏🏻"),
+    ] {
+        assert_eq!(resolve_discord_emoji_key(key).as_deref(), Some(token));
+    }
+    for key in [
+        "1079817757913346101",
+        "not_real_emoji",
+        "thumbsup::skin-tone-6",
+        "thumbsup_tone6",
+        "not_real_tone1",
+        "flag_zz",
+        "grinning big eyes",
+        "grinning_big_eyes",
+        "😭😭",
+    ] {
+        assert_eq!(resolve_discord_emoji_key(key), None);
+    }
+    for (token, name) in [
+        ("🐱", "cat"),
+        ("😭", "sob"),
+        ("❤️", "heart"),
+        ("❤", "heart"),
+        ("🗿", "moyai"),
+        ("✝️", "cross"),
+        ("💯", "100"),
+        ("👍🏽", "thumbsup::skin-tone-3"),
+        ("👩🏼‍💻", "woman_technologist::skin-tone-2"),
+        ("🤷", "person_shrugging"),
+        ("<:party:123456789012345678>", "party"),
+    ] {
+        assert_eq!(discord_shortcode(token).as_deref(), Some(name));
+    }
 }

@@ -21,6 +21,12 @@ This document summarizes third-party assets, vendored code, and optional runtime
 - **Location:** from the `gpui-kit-assets` crate, embedded in Linux builds alongside `licenses/lucide.txt`
 - **License:** ISC, with some icons MIT (see `rust/licenses/lucide.txt`)
 
+### Discord emoji names
+
+- **Location:** `rust/crates/content/src/emoji/discord_shortcodes.txt`, compiled into Houki; release packages carry `licenses/discord-emoji.txt`
+- **Upstream:** `discord-emoji` 2.5.3 by xcykrix and contributors
+- **License:** MIT, Copyright (c) 2020 Samuel Voeller and (c) 2016-2020 Marek Kulik (see `rust/licenses/discord-emoji.txt`)
+
 ## Vendored Source Code
 
 ### `gpui_platform_windows` 0.3.0

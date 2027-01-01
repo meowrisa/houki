@@ -55,7 +55,7 @@ stdenv.mkDerivation (env // {
     for name in libdave boringssl mlspp nlohmann-json; do
       install -Dm644 "dave/licenses/$name" "package/licenses/$name.txt"
     done
-    install -Dm644 rust/licenses/twemoji.txt package/licenses/twemoji.txt
+    install -Dm644 -t package/licenses rust/licenses/{twemoji,discord-emoji}.txt
     mkdir -p "$out"
     (cd package && zip -qr "$out/houki-${version}-win-x64.zip" .)
     cp -r package "$out/houki"

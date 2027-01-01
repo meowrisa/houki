@@ -26,17 +26,19 @@ use crate::{
     rich_text::Link,
     store::{MessageChange, Store, StoreEvent},
     ui::{
-        ButtonKind, Dialog, DialogButton, DialogEvent, MenuEntry, MenuEvent, MenuItem, MenuView,
-        context_menu_layer, open_context_menu, open_url_dialog,
+        ButtonKind, Dialog, DialogButton, DialogEvent, MenuEntry, MenuEvent, MenuIcon, MenuItem,
+        MenuQuickButton, MenuView, context_menu_layer, open_context_menu, open_url_dialog,
     },
     video::MediaItem,
 };
+use aaacord_content::emoji::{EmojiEntry, custom_token, discord_shortcode};
 use aaacord_content::links::{MessageGif, discord_link, message_gifs, web_link};
+use aaacord_content::parse::reaction_from_token;
 use aaacord_state::{
     Room, Settings,
     settings::{FollowNew, SavedMessage},
 };
-use aaacord_types::{Id, Post, Reaction};
+use aaacord_types::{CustomEmoji, Id, Post, Reaction};
 use chrono::{NaiveDate, Utc};
 use context::Context as Writing;
 use gpui::{
@@ -79,7 +81,17 @@ pub enum ConversationEvent {
     ReachedEnd,
 }
 
-const QUICK_EMOJI: [&str; 4] = ["💜", "🔥", "✅", "👀"];
+fn menu_icon(entry: &EmojiEntry) -> MenuIcon {
+    match &entry.custom {
+        Some(custom) => MenuIcon::CustomEmoji(custom.clone()),
+        None => MenuIcon::Emoji(entry.token.clone().into()),
+    }
+}
+
+fn menu_label(entry: &EmojiEntry) -> SharedString {
+    let name = discord_shortcode(&entry.token).unwrap_or_else(|| entry.shortcode());
+    format!(":{name}:").into()
+}
 
 pub struct Conversation {
     store: Entity<Store>,
@@ -130,26 +142,23 @@ fn scrolling(settings: &Settings) -> Scrolling {
     }
 }
 
-/// `<:name:123>` and `<a:name:123>` to the name and id; anything else is Unicode.
-fn reaction_key(token: &str) -> (&str, Option<&str>) {
-    let inner = token
-        .strip_prefix('<')
-        .and_then(|token| token.strip_suffix('>'));
-    match inner.map(|inner| inner.split(':').collect::<Vec<_>>()) {
-        Some(fields) if fields.len() == 3 => (fields[1], Some(fields[2])),
-        _ => (token, None),
+fn reaction_token(reaction: &Reaction) -> String {
+    match &reaction.id {
+        Some(id) => custom_token(&CustomEmoji {
+            name: reaction.name.clone(),
+            id: id.clone(),
+            animated: reaction.animated,
+        }),
+        None => reaction.name.to_string(),
     }
 }
 
 /// Adds or removes the reader's own reaction.
-fn toggle(post: &mut Post, name: &str, id: Option<&str>) {
-    let found = post
-        .reactions
-        .iter()
-        .position(|r| r.id.as_deref() == id && (id.is_some() || &*r.name == name));
+fn toggle(post: &mut Post, found: Option<usize>, new: Reaction) {
     match found {
         Some(at) => {
             let reaction = &mut post.reactions[at];
+            reaction.animated = new.animated;
             if reaction.mine {
                 reaction.mine = false;
                 reaction.count = reaction.count.saturating_sub(1);
@@ -161,13 +170,7 @@ fn toggle(post: &mut Post, name: &str, id: Option<&str>) {
                 reaction.count += 1;
             }
         }
-        None => post.reactions.push(Reaction {
-            name: name.into(),
-            id: id.map(Into::into),
-            animated: false,
-            count: 1,
-            mine: true,
-        }),
+        None => post.reactions.push(new),
     }
 }
 
@@ -596,7 +599,7 @@ impl Conversation {
                     .post(id, cx)
                     .and_then(|post| post.reactions.get(*index).cloned());
                 if let Some(reaction) = reaction {
-                    self.react(id, &reaction.name, reaction.id.as_deref(), cx);
+                    self.react(id, reaction, false, cx);
                 }
             }
             ChatEvent::OpenImage { id } => {
@@ -618,7 +621,7 @@ impl Conversation {
             }
             ChatEvent::ContextMenu { id, position } => self.open_menu(id, *position, window, cx),
             ChatEvent::Action { id, action } => match action {
-                QuickAction::React(emoji) => self.react(id, emoji, None, cx),
+                QuickAction::React(emoji) => self.react(id, reaction_from_token(emoji), true, cx),
                 QuickAction::Reply => self.reply(id, cx),
                 QuickAction::Edit => self.edit(id, cx),
                 QuickAction::More(position) => self.open_menu(id, *position, window, cx),
@@ -700,47 +703,55 @@ impl Conversation {
         }
     }
 
-    fn react(&mut self, id: &str, name: &str, emoji: Option<&str>, cx: &mut Context<Self>) {
-        if !self.store.read(cx).workspace().is_demo() {
-            let room = self.room.clone();
-            let message: Id = id.into();
-            let existing = self.post(id, cx).and_then(|p| {
-                p.reactions
-                    .iter()
-                    .find(|r| r.id.as_deref() == emoji && (emoji.is_some() || &*r.name == name))
-                    .cloned()
-            });
-            let add = existing.as_ref().is_none_or(|r| !r.mine);
-            let reaction = existing.unwrap_or_else(|| Reaction {
-                name: name.into(),
-                id: emoji.map(Into::into),
-                animated: false,
-                count: 1,
-                mine: true,
-            });
-            self.store.update(cx, |store, cx| {
-                store.live_set_reaction(&room, &message, reaction, add, cx);
-            });
+    fn react(&mut self, id: &str, wanted: Reaction, count_usage: bool, cx: &mut Context<Self>) {
+        let Some(post) = self.post(id, cx).filter(|post| !post.deleted) else {
             return;
-        }
-        let room = self.room.clone();
-        let message: Id = id.into();
-        let event = StoreEvent::Messages {
-            room: room.clone(),
-            change: MessageChange::Updated(message.clone()),
         };
+        // Discord may name one emoji with or without its variation selector.
+        let bare = |name: &str| name.replace('\u{fe0f}', "");
+        let found = post.reactions.iter().position(|r| {
+            r.id == wanted.id && (r.id.is_some() || bare(&r.name) == bare(&wanted.name))
+        });
+        let existing = found.map(|index| &post.reactions[index]);
+        let add = existing.is_none_or(|r| !r.mine);
+        // What is there keeps its name, which is the one to remove it by.
+        let mut reaction = existing.cloned().unwrap_or_else(|| Reaction {
+            count: 1,
+            mine: true,
+            ..wanted.clone()
+        });
+        let room = self.room.clone();
+        let message = post.id.clone();
         self.store.update(cx, |store, cx| {
+            if let Some(id) = &reaction.id {
+                let group = store.room(&room).map(|room| &room.group_id);
+                reaction.animated |=
+                    wanted.animated || store.guild_emoji(group, id).is_some_and(|e| e.animated);
+            }
+            if add {
+                // A Unicode emoji counts as it was chosen, not as the message spells it.
+                let used = if reaction.id.is_some() {
+                    &reaction
+                } else {
+                    &wanted
+                };
+                store.record_reaction_use(&reaction_token(used), count_usage, cx);
+            }
+            if !store.workspace().is_demo() {
+                store.live_set_reaction(&room, &message, reaction, add, cx);
+                return;
+            }
+            let event = StoreEvent::Messages {
+                room: room.clone(),
+                change: MessageChange::Updated(message),
+            };
             store.edit([event], cx, |space, _| {
-                let Some(room) = space.room_mut(&room) else {
-                    return;
-                };
-                let Some(post) = room.message(&message) else {
-                    return;
-                };
-                let mut post = Post::clone(post);
-                toggle(&mut post, name, emoji);
-                room.update(post);
-            })
+                if let Some(room) = space.room_mut(&room) {
+                    let mut post = Post::clone(&post);
+                    toggle(&mut post, found, reaction);
+                    room.update(post);
+                }
+            });
         });
     }
 
@@ -797,17 +808,41 @@ impl Conversation {
         let live = !post.deleted;
         let item = |id: &'static str, label: &'static str| MenuItem::new(id, label);
 
-        let mut react: Vec<MenuEntry> = QUICK_EMOJI
-            .iter()
-            .map(|emoji| MenuItem::new(format!("react:{emoji}"), *emoji).into())
-            .collect();
-        react.push(MenuEntry::Separator);
-        react.push(item("emoji", "More emoji…").glyph(glyph::EMOJI).into());
-
-        let mut entries: Vec<MenuEntry> = vec![
-            item("react", "React")
-                .enabled(live && access.react)
-                .submenu(react)
+        let can_react = live && access.react;
+        let mut entries = Vec::new();
+        let mut submenu: Vec<MenuEntry> = Vec::new();
+        if can_react {
+            let ranked = store.quick_react_emojis(Some(&room.group_id), 16);
+            let buttons = ranked
+                .iter()
+                .take(4)
+                .map(|entry| {
+                    MenuQuickButton::new(
+                        format!("react:{}", entry.token),
+                        menu_label(entry),
+                        menu_icon(entry),
+                    )
+                })
+                .collect();
+            entries.push(MenuEntry::QuickBar(buttons));
+            for entry in ranked.iter().skip(4) {
+                submenu.push(
+                    MenuItem::new(format!("react:{}", entry.token), menu_label(entry))
+                        .icon(menu_icon(entry))
+                        .into(),
+                );
+            }
+            if !submenu.is_empty() {
+                submenu.push(MenuEntry::Separator);
+            }
+        }
+        submenu.push(item("emoji", "View More").glyph(glyph::EMOJI).into());
+        entries.extend([
+            item("emoji", "Add Reaction")
+                .glyph(glyph::EMOJI)
+                .enabled(can_react)
+                .activate_on_click(true)
+                .submenu(submenu)
                 .into(),
             item("reply", "Reply")
                 .glyph(glyph::REPLY)
@@ -815,7 +850,7 @@ impl Conversation {
                 .into(),
             MenuEntry::Separator,
             item("profile", "View profile").into(),
-        ];
+        ]);
         if !post.history.is_empty() {
             entries.push(item("history", "View edit history").into());
         }
@@ -913,6 +948,17 @@ impl Conversation {
         entries
     }
 
+    #[cfg(any(test, feature = "shots"))]
+    pub fn open_menu_for(
+        &mut self,
+        id: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(id, position, window, cx);
+    }
+
     fn open_menu(
         &mut self,
         id: &str,
@@ -923,6 +969,8 @@ impl Conversation {
         let Some(post) = self.post(id, cx) else {
             return;
         };
+        self.store
+            .update(cx, |store, cx| store.live_sync_frecency(2, cx));
         let entries = self.menu_entries(&post, cx);
         let menu = open_context_menu(entries, position, window, cx);
         let id = post.id.clone();
@@ -954,7 +1002,7 @@ impl Conversation {
             return;
         };
         if let Some(emoji) = action.strip_prefix("react:") {
-            self.react(id, emoji, None, cx);
+            self.react(id, reaction_from_token(emoji), true, cx);
             return;
         }
         if let Some(index) = action
@@ -1243,14 +1291,14 @@ impl Conversation {
             .room(&self.room)
             .map(|room| room.group_id.clone());
         let store = self.store.clone();
-        let picker = cx.new(|cx| EmojiPicker::new(store, group, window, cx));
+        let picker = cx.new(|cx| EmojiPicker::new(store, group, window, cx).without_tabs());
         let id = id.clone();
         let chosen = cx.subscribe(&picker, move |this, _, event: &PickerEvent, cx| {
             match event {
                 PickerEvent::Chosen(token) => {
                     this.picker = None;
-                    let (name, emoji) = reaction_key(token);
-                    this.react(&id, name, emoji, cx);
+                    // The picker already counted this choice in emoji_usage.
+                    this.react(&id, reaction_from_token(token), false, cx);
                 }
                 PickerEvent::Dismissed => this.picker = None,
                 PickerEvent::SwitchTab(_) => {}

@@ -591,7 +591,7 @@ async fn gifs_stickers_and_favorites() {
     );
     s.sticker_packs().await.unwrap();
     s.guild_stickers("22").await.unwrap();
-    assert!(s.favorite_gifs().await.unwrap().is_empty());
+    assert!(s.frecency_settings().await.unwrap().is_empty());
     assert_eq!(
         (http.last().method.as_str(), http.last().path()),
         ("GET", "/api/v9/users/@me/settings-proto/2")
@@ -653,7 +653,12 @@ fn favorite_gif_protobuf() {
         field(9, 5, &[0; 4]),
     ]
     .concat();
-    let items = decode_favorite_gifs(&blob);
+    let decode = |data: &[u8]| {
+        decode_frecency_settings(data)
+            .favorite_gifs
+            .unwrap_or_default()
+    };
+    let items = decode(&blob);
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].url, "https://media.tenor.com/b.gif");
     assert_eq!(
@@ -665,13 +670,13 @@ fn favorite_gif_protobuf() {
         (320, 10_000, 12)
     );
     for cut in 0..blob.len() {
-        decode_favorite_gifs(&blob[..cut]);
+        decode(&blob[..cut]);
     }
-    assert!(decode_favorite_gifs(&[0xFF; 64]).is_empty());
+    assert!(decode(&[0xFF; 64]).is_empty());
     let many: Vec<u8> = (0..600)
         .flat_map(|i| favorite(&format!("https://x.example/{i}.gif"), "", i))
         .collect();
-    assert_eq!(decode_favorite_gifs(&field(2, 2, &many)).len(), 200);
+    assert_eq!(decode(&field(2, 2, &many)).len(), 200);
 }
 
 #[tokio::test]
@@ -1296,4 +1301,137 @@ async fn spotify_connection_token_and_api_stay_isolated_from_discord() {
         Err(SpotifyError::PremiumRequired)
     );
     assert!(!sp_session.ended() && sp_session.rejection().is_none());
+}
+
+fn emoji_map_entry(key: &[u8], item: &[u8]) -> Vec<u8> {
+    field(1, 2, &[field(1, 2, key), field(2, 2, item)].concat())
+}
+
+#[test]
+fn frecency_protobuf_handles_partial_updates_and_both_timestamp_encodings() {
+    let item = [
+        field(1, 0, &varint(42)),
+        field(2, 0, &varint(100)),
+        field(2, 2, &[varint(200), varint(300)].concat()),
+        field(3, 0, &varint(u64::MAX)),
+        field(4, 0, &varint(7)),
+    ]
+    .concat();
+    let reactions = field(13, 2, &emoji_map_entry(b"sob", &item));
+    let blob = [
+        field(2, 2, &favorite("https://x.example/cat.gif", "", 1)),
+        field(5, 2, &field(1, 2, b"eyes")),
+        field(6, 2, &emoji_map_entry(b"cat", &field(3, 0, &varint(22)))),
+        reactions.clone(),
+    ]
+    .concat();
+    let full = decode_frecency_settings(&blob);
+    let gifs = full.favorite_gifs.unwrap();
+    assert_eq!(gifs.len(), 1);
+    assert_eq!(gifs[0].url, "https://x.example/cat.gif");
+    assert_eq!(full.favorite_emojis.unwrap(), ["eyes"]);
+    assert_eq!(full.emoji_frecency.unwrap()[0].frecency, 22);
+    let partial = decode_frecency_settings(&reactions);
+    assert_eq!(
+        partial.emoji_reaction_frecency,
+        full.emoji_reaction_frecency
+    );
+    assert_eq!(
+        partial,
+        FrecencySettings {
+            emoji_reaction_frecency: Some(vec![EmojiFrecencyEntry {
+                key: "sob".into(),
+                total_uses: 42,
+                recent_uses: vec![100, 200, 300],
+                frecency: -1,
+            }]),
+            ..Default::default()
+        }
+    );
+    let cleared = decode_frecency_settings(&field(5, 2, &[]));
+    assert!(!cleared.is_empty());
+    assert_eq!(cleared.favorite_emojis, Some(vec![]));
+    for cut in 0..blob.len() {
+        decode_frecency_settings(&blob[..cut]);
+    }
+    assert!(decode_frecency_settings(&[0xff; 64]).is_empty());
+}
+
+#[test]
+fn frecency_limits_and_invalid_keys() {
+    let mut favorites = Vec::new();
+    let mut entries = Vec::new();
+    for key in [b"".as_slice(), b"\xff", b"ab\n", &[b'a'; 129]] {
+        favorites.extend(field(1, 2, key));
+        entries.extend(emoji_map_entry(key, &[]));
+    }
+    let item = [
+        field(1, 0, &varint(u64::MAX)),
+        field(2, 2, &[1; 80]),
+        field(2, 0, &[2]),
+    ]
+    .concat();
+    for i in 0..510 {
+        let key = i.to_string();
+        favorites.extend(field(1, 2, key.as_bytes()));
+        entries.extend(emoji_map_entry(key.as_bytes(), &item));
+    }
+    let result =
+        decode_frecency_settings(&[field(5, 2, &favorites), field(6, 2, &entries)].concat());
+    let favorites = result.favorite_emojis.unwrap();
+    assert_eq!(favorites.len(), 250);
+    assert_eq!(favorites[0], "0");
+    let entries = result.emoji_frecency.unwrap();
+    assert_eq!(entries.len(), 500);
+    assert_eq!(entries[0].key, "0");
+    assert_eq!(entries[0].total_uses, u32::MAX);
+    assert_eq!(entries[0].recent_uses, vec![1; 64]);
+}
+
+#[test]
+fn emoji_frecency_is_recomputed_from_recent_uses() {
+    const DAY: u64 = 86_400_000;
+    let now = 200 * DAY;
+    let used = |total_uses, days: &[u64]| EmojiFrecencyEntry {
+        total_uses,
+        recent_uses: days.iter().map(|days| now - days * DAY).collect(),
+        frecency: 9000,
+        ..Default::default()
+    };
+    for (days, weight) in [
+        (0, 100),
+        (3, 100),
+        (4, 70),
+        (15, 70),
+        (16, 50),
+        (30, 50),
+        (31, 30),
+        (45, 30),
+        (46, 10),
+        (80, 10),
+        (81, 1),
+    ] {
+        assert_eq!(used(1, &[days]).general_frecency(now), Some(weight));
+    }
+    let mut future = used(1, &[]);
+    future.recent_uses = vec![now + DAY];
+    assert_eq!(future.general_frecency(now), Some(100));
+
+    let old = used(100, &[100]).reaction_frecency(now, 100);
+    let new = used(10, &[0]).reaction_frecency(now, 100);
+    assert_eq!((old, new), (Some(200), Some(100)));
+
+    assert_eq!(used(5, &[0, 10, 100]).general_frecency(now), Some(285));
+    let mut many = used(12, &[100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(many.general_frecency(now), Some(1200));
+    many.recent_uses = vec![0, now, 0];
+    assert_eq!(many.general_frecency(now), Some(1200));
+
+    let mut odd = used(7, &[]);
+    odd.recent_uses = vec![0];
+    assert_eq!(odd.reaction_frecency(now, 7), Some(9000));
+    assert_eq!(odd.general_frecency(now), Some(9000));
+    odd.frecency = -1;
+    assert_eq!(odd.reaction_frecency(now, 7), None);
+    assert_eq!(odd.general_frecency(now), None);
 }

@@ -1,6 +1,5 @@
-//! Readers for the two corners of Discord's settings protobufs this client shows: the custom
-//! status, and in the frecency settings the favorite GIFs: field 2 (favorites) -> field 1 (map entry) -> {1: url, 2: {2: src, 3: width,
-//! 4: height, 5: order}}. Malformed input yields what was readable, never a panic.
+//! Bounds-checked readers for Discord's custom status and frecency settings.
+//! Malformed input yields what was readable, never a panic.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -204,28 +203,175 @@ pub struct CustomStatus {
     pub text: String,
 }
 
-/// Newest first, at most 200.
-pub fn decode_favorite_gifs(data: &[u8]) -> Vec<FavoriteGif> {
-    let mut entries: Vec<(u64, FavoriteGif)> = Vec::new();
-    for (field, value) in fields(data) {
-        let (2, Field::Bytes(favorites)) = (field, value) else {
-            continue;
-        };
-        for (field, value) in fields(favorites) {
-            if entries.len() >= MAX_READ {
-                break;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EmojiFrecencyEntry {
+    pub key: String,
+    pub total_uses: u32,
+    pub recent_uses: Vec<u64>,
+    pub frecency: i32,
+}
+
+impl EmojiFrecencyEntry {
+    /// The weights of the ten newest uses added up, and how many those were.
+    fn recent_score(&self, now_ms: u64) -> (u64, u64) {
+        let mut uses = self.recent_uses.clone();
+        uses.retain(|&ts| ts != 0);
+        uses.sort_unstable_by(|a, b| b.cmp(a));
+        uses.truncate(10);
+        let score = uses
+            .iter()
+            .map(|&ts| match now_ms.saturating_sub(ts) / 86_400_000 {
+                0..=3 => 100,
+                4..=15 => 70,
+                16..=30 => 50,
+                31..=45 => 30,
+                46..=80 => 10,
+                _ => 1,
+            })
+            .sum();
+        (score, uses.len() as u64)
+    }
+
+    // Tolerates odd data: without recent uses, the saved frecency is all there is.
+    fn saved_frecency(&self) -> Option<i64> {
+        (self.frecency > 0).then(|| self.frecency.into())
+    }
+
+    /// Discord's rank of a reaction, `max_total` being the most uses any reaction has.
+    pub fn reaction_frecency(&self, now_ms: u64, max_total: u32) -> Option<i64> {
+        let (score, count) = self.recent_score(now_ms);
+        if count == 0 {
+            return self.saved_frecency();
+        }
+        let share = f64::from(self.total_uses) / f64::from(max_total.max(1));
+        Some((1000.0 * (share * 0.2 + score as f64 / 1000.0 * 0.8)) as i64)
+    }
+
+    /// The same for an emoji typed into messages.
+    pub fn general_frecency(&self, now_ms: u64) -> Option<i64> {
+        let (score, count) = self.recent_score(now_ms);
+        if count == 0 {
+            return self.saved_frecency();
+        }
+        Some((u64::from(self.total_uses) * score).div_ceil(count) as i64)
+    }
+}
+
+/// Gateway updates omit unchanged fields. A present, empty field clears its list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrecencySettings {
+    pub favorite_gifs: Option<Vec<FavoriteGif>>,
+    pub favorite_emojis: Option<Vec<String>>,
+    pub emoji_frecency: Option<Vec<EmojiFrecencyEntry>>,
+    pub emoji_reaction_frecency: Option<Vec<EmojiFrecencyEntry>>,
+}
+
+impl FrecencySettings {
+    pub fn is_empty(&self) -> bool {
+        self.favorite_gifs.is_none()
+            && self.favorite_emojis.is_none()
+            && self.emoji_frecency.is_none()
+            && self.emoji_reaction_frecency.is_none()
+    }
+
+    pub fn from_base64(encoded: &str) -> Self {
+        STANDARD
+            .decode(encoded)
+            .map(|bytes| decode_frecency_settings(&bytes))
+            .unwrap_or_default()
+    }
+}
+
+fn emoji_key(data: &[u8]) -> Option<String> {
+    let key = std::str::from_utf8(data).ok()?;
+    (!key.trim().is_empty() && key.chars().count() <= 128 && !key.chars().any(char::is_control))
+        .then(|| key.to_owned())
+}
+
+fn emoji_entry(data: &[u8]) -> Option<EmojiFrecencyEntry> {
+    const MAX_RECENT: usize = 64;
+    let mut item = EmojiFrecencyEntry::default();
+    for field in fields(data) {
+        match field {
+            (1, Field::Bytes(key)) => item.key = emoji_key(key)?,
+            (2, Field::Bytes(value)) => {
+                for field in fields(value) {
+                    match field {
+                        (1, Field::Varint(v)) => item.total_uses = v.min(u32::MAX.into()) as u32,
+                        (2, Field::Varint(ts)) if item.recent_uses.len() < MAX_RECENT => {
+                            item.recent_uses.push(ts)
+                        }
+                        (2, Field::Bytes(packed)) => {
+                            let mut pos = 0;
+                            while item.recent_uses.len() < MAX_RECENT {
+                                let Some(ts) = varint(packed, &mut pos) else {
+                                    break;
+                                };
+                                item.recent_uses.push(ts);
+                            }
+                        }
+                        (3, Field::Varint(v)) => item.frecency = v as i32,
+                        _ => {}
+                    }
+                }
             }
-            if let (1, Field::Bytes(data)) = (field, value) {
-                entries.extend(entry(data));
-            }
+            _ => {}
         }
     }
-    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
-    entries
-        .into_iter()
-        .take(MAX_FAVORITES)
-        .map(|(_, item)| item)
-        .collect()
+    (!item.key.is_empty()).then_some(item)
+}
+
+fn append_entries<T>(out: &mut Vec<T>, data: &[u8], limit: usize, decode: fn(&[u8]) -> Option<T>) {
+    let remaining = limit.saturating_sub(out.len());
+    out.extend(
+        fields(data)
+            .filter_map(|field| match field {
+                (1, Field::Bytes(value)) => decode(value),
+                _ => None,
+            })
+            .take(remaining),
+    );
+}
+
+pub fn decode_frecency_settings(data: &[u8]) -> FrecencySettings {
+    let mut result = FrecencySettings::default();
+    let mut gifs = None;
+    for field in fields(data) {
+        match field {
+            (2, Field::Bytes(b)) => {
+                append_entries(gifs.get_or_insert_default(), b, MAX_READ, entry)
+            }
+            (5, Field::Bytes(b)) => append_entries(
+                result.favorite_emojis.get_or_insert_default(),
+                b,
+                250,
+                emoji_key,
+            ),
+            (6, Field::Bytes(b)) => append_entries(
+                result.emoji_frecency.get_or_insert_default(),
+                b,
+                MAX_READ,
+                emoji_entry,
+            ),
+            (13, Field::Bytes(b)) => append_entries(
+                result.emoji_reaction_frecency.get_or_insert_default(),
+                b,
+                MAX_READ,
+                emoji_entry,
+            ),
+            _ => {}
+        }
+    }
+    // Newest first, at most 200.
+    result.favorite_gifs = gifs.map(|mut entries| {
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0));
+        entries
+            .into_iter()
+            .take(MAX_FAVORITES)
+            .map(|(_, item)| item)
+            .collect()
+    });
+    result
 }
 
 #[cfg(test)]

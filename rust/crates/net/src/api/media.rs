@@ -1,11 +1,9 @@
-//! Sticker packs, Discord's GIF search and the read-only favorite GIF list.
+//! Sticker packs, Discord's GIF search and the read-only frecency settings.
 
-use super::{FavoriteGif, decode_favorite_gifs, escape, id};
+use super::{FrecencySettings, escape, id};
 use crate::error::Error;
 use crate::rest::Session;
 use aaacord_types::json::Json;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
 impl Session {
@@ -35,12 +33,9 @@ impl Session {
         self.get(&path).await
     }
 
-    /// The account's synced favorites, newest first. There is no write counterpart.
-    pub async fn favorite_gifs(&self) -> Result<Vec<FavoriteGif>, Error> {
+    /// The account's synced favorites and emoji ranks. There is no write counterpart.
+    pub async fn frecency_settings(&self) -> Result<FrecencySettings, Error> {
         let data = self.get("users/@me/settings-proto/2").await?;
-        Ok(STANDARD
-            .decode(data.str_("settings"))
-            .map(|bytes| decode_favorite_gifs(&bytes))
-            .unwrap_or_default())
+        Ok(FrecencySettings::from_base64(data.str_("settings")))
     }
 }
