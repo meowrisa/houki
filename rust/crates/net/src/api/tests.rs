@@ -529,7 +529,6 @@ async fn invites_and_servers() {
             r#"{"code":"abc","guild":{"id":"22","name":"G"},"inviter":{"username":"mika"},"approximate_member_count":4}"#,
         ),
         ("POST", "/api/v9/channels/5/invites") => ok(r#"{"code":"new-code"}"#),
-        ("POST", "/api/v9/guilds") => ok(r#"{"id":"33","name":"Mine"}"#),
         ("PATCH", "/api/v9/guilds/22/members/@me") => ok(r#"{"nick":"Star"}"#),
         _ => status(404, "{}"),
     });
@@ -557,8 +556,6 @@ async fn invites_and_servers() {
         gone.server_action_message(),
         "Server, channel or invite unavailable."
     );
-    assert_eq!(s.create_guild(" Mine ").await.unwrap()["id"], "33");
-    assert_eq!(http.last().json(), json!({"name": "Mine"}));
     let member = s.set_nickname("22", Some(" Star ")).await.unwrap();
     assert_eq!(member["nick"], "Star");
     assert_eq!(http.last().json(), json!({"nick": "Star"}));
@@ -566,7 +563,6 @@ async fn invites_and_servers() {
     assert_eq!(http.last().json(), json!({"nick": null}));
     let calls = http.calls();
     assert!(s.set_nickname("22", Some(&"x".repeat(33))).await.is_err());
-    assert!(s.create_guild("x").await.is_err());
     assert!(s.revoke_invite("bad code").await.is_err());
     assert!(s.invite("https://example.com/x").await.is_err());
     assert_eq!(http.calls(), calls);

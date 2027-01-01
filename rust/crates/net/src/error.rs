@@ -107,21 +107,6 @@ impl Error {
         }
     }
 
-    /// Text for creating a server.
-    pub fn create_guild_message(&self) -> String {
-        match self {
-            Self::Invalid(message) => (*message).into(),
-            Self::SessionRejected(rejection) => rejection.message().into(),
-            Self::RateLimited { .. } => SLOW_DOWN.into(),
-            _ => match self.status() {
-                Some(400) => "Discord declined this server name.",
-                Some(403) => "You can’t create a server with this account.",
-                _ => "Couldn’t create the server. Try again.",
-            }
-            .into(),
-        }
-    }
-
     /// Text for leaving a server or managing invites.
     pub fn server_action_message(&self) -> String {
         match self {

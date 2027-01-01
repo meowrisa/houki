@@ -234,14 +234,4 @@ impl Session {
             .await
             .map(drop)
     }
-
-    pub async fn create_guild(&self, name: &str) -> Result<Value, Error> {
-        let name = name.trim();
-        if !(2..=100).contains(&name.encode_utf16().count()) {
-            return Err(Error::Invalid("Enter a server name (2–100 characters)."));
-        }
-        let data = self.post("guilds", &json!({"name": name})).await?;
-        require_id(&data)?;
-        Ok(data)
-    }
 }

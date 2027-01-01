@@ -343,9 +343,6 @@ pub enum BridgeCmd {
     AcceptInvite {
         input: String,
     },
-    CreateServer {
-        name: String,
-    },
     LeaveServer {
         guild_id: Id,
     },
@@ -389,7 +386,7 @@ pub struct SocialSnapshot {
     pub activity: Vec<ActivityHit>,
 }
 
-/// A server that was joined or created.
+/// A server that was joined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinedServer {
     pub name: String,
@@ -399,7 +396,6 @@ pub struct JoinedServer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinOutcome {
     Joined,
-    Created,
     /// The account was in it before.
     Already,
 }
@@ -513,7 +509,7 @@ pub enum BridgeEvent {
         code: String,
         result: Result<(), String>,
     },
-    /// The answer to joining or creating a server.
+    /// The answer to joining a server.
     ServerJoined(Result<JoinedServer, String>),
     NicknameSet {
         guild_id: Id,
@@ -2912,22 +2908,6 @@ async fn handle_command(
                     name: info.guild_name,
                 }),
                 Err(err) => Err(refusal(&err, "join a server", |err| err.invite_message())),
-            }));
-        }
-        BridgeCmd::CreateServer { name } => {
-            let result = match controller.session().cloned() {
-                Some(session) => actions::create_server(&session, &name).await,
-                None => Err(aaacord_net::error::Error::NotConnected),
-            };
-            let result = settle(controller, event_tx, result).await;
-            let _ = event_tx.send(BridgeEvent::ServerJoined(match result {
-                Ok(_) => Ok(JoinedServer {
-                    name,
-                    outcome: JoinOutcome::Created,
-                }),
-                Err(err) => Err(refusal(&err, "create a server", |err| {
-                    err.create_guild_message()
-                })),
             }));
         }
         BridgeCmd::LeaveServer { guild_id } => {

@@ -1,4 +1,4 @@
-//! Sign-in, account switcher, Accounts dialog, and server join/create/manage dialogs.
+//! Sign-in, account switcher, Accounts dialog, and server join/manage dialogs.
 //!
 //! All views are driven by plain view-model structs and emit typed `EventEmitter` events
 //! so `Shell` and `aaacord-session` can wire them cleanly without touching this API.
@@ -26,8 +26,8 @@ pub use qr::{
 pub use servers::{
     CreateInviteDialog, CreateInviteEvent, CreateInviteModel, InviteChannel, InvitePreview,
     JoinServerDialog, JoinServerEvent, JoinServerModel, LeaveServerDialog, LeaveServerEvent,
-    MAX_INVITE_INPUT_LEN, MAX_NICKNAME_LEN, MAX_SERVER_NAME_LEN, ServerNicknameDialog,
-    ServerNicknameEvent, parse_invite_code, validate_nickname, validate_server_name,
+    MAX_INVITE_INPUT_LEN, MAX_NICKNAME_LEN, ServerNicknameDialog, ServerNicknameEvent,
+    parse_invite_code, validate_nickname,
 };
 
 use crate::theme::Colors;

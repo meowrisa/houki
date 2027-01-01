@@ -118,7 +118,7 @@ impl ModalOverlay {
                     SignInMode::AddAccount => (440., if has_mfa { 520. } else { 420. }),
                 }
             }
-            Self::JoinServer(..) => (430., 460.),
+            Self::JoinServer(..) => (430., 330.),
             Self::LeaveServer(..) => (380., 160.),
             Self::ServerNickname(..) => (360., 180.),
             Self::CreateInvite(..) => (410., 290.),
@@ -1285,10 +1285,6 @@ impl Shell {
                         };
                         this.ask_from_join(dlg, cmd, cx);
                     }
-                    JoinServerEvent::CreateServer(name) => {
-                        let cmd = BridgeCmd::CreateServer { name: name.clone() };
-                        this.ask_from_join(dlg, cmd, cx);
-                    }
                     JoinServerEvent::Close => {
                         this.modal = None;
                         cx.notify();
@@ -1405,18 +1401,13 @@ impl Shell {
                 }
                 self.tell(format!("Already in {name}"), cx);
             }
-            Ok(JoinedServer { name, outcome }) => {
+            Ok(JoinedServer { name, .. }) => {
                 if dlg.is_some() {
                     self.modal = None;
                     self.focus_room(window, cx);
                     cx.notify();
                 }
-                let done = if outcome == JoinOutcome::Created {
-                    "Created"
-                } else {
-                    "Joined"
-                };
-                self.tell(format!("{done} {name}"), cx);
+                self.tell(format!("Joined {name}"), cx);
             }
             Err(err) => match dlg {
                 Some(dlg) => dlg.update(cx, |d, cx| d.fail(err, cx)),

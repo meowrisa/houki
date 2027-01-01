@@ -53,25 +53,20 @@ fn nickname_dialog(
     })
 }
 
-/// Presses Check, Join and Create in turn, and returns what the dialog said to each.
+/// Presses Check and Join in turn, and returns what the dialog said to each.
 fn ask_all(
     dialog: &Entity<JoinServerDialog>,
     store: &Entity<Store>,
     cx: &mut VisualTestContext,
 ) -> Vec<String> {
     type Press = fn(&mut JoinServerDialog, &mut Context<JoinServerDialog>);
-    let presses: [Press; 3] = [
-        |d, cx| d.check_invite(cx),
-        |d, cx| d.join_invite(cx),
-        |d, cx| d.create_server(cx),
-    ];
+    let presses: [Press; 2] = [|d, cx| d.check_invite(cx), |d, cx| d.join_invite(cx)];
     presses
         .iter()
         .map(|press| {
             cx.update(|window, cx| {
                 dialog.update(cx, |d, cx| {
                     d.set_invite_text("discord.gg/pixels", window, cx);
-                    d.set_server_name_text("Studio", window, cx);
                     press(d, cx);
                 });
             });
@@ -97,7 +92,7 @@ fn server_dialogs_say_so_when_offline(cx: &mut TestAppContext) {
             .clone()
     });
     let dialog = join_dialog(&shell, cx);
-    assert_eq!(ask_all(&dialog, &store, cx), [OFFLINE; 3]);
+    assert_eq!(ask_all(&dialog, &store, cx), [OFFLINE; 2]);
 
     let dialog = invite_dialog(&shell, &guild, cx);
     dialog.update(cx, |d, cx| d.create_invite(cx));
@@ -141,11 +136,7 @@ fn server_dialogs_ask_to_sign_in_first(cx: &mut TestAppContext) {
     let dialog = join_dialog(&shell, cx);
     assert_eq!(
         ask_all(&dialog, &store, cx),
-        [
-            "Sign in to join a server.",
-            "Sign in to join a server.",
-            "Sign in to create a server."
-        ]
+        ["Sign in to join a server.", "Sign in to join a server."]
     );
     assert!(http.requests().is_empty());
 }
@@ -262,15 +253,18 @@ fn invites_and_nicknames_are_really_changed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_answer_ends_the_wait_of_the_join_dialog(cx: &mut TestAppContext) {
-    let http = Arc::new(FakeHttp::new(|req| {
-        if req.url.contains("/invites/") {
+    let gone = Arc::new(AtomicBool::new(true));
+    let missing = gone.clone();
+    let http = Arc::new(FakeHttp::new(move |req| {
+        if req.url.contains("/invites/") && missing.load(Ordering::SeqCst) {
             (
                 404,
                 r#"{"code": 10006, "message": "Unknown Invite"}"#.into(),
             )
-        } else if req.method == Method::Post && req.url.ends_with("/guilds") {
-            let made = r#"{"id": "200000000000000009", "name": "Studio"}"#;
-            (201, made.into())
+        } else if req.url.contains("/invites/") {
+            let joined =
+                r#"{"code": "pixels", "guild": {"id": "200000000000000009", "name": "Studio"}}"#;
+            (200, joined.into())
         } else {
             (200, "{}".into())
         }
@@ -291,12 +285,8 @@ fn an_answer_ends_the_wait_of_the_join_dialog(cx: &mut TestAppContext) {
         assert_eq!(d.model().status_tone, StatusTone::Error);
         assert!(!d.model().status.is_empty());
     });
-    cx.update(|window, cx| {
-        dialog.update(cx, |d, cx| {
-            d.set_server_name_text("Studio", window, cx);
-            d.create_server(cx);
-        });
-    });
+    gone.store(false, Ordering::SeqCst);
+    dialog.update(cx, |d, cx| d.join_invite(cx));
     wait_until(&store, cx, |cx| {
         shell.read_with(cx, |s, _| s.modal.is_none())
     });

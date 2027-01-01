@@ -151,13 +151,6 @@ fn invite_code_and_server_validation() {
     assert_eq!(parse_invite_code("bad code!"), None);
     assert_eq!(parse_invite_code(&"a".repeat(301)), None);
 
-    assert!(validate_server_name("a").is_err());
-    assert!(validate_server_name(&"x".repeat(101)).is_err());
-    assert_eq!(
-        validate_server_name("  Nightshift  ").unwrap(),
-        "Nightshift"
-    );
-
     assert_eq!(validate_nickname("   ").unwrap(), None);
     assert_eq!(validate_nickname("  Mika  ").unwrap(), Some("Mika".into()));
     assert!(validate_nickname(&"n".repeat(33)).is_err());
@@ -381,7 +374,7 @@ fn account_labels_and_popover_render(cx: &mut TestAppContext) {
 fn join_create_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
     setup_app(cx);
 
-    // Join / Create server dialog
+    // Join server dialog
     let (join, cx) = cx.add_window_view(|window, cx| {
         JoinServerDialog::new(JoinServerModel::default(), window, cx)
     });
@@ -417,18 +410,6 @@ fn join_create_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
     assert_eq!(
         join_events.borrow().last(),
         Some(&JoinServerEvent::JoinInvite("nightshift".into()))
-    );
-
-    cx.update(|window, cx| {
-        join.update(cx, |d, cx| {
-            d.set_busy(false, cx);
-            d.set_server_name_text("Pixel Studio", window, cx);
-            d.create_server(cx);
-        });
-    });
-    assert_eq!(
-        join_events.borrow().last(),
-        Some(&JoinServerEvent::CreateServer("Pixel Studio".into()))
     );
 
     // Leave server dialog

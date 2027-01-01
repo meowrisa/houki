@@ -458,7 +458,7 @@ pub async fn load_favorite_gifs(session: &Session) -> Result<Vec<FavoriteGif>, E
     guard_rejection(session, session.favorite_gifs().await)
 }
 
-// Server join, create, leave & invites.
+// Server join, leave & invites.
 
 pub async fn preview_invite(session: &Session, input: &str) -> Result<InviteInfo, Error> {
     guard_rejection(session, session.invite(input).await)
@@ -474,10 +474,6 @@ pub async fn create_invite(session: &Session, channel_id: &str) -> Result<String
 
 pub async fn revoke_invite(session: &Session, code: &str) -> Result<(), Error> {
     guard_rejection(session, session.revoke_invite(code).await)
-}
-
-pub async fn create_server(session: &Session, name: &str) -> Result<Value, Error> {
-    guard_rejection(session, session.create_guild(name).await)
 }
 
 pub async fn leave_server(session: &Session, guild_id: &str) -> Result<(), Error> {
