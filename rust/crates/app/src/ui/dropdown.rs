@@ -86,6 +86,21 @@ impl Dropdown {
         self.focus = self.focus.clone().tab_stop(!disabled);
         self
     }
+    /// Replaces the entries without closing an open list. The highlight stays on its entry.
+    pub fn set_items(
+        &mut self,
+        items: impl IntoIterator<Item = impl Into<SharedString>>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let marked = self.items.get(self.highlighted).cloned();
+        self.items = items.into_iter().map(Into::into).collect();
+        self.selected = selected.min(self.items.len().saturating_sub(1));
+        self.highlighted = marked
+            .and_then(|marked| self.items.iter().position(|item| *item == marked))
+            .unwrap_or(self.selected);
+        cx.notify();
+    }
     pub fn item(&self, index: usize) -> Option<&SharedString> {
         self.items.get(index)
     }
