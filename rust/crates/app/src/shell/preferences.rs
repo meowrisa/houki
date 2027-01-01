@@ -93,7 +93,7 @@ const SOUNDS: [(SoundKind, &str, Cue); 6] = [
     (SoundKind::Join, "Join sound", Cue::Join),
     (SoundKind::Leave, "Leave sound", Cue::Leave),
     (SoundKind::Disconnect, "Disconnect sound", Cue::Disconnect),
-    (SoundKind::Call, "Incoming call", Cue::Incoming),
+    (SoundKind::Call, "Call sounds", Cue::Incoming),
 ];
 
 impl SoundKind {
@@ -1964,6 +1964,7 @@ impl Render for Preferences {
                                             .debug_selector(move || cue.name().into())
                                             .child(
                                                 Button::new(test_id, "Test")
+                                                    .tooltip(format!("Play: {}", cue.label()))
                                                     .compact()
                                                     .min_width(px(40.))
                                                     .height(px(26.))
