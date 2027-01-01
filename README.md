@@ -18,11 +18,23 @@
 
 Houki is a lightweight, native client for Discord written in Rust. 
 
+## Install and update
+
+Choose a package from [Releases](https://github.com/meowrisa/houki/releases). Apart from the Nix build, Houki contacts GitHub at startup to check for a newer version, which you can turn off under Preferences > General. You choose when to install an update.
+
+- **Windows installer** — Run `houki-<version>-win-x64-setup.exe`. It installs for your account under `%LOCALAPPDATA%\Programs\Houki` by default, adds a Start menu shortcut and offers a desktop shortcut. Updates run the installer silently in the same folder and restart Houki. Uninstalling keeps your settings and saved accounts in `%LOCALAPPDATA%\aaacord-rust-dev`.
+- **Windows portable** — Extract `houki-<version>-win-x64.zip` into a writable folder and run `houki.exe`. Updates use the ZIP to replace the packaged files in that folder. The app stays portable.
+- **Linux AppImage** — Make `houki-<version>-x86_64.AppImage` executable with `chmod +x` and run it. Keep it in a writable directory so Houki can replace the AppImage in place.
+- **Nix** — Run `nix run github:meowrisa/houki`. Nix manages updates. This build never self-updates.
+
+Before installing an update, Houki checks the download against `SHA256SUMS.txt` from the same release. This detects corruption and mismatched files. It does not protect against someone who controls the GitHub account or the release, who could replace a download and its checksum together. The builds are not code-signed, so Windows SmartScreen may warn when you run one.
+
 ## Build (Windows)
 
 ### Prerequisites
 
 - **Rust toolchain** supporting **edition 2024** (`resolver = "3"` in `rust/Cargo.toml`)
+- **NSIS 3** for the installer. Put `makensis.exe` on `PATH` or install NSIS in its default Program Files directory. Omit this dependency with `-SkipInstaller`.
 - **Visual Studio 2022 C++ Build Tools** with **CMake** (used to build `libopus` via `opusic-sys`)
   - Note: `rust/build.ps1` automatically checks the standard VS 2022 Build Tools CMake path if `CMAKE` is not already set.
 - **`libdave.dll` v1.3.0** (Discord's official DAVE binary, loaded dynamically by `aaacord-voice`):
@@ -51,6 +63,7 @@ Available flags in `rust/build.ps1`:
 | `-AllowDownload` | Download and checksum-verify `discord/libdave` v1.3.0 if missing (offline by default). |
 | `-SkipTests` | Skip `cargo test --workspace`. |
 | `-SkipBenchmark` | Skip running the packaged `houki.exe --bench` smoke benchmark. |
+| `-SkipInstaller` | Build the unpacked folder and portable ZIP without running NSIS. |
 | `-SkipGuardrails` | Skip benchmark guardrail checks (startup, warm tab switch, idle CPU, private memory). |
 | `-StrictGuardrails` | Fail the build instead of warning if any benchmark guardrail is exceeded. |
 | `-OutputDirectory <path>` | Output directory for the unpacked package (default: `rust/artifacts/houki`). |
@@ -59,7 +72,8 @@ Available flags in `rust/build.ps1`:
 
 The script builds `houki.exe` in release mode, runs the workspace tests and optional benchmark, copies the unpacked build to `rust/artifacts/houki/` (or `-OutputDirectory`), and creates:
 
-- `rust/artifacts/houki-<version>-win-x64.zip` (currently `houki-0.2.0-win-x64.zip`)
+- `rust/artifacts/houki-<version>-win-x64-setup.exe` (per-user installer)
+- `rust/artifacts/houki-<version>-win-x64.zip` (portable archive)
 
 Archive contents:
 
@@ -98,7 +112,7 @@ nix develop              # cargo run, cargo test --workspace
 nix develop .#windows    # cargo build --release -p aaacord, for Windows
 ```
 
-`nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip`. It uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
+`nix build .#windows` cross-compiles the Windows installer and portable ZIP into `result/` using LLVM-MinGW and Rust's `gnullvm` target. Both contain the same payload as the native Windows build. The release workflow builds Windows packages with `rust/build.ps1`, runs the workspace tests and skips the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
 
 ## Usage
 
