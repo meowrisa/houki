@@ -129,6 +129,7 @@ FunctionEnd
   !insertmacro ${action} "licenses\mlspp.txt"
   !insertmacro ${action} "licenses\nlohmann-json.txt"
   !insertmacro ${action} "licenses\twemoji.txt"
+  !insertmacro ${action} "licenses\discord-emoji.txt"
   !insertmacro ${action} "Uninstall.exe"
   !insertmacro ${action} "houki.exe"
 !macroend
@@ -204,6 +205,7 @@ Section "Houki (required)" SecMain
   File "${SOURCE_DIR}\licenses\mlspp.txt"
   File "${SOURCE_DIR}\licenses\nlohmann-json.txt"
   File "${SOURCE_DIR}\licenses\twemoji.txt"
+  File "${SOURCE_DIR}\licenses\discord-emoji.txt"
 
   SetOutPath "$INSTDIR"
   WriteUninstaller "${STAGE}\Uninstall.exe"
