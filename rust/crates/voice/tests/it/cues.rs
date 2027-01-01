@@ -280,11 +280,11 @@ fn pack_levels_duration_and_identity() {
             let samples = pcm.samples;
             let ms = samples.len() * 1000 / pcm.rate as usize;
             let range = match cue {
-                Cue::Incoming | Cue::Outgoing if houki => 850..=2500,
-                Cue::Incoming | Cue::Outgoing => 1000..=2500,
-                Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => 70..=250,
-                Cue::Ping | Cue::Mention => 100..=600,
-                _ => 100..=800,
+                // A ring repeats every 3 seconds and needs a pause in between.
+                Cue::Incoming | Cue::Outgoing => 1300..=2700,
+                Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => 160..=360,
+                Cue::Ping | Cue::Mention => 240..=850,
+                _ => 320..=1050,
             };
             assert!(range.contains(&ms), "{pack:?} {cue:?}: {ms}");
             assert_eq!((samples[0], samples[samples.len() - 1]), (0, 0));
@@ -312,13 +312,13 @@ fn pack_levels_duration_and_identity() {
             }
         }
     }
-    // All eleven full-volume WAVs, in Cue::ALL order, before packs were added.
+    // All eleven full-volume Houki WAVs, in Cue::ALL order.
     assert_eq!(
         original.finalize().as_slice(),
         &[
-            0x58, 0xf8, 0x9d, 0x47, 0xb0, 0x19, 0xc4, 0x63, 0x67, 0xd7, 0x68, 0x48, 0x66, 0x25,
-            0xa2, 0x7d, 0xd4, 0x4c, 0x0b, 0x2e, 0x27, 0x30, 0xe1, 0xc5, 0xce, 0x7b, 0xf5, 0xb0,
-            0xce, 0x5c, 0xa3, 0x07
+            0xda, 0x9b, 0xb4, 0xcb, 0x03, 0xa9, 0x61, 0x6e, 0xe6, 0x0d, 0x29, 0x97, 0x15, 0x0c,
+            0x90, 0x24, 0xf1, 0xba, 0xcf, 0xe9, 0x0d, 0xdc, 0xbc, 0x4b, 0x08, 0x86, 0xaf, 0x06,
+            0xe2, 0xd5, 0x1d, 0x7b
         ]
     );
 }
