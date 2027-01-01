@@ -240,7 +240,7 @@ fn commands_that_fail_to_load_are_not_asked_for_at_every_key(cx: &mut TestAppCon
     composer(&shell, TEST_CHAN_GENERAL, cx);
     cx.simulate_input("/");
     wait_until(&store, cx, |cx| {
-        notice(&store, cx) == "Could not load commands."
+        notice(&store, cx) == "Couldn’t load commands."
     });
     let count = || {
         (http.requests().iter())

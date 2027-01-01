@@ -111,7 +111,7 @@ pub(super) fn monitors() -> Result<Vec<Monitor>, MediaError> {
         )
     };
     if !ok.as_bool() {
-        return Err(fail("The displays could not be listed."));
+        return Err(fail("Couldn’t list displays."));
     }
     Ok(handles.into_iter().filter_map(monitor).collect())
 }
@@ -223,7 +223,7 @@ pub(super) fn windows() -> Result<Vec<Window>, MediaError> {
     let mut handles: Vec<isize> = Vec::new();
     // SAFETY: the callback only runs during this call.
     unsafe { EnumWindows(Some(collect_window), LPARAM((&raw mut handles) as isize)) }
-        .map_err(|_| fail("The windows could not be listed."))?;
+        .map_err(|_| fail("Couldn’t list windows."))?;
     Ok(handles.into_iter().map(|h| describe(hwnd(h))).collect())
 }
 

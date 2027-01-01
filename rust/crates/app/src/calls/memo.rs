@@ -25,11 +25,10 @@ pub const LIMIT: Duration = Duration::from_secs(90);
 /// The name Discord shows for a recorded voice message.
 pub const FILE_NAME: &str = "voice-message.ogg";
 
-const INTRO: &str =
-    "Record up to 90 seconds with your chosen microphone. Review the audio before attaching it.";
-const TOO_SHORT: &str = "Could not prepare a memo. Record at least 0.2 seconds.";
-const GONE: &str = "The original channel is no longer available for this memo.";
-const HIDDEN: &str = "Recording stopped because the panel was closed.";
+const INTRO: &str = "Record up to 90 seconds with your selected mic. Preview before attaching.";
+const TOO_SHORT: &str = "Couldn’t prepare the memo. Record at least 0.2 seconds.";
+const GONE: &str = "The original channel is unavailable.";
+const HIDDEN: &str = "Recording stopped when the panel closed.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemoEvent {
@@ -198,7 +197,7 @@ impl MemoPanel {
                 .snapshot()
                 .call
                 .is_some()
-                .then_some("Leave voice before recording a separate memo.")
+                .then_some("Leave voice before recording a memo.")
         })
     }
 
@@ -369,15 +368,11 @@ impl MemoPanel {
                     .snapshot()
                     .recording_since
                     .map_or(0, |since| since.elapsed().as_secs().min(LIMIT.as_secs()));
-                format!(
-                    "Recording microphone   ·   {seconds} / {} s",
-                    LIMIT.as_secs()
-                )
-                .into()
+                format!("Recording   ·   {seconds} / {} s", LIMIT.as_secs()).into()
             }
             MemoState::Preparing => "Preparing voice memo…".into(),
             MemoState::Ready(memo) => format!(
-                "{:.1} s   ·   Opus   ·   {:.1} KiB\nAttach to the draft, then press Send when ready.",
+                "{:.1} s   ·   Opus   ·   {:.1} KiB\nAttach the memo, then press Send.",
                 memo.seconds,
                 memo.data.len() as f64 / 1024.
             )

@@ -61,14 +61,14 @@ pub fn physical() -> KeyProbe {
     })
 }
 
-/// What to say under "Push to talk in background" on this desktop, if anything.
+/// What to say under "Push to talk in the background" on this desktop, if anything.
 #[cfg(target_os = "linux")]
 pub fn background_note(on: bool) -> Option<String> {
     use aaacord_session::calls::keyboard::{self, Background};
     if !keyboard::is_wayland() {
         // XWayland shows an X client only the keys of X windows.
         let xwayland = on && std::env::var_os("WAYLAND_DISPLAY").is_some();
-        return xwayland.then(|| "Only sees keys pressed in X11 apps here.".into());
+        return xwayland.then(|| "Background push to talk works only in X11 apps.".into());
     }
     match &*keyboard::background().borrow() {
         Background::Unavailable(why) => Some(why.clone()),

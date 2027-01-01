@@ -729,7 +729,7 @@ fn invite_cards_cover_all_button_states_and_refresh_selectively(cx: &mut TestApp
     fixture.cx.run_until_parked();
     assert_eq!(
         notices.borrow().as_slice(),
-        ["Activity invites require a live Discord account."]
+        ["Activity invites are unavailable in the demo."]
     );
 }
 

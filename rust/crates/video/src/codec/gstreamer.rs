@@ -226,7 +226,7 @@ impl Encoder {
             self.colour,
             &mut self.nv12,
         ) {
-            return Err(fail("The picture does not match the encoder size."));
+            return Err(fail("The frame size doesn’t match the encoder settings."));
         }
         // GStreamer starts each NV12 row on a multiple of four bytes.
         let stride = width.next_multiple_of(4);
@@ -264,7 +264,7 @@ impl Encoder {
         let key = h264::contains_unit(&data, 5);
         let data = if key && !described {
             if self.header.is_empty() {
-                return Err(fail("The encoder did not describe its stream."));
+                return Err(fail("The encoder didn’t provide stream details."));
             }
             [&self.header[..], &data].concat()
         } else {
@@ -285,7 +285,7 @@ impl VideoEncoder for Encoder {
         if !(self.width..=self.width + 1).contains(&picture.width)
             || !(self.height..=self.height + 1).contains(&picture.height)
         {
-            return Err(fail("The picture does not match the encoder size."));
+            return Err(fail("The frame size doesn’t match the encoder settings."));
         }
         let key = key || std::mem::take(&mut self.force_next);
         self.submit(picture, key)?;

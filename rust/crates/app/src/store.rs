@@ -1019,10 +1019,7 @@ impl Store {
         if let Err(TransportGuardError::OfflineRefused) =
             self.bridge.send_draft(room_id.clone(), draft)
         {
-            self.live.last_notice = Some((
-                "Network access is disabled in offline mode.".to_owned(),
-                true,
-            ));
+            self.live.last_notice = Some(("Unavailable in the demo.".to_owned(), true));
             cx.emit(StoreEvent::LiveStatus);
         }
     }
@@ -1067,7 +1064,7 @@ impl Store {
     /// Sends an invite or a request to join, once the first send of the session was allowed.
     pub fn live_send_activity(&mut self, send: ActivitySend, cx: &mut Context<Self>) -> bool {
         if self.workspace.is_demo() || self.bridge.is_offline() {
-            self.tell("Activity invites require a live Discord account.", true, cx);
+            self.tell("Activity invites are unavailable in the demo.", true, cx);
             return false;
         }
         if !self.bridge.first_send_confirmed() {
@@ -1500,7 +1497,7 @@ impl Store {
             return;
         };
         if self.workspace.is_demo() || self.bridge.is_offline() {
-            self.tell("Commands are unavailable in local demo.", true, cx);
+            self.tell("Commands are unavailable in the demo.", true, cx);
             return;
         }
         let nonce = new_interaction_nonce();
@@ -1513,7 +1510,7 @@ impl Store {
             nonce: nonce.clone(),
         });
         if sent.is_err() {
-            self.tell("Live updates are not connected.", true, cx);
+            self.tell("Live updates disconnected.", true, cx);
             return;
         }
         let pending = &mut self.live.commands.pending;
@@ -1657,21 +1654,21 @@ impl Store {
         self.live.jump = None;
         let live = !self.workspace.is_demo() && self.controller_state() == ControllerState::Live;
         let Some(room) = self.workspace.room(room_id) else {
-            self.tell("That channel is not available to this account.", true, cx);
+            self.tell("This account can’t access that channel.", true, cx);
             return;
         };
         if room.message(message).is_none() {
             if self.workspace.is_demo() {
-                self.tell("That message is no longer in this demo.", true, cx);
+                self.tell("That message is missing from this demo.", true, cx);
                 return;
             }
             if !live {
-                self.tell("Connect to Discord to load that message.", true, cx);
+                self.tell("Connect to load that message.", true, cx);
                 return;
             }
             let busy = room.loading;
             self.live.jump = Some((room_id.clone(), message.clone()));
-            self.tell("Loading message and nearby history…", false, cx);
+            self.tell("Loading surrounding messages…", false, cx);
             if !busy {
                 self.load_around(room_id, message, cx);
             }
@@ -2252,7 +2249,10 @@ impl Store {
                             room.restore_draft(d);
                         }
                         self.live.last_notice = Some((
-                            format!("Rate limited; retry in {}s.", retry_after.as_secs().max(1)),
+                            format!(
+                                "Too many requests. Retry in {}s.",
+                                retry_after.as_secs().max(1)
+                            ),
                             true,
                         ));
                         cx.emit(StoreEvent::Composer(room_id));
@@ -2277,10 +2277,7 @@ impl Store {
                         cx.emit(StoreEvent::Composer(room_id));
                     }
                     SendOutcome::Offline => {
-                        self.live.last_notice = Some((
-                            "Network access is disabled in offline mode.".to_owned(),
-                            true,
-                        ));
+                        self.live.last_notice = Some(("You’re offline.".to_owned(), true));
                         cx.emit(StoreEvent::LiveStatus);
                     }
                 }
@@ -2298,7 +2295,7 @@ impl Store {
                 cx.emit(StoreEvent::LiveStatus);
             }
             BridgeEvent::OfflineRefused { operation } => {
-                self.live.last_notice = Some((format!("Offline mode refused {operation}."), true));
+                self.live.last_notice = Some((format!("Unavailable offline ({operation})."), true));
                 cx.emit(StoreEvent::LiveStatus);
             }
             BridgeEvent::EmailAuthResult {
@@ -2409,7 +2406,7 @@ impl Store {
                     }
                     None => {
                         state.failed.insert(guild_id, Instant::now());
-                        self.tell("Could not load commands.", true, cx);
+                        self.tell("Couldn’t load commands.", true, cx);
                     }
                 }
             }

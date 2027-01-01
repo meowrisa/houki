@@ -1335,7 +1335,7 @@ impl Shell {
                     if this.store.read(cx).room(&id).is_some() {
                         this.open(id, cx);
                     } else {
-                        this.tell("That channel is not available to this account.", cx);
+                        this.tell("This account can’t access that channel.", cx);
                     }
                 }
                 _ => {}
@@ -1625,7 +1625,7 @@ impl Shell {
         let c = theme(cx).colors;
         let store = self.store.read(cx);
         let text: SharedString = match store.workspace().current() {
-            Some(page) => format!("{} is not ported yet.", page.label()).into(),
+            Some(page) => format!("{} isn’t available yet.", page.label()).into(),
             None => {
                 let chord = aaacord_state::shortcuts::Action::Switch.chord(store.settings());
                 format!("Open a channel or direct message with {chord}").into()

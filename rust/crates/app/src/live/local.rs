@@ -770,7 +770,7 @@ impl Local {
             } => {
                 if self.server.is_none() {
                     self.notice(
-                        "Turn on activity sharing in Preferences, under Privacy, to join games.",
+                        "To join games, turn on activity sharing in Preferences → Privacy.",
                         true,
                     );
                     return (None, false);
@@ -865,7 +865,7 @@ impl Local {
             })
             .cloned();
         let Some(own) = own else {
-            self.notice("There is nothing to invite to right now.", true);
+            self.notice("No activity available for invites.", true);
             return;
         };
         let kind = if own.is_spotify() {
@@ -943,7 +943,7 @@ impl Local {
             })
             .map(|activity| activity.party_id.to_string());
         let (Some(party), Some(session)) = (party, controller.session().cloned()) else {
-            self.notice("This game can’t be joined any more.", true);
+            self.notice("You can’t join this game anymore.", true);
             return;
         };
         if let Some(room) = crate::members::direct_message(workspace, &user) {
@@ -974,7 +974,7 @@ impl Local {
                 });
                 self.send_ask(controller, workspace).await;
             }
-            None => self.notice("Couldn’t open a direct message to ask.", true),
+            None => self.notice("Couldn’t open a DM to ask to join.", true),
         }
     }
 

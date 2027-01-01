@@ -114,7 +114,7 @@ impl Encoder {
 
     pub fn hardware(settings: EncoderSettings) -> Result<Self, MediaError> {
         check(settings)?;
-        let mut last = fail("No hardware H.264 encoder was found.");
+        let mut last = fail("No hardware H.264 encoder found.");
         let apartment = Apartment::media()?;
         for activate in hardware_activations() {
             // SAFETY: activating a transform the system just listed.
@@ -155,7 +155,7 @@ impl Encoder {
                 return Ok(self);
             }
         }
-        Err(fail("The hardware H.264 encoder produced nothing."))
+        Err(fail("The hardware H.264 encoder produced no output."))
     }
 
     fn configure(
@@ -306,7 +306,7 @@ impl Encoder {
                         self.read_header();
                     }
                     if !h264::contains_unit(&self.header, 7) {
-                        return Err(fail("The encoder did not describe its stream."));
+                        return Err(fail("The encoder didn’t provide stream details."));
                     }
                     [
                         h264::tagged(self.header.clone(), self.colour.bt709, self.colour.full),
@@ -376,7 +376,7 @@ impl Encoder {
             if key {
                 self.api
                     .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32))
-                    .map_err(|e| os_error("A keyframe could not be requested.", &e))?;
+                    .map_err(|e| os_error("Couldn’t request a keyframe.", &e))?;
             }
             self.transform
                 .ProcessInput(self.ids.0, &sample, 0)
@@ -393,7 +393,7 @@ impl Encoder {
                     return Ok(());
                 }
             }
-            return Err(fail("The video codec did not finish the frame."));
+            return Err(fail("The video codec didn’t finish the frame."));
         }
         let start = Instant::now();
         loop {
@@ -437,7 +437,7 @@ impl VideoEncoder for Encoder {
         if !(self.width..=self.width + 1).contains(&picture.width)
             || !(self.height..=self.height + 1).contains(&picture.height)
         {
-            return Err(fail("The picture does not match the encoder size."));
+            return Err(fail("The frame size doesn’t match the encoder settings."));
         }
         let key = key || std::mem::take(&mut self.force_next);
         self.step(picture, key)?;
@@ -457,7 +457,7 @@ impl VideoEncoder for Encoder {
             self.api
                 .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
         }
-        .map_err(|e| os_error("The bitrate could not be changed.", &e))
+        .map_err(|e| os_error("Couldn’t change the bitrate.", &e))
     }
 }
 

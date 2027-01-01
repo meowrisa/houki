@@ -1537,11 +1537,6 @@ async fn actions_history_bookmarks_friends_threads_and_servers() {
             FakeReply::Ok(200, json!([{"id": OTHER_ID, "type": 1, "user": {"id": OTHER_ID, "username": "bob", "global_name": "Bob"}}]).to_string())
         } else if path.contains("/threads/active") {
             FakeReply::Ok(200, json!({"threads": [{"id": THREAD_ID, "type": 11, "name": "t1", "parent_id": CHAN_GENERAL, "guild_id": GUILD_ID, "thread_metadata": {"archived": false, "locked": false}}]}).to_string())
-        } else if path.ends_with("/guilds") && req.method == Method::Post {
-            FakeReply::Ok(
-                200,
-                json!({"id": GUILD_ID, "name": "New Guild"}).to_string(),
-            )
         } else if path.contains("/settings-proto/2") {
             FakeReply::Ok(200, json!({"settings": ""}).to_string())
         } else if path.contains("/messages/pins") && req.method == Method::Get {
@@ -1580,11 +1575,6 @@ async fn actions_history_bookmarks_friends_threads_and_servers() {
         .await
         .expect("pins");
     assert!(pins.items.is_empty());
-
-    let guild = actions::create_server(&session, "New Guild")
-        .await
-        .expect("create server");
-    assert_eq!(guild["id"], json!(GUILD_ID));
 
     let favs = actions::load_frecency_settings(&session)
         .await
@@ -1960,7 +1950,7 @@ async fn convert_upload_disk_file_and_modified_file_rejection() {
     assert!(matches!(
         convert_upload(&stale_upload),
         Err(aaacord_net::error::Error::Invalid(
-            "An attachment changed. Remove it and select it again."
+            "An attachment changed. Remove it and choose it again."
         ))
     ));
 }

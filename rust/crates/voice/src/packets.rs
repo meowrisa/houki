@@ -38,7 +38,7 @@ pub enum PacketError {
     Expired,
     #[error("Invalid voice discovery response.")]
     Discovery,
-    #[error("Voice packet could not be built.")]
+    #[error("Couldn’t build the voice packet.")]
     Encode,
     #[error("No random numbers available.")]
     Random,

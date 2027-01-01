@@ -98,25 +98,10 @@ impl Error {
             Self::SessionRejected(rejection) => rejection.message().into(),
             Self::RateLimited { .. } => SLOW_DOWN.into(),
             _ => match self.status() {
-                Some(404) => "This invite is invalid or has expired.",
+                Some(404) => "This invite is invalid or expired.",
                 Some(403) => "You can’t join this server.",
                 Some(400) => "Discord declined this invite.",
                 _ => "Couldn’t reach Discord. Try again.",
-            }
-            .into(),
-        }
-    }
-
-    /// Text for creating a server.
-    pub fn create_guild_message(&self) -> String {
-        match self {
-            Self::Invalid(message) => (*message).into(),
-            Self::SessionRejected(rejection) => rejection.message().into(),
-            Self::RateLimited { .. } => SLOW_DOWN.into(),
-            _ => match self.status() {
-                Some(400) => "Discord declined this server name.",
-                Some(403) => "You can’t create a server with this account.",
-                _ => "Couldn’t create the server. Try again.",
             }
             .into(),
         }
@@ -129,7 +114,7 @@ impl Error {
             Self::RateLimited { .. } => SLOW_DOWN.into(),
             _ => match self.status() {
                 Some(403) => "You don’t have permission for this action.",
-                Some(404) => "The server, channel or invite is no longer available.",
+                Some(404) => "Server, channel or invite unavailable.",
                 _ => "Couldn’t complete the action. Check Discord before trying again.",
             }
             .into(),
@@ -141,7 +126,7 @@ fn status_message(status: u16) -> &'static str {
     match status {
         400 => "Request declined. Check Discord for details.",
         403 => "You don’t have access.",
-        404 => "The channel or message is no longer available.",
+        404 => "Channel or message unavailable.",
         413 => "The upload exceeds Discord’s limit.",
         _ => "Discord couldn’t complete the request.",
     }
@@ -152,7 +137,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Invalid(message) => message,
             Self::Ended => "Session closed.",
-            Self::NotConnected => "Live updates are not connected.",
+            Self::NotConnected => "Live updates disconnected.",
             Self::RateLimited { .. } => SLOW_DOWN,
             Self::SessionRejected(rejection) => rejection.message(),
             Self::Rejected { status, .. } | Self::Uncertain(Uncertain::Status(status)) => {

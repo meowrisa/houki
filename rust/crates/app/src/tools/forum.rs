@@ -121,11 +121,11 @@ pub fn validate_new_post(name: &str, message: &str, tags: &[Id]) -> Option<&'sta
     if name.is_empty() {
         Some("Enter a post title.")
     } else if name.chars().count() > MAX_THREAD_NAME_LEN {
-        Some("Post titles can be up to 100 characters.")
+        Some("Limit the title to 100 characters.")
     } else if message.is_empty() {
-        Some("Enter a starter message for the post.")
+        Some("Enter a starter message.")
     } else if message.chars().count() > MAX_STARTER_MESSAGE_LEN {
-        Some("Enter a starter message up to 2,000 characters.")
+        Some("Limit the starter message to 2,000 characters.")
     } else if tags.len() > MAX_FORUM_TAGS {
         Some("Choose up to 5 tags.")
     } else {
@@ -895,7 +895,7 @@ impl Render for ForumView {
                             .height(px(28.))
                             .disabled(!self.model.can_post)
                             .tooltip(if self.model.can_post {
-                                "Create a new post"
+                                "Create a post"
                             } else {
                                 "You don’t have permission to post here."
                             })

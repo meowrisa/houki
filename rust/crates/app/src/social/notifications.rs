@@ -599,7 +599,7 @@ impl Render for NotificationsView {
                         let empty = match (self.tab, filtered) {
                             (_, false) if favorites_only => "Nothing from your favorite servers.",
                             (_, true) => "No matching notifications.",
-                            (NotificationsTab::ForYou, false) => "You're all caught up.",
+                            (NotificationsTab::ForYou, false) => "You’re all caught up.",
                             (NotificationsTab::Broad, false) => {
                                 "No @everyone, @here or role mentions."
                             }

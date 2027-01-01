@@ -95,7 +95,7 @@ pub fn outgoing_allowed_mentions(text: &str) -> Value {
 
 /// Converts a staged state [`Upload`] into a network [`NetUpload`].
 pub fn convert_upload(upload: &Upload) -> Result<NetUpload, Error> {
-    const CHANGED: Error = Error::Invalid("An attachment changed. Remove it and select it again.");
+    const CHANGED: Error = Error::Invalid("An attachment changed. Remove it and choose it again.");
     let mut converted = match &upload.source {
         UploadSource::File { path, modified } => {
             let file = NetUpload::file(path)?;
@@ -561,7 +561,7 @@ impl SendPipeline {
                 }
             }
             Err(Error::NotConnected) => SendOutcome::Invalid {
-                message: "Live updates are not connected.",
+                message: "Live updates disconnected.",
                 restored: false,
             },
             Err(Error::Ended) => SendOutcome::Invalid {

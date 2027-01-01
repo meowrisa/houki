@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OpusError {
-    #[error("Could not initialize Opus.")]
+    #[error("Couldn’t start Opus.")]
     Init,
     #[error("Opus rejected the audio.")]
     Codec,

@@ -54,10 +54,10 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 /// The name of our desktop file.
 const APP_ID: &str = "houki";
-const MISSING: &str = "This desktop has no global shortcuts portal.";
-const FAILED: &str = "The desktop couldn’t set up global shortcuts.";
-const REFUSED: &str = "The desktop didn’t allow the shortcut.";
-const LOST: &str = "The desktop ended the shortcut.";
+const MISSING: &str = "Global shortcuts portal unavailable.";
+const FAILED: &str = "Your desktop couldn’t set up global shortcuts.";
+const REFUSED: &str = "Your desktop blocked the shortcut.";
+const LOST: &str = "Your desktop ended the shortcut.";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Wanted {

@@ -29,12 +29,12 @@ const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
 
-const NO_PORTAL: &str = "Screen sharing needs xdg-desktop-portal with screen cast support.";
+const NO_PORTAL: &str = "Screen sharing needs xdg-desktop-portal with screencast support.";
 const NO_PLUGIN: &str = "Install the GStreamer PipeWire plugin (gst-plugin-pipewire) to share.";
-const CANCELLED: &str = "Nothing was chosen to share.";
-const REFUSED: &str = "Your desktop couldn't share the screen.";
-const STOPPED: &str = "Screen sharing was stopped.";
-const UNREADABLE: &str = "Couldn't read the shared screen.";
+const CANCELLED: &str = "Nothing selected to share.";
+const REFUSED: &str = "Your desktop couldn’t share the screen.";
+const STOPPED: &str = "Screen sharing stopped.";
+const UNREADABLE: &str = "Couldn’t read the shared screen.";
 
 /// `AvailableSourceTypes` and `AvailableCursorModes` bits.
 const MONITOR: u32 = 1;

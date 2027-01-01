@@ -343,9 +343,6 @@ pub enum BridgeCmd {
     AcceptInvite {
         input: String,
     },
-    CreateServer {
-        name: String,
-    },
     LeaveServer {
         guild_id: Id,
     },
@@ -389,7 +386,7 @@ pub struct SocialSnapshot {
     pub activity: Vec<ActivityHit>,
 }
 
-/// A server that was joined or created.
+/// A server that was joined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinedServer {
     pub name: String,
@@ -399,7 +396,6 @@ pub struct JoinedServer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinOutcome {
     Joined,
-    Created,
     /// The account was in it before.
     Already,
 }
@@ -513,7 +509,7 @@ pub enum BridgeEvent {
         code: String,
         result: Result<(), String>,
     },
-    /// The answer to joining or creating a server.
+    /// The answer to joining a server.
     ServerJoined(Result<JoinedServer, String>),
     NicknameSet {
         guild_id: Id,
@@ -1961,7 +1957,10 @@ async fn handle_command(
                 }
                 aaacord_session::MutationOutcome::RateLimited { retry_after, .. } => {
                     let _ = event_tx.send(BridgeEvent::Notice {
-                        text: format!("Rate limited; retry in {}s.", retry_after.as_secs().max(1)),
+                        text: format!(
+                            "Too many requests. Retry in {}s.",
+                            retry_after.as_secs().max(1)
+                        ),
                         is_error: true,
                     });
                 }
@@ -2106,7 +2105,7 @@ async fn handle_command(
                     return;
                 }
                 Err(aaacord_net::error::Error::Invalid(text)) => Some(text),
-                Err(_) => Some("Could not load that message. Check its channel permissions."),
+                Err(_) => Some("Couldn’t load the message. Check your channel permissions."),
             };
             let _ = event_tx.send(BridgeEvent::AroundLoaded {
                 room: Box::new(snapshot_room(room)),
@@ -2834,7 +2833,7 @@ async fn handle_command(
             };
             let error = result.as_ref().err().map(|err| match err {
                 aaacord_net::error::Error::RateLimited { .. } => err.to_string(),
-                _ => "Could not submit form.".to_owned(),
+                _ => "Couldn’t submit form.".to_owned(),
             });
             let _ = event_tx.send(BridgeEvent::ModalSent { nonce, error });
             if let Err(aaacord_net::error::Error::SessionRejected(rejection)) = result {
@@ -2845,7 +2844,7 @@ async fn handle_command(
             let Some(session) = controller.session().cloned() else {
                 let _ = event_tx.send(BridgeEvent::GifsLoaded {
                     query,
-                    result: Err("Sign in to Discord to use Discord GIFs.".into()),
+                    result: Err("Sign in to use Discord GIFs.".into()),
                 });
                 return;
             };
@@ -2864,9 +2863,9 @@ async fn handle_command(
                     return;
                 }
                 Err(aaacord_net::error::Error::RateLimited { .. }) => {
-                    Err("GIF service is rate limited. Try again shortly.".to_owned())
+                    Err("Too many GIF requests. Try again shortly.".to_owned())
                 }
-                Err(_) => Err("Could not load Discord GIFs.".to_owned()),
+                Err(_) => Err("Couldn’t load Discord GIFs.".to_owned()),
             };
             let _ = event_tx.send(BridgeEvent::GifsLoaded { query, result });
         }
@@ -2905,22 +2904,6 @@ async fn handle_command(
                     name: info.guild_name,
                 }),
                 Err(err) => Err(refusal(&err, "join a server", |err| err.invite_message())),
-            }));
-        }
-        BridgeCmd::CreateServer { name } => {
-            let result = match controller.session().cloned() {
-                Some(session) => actions::create_server(&session, &name).await,
-                None => Err(aaacord_net::error::Error::NotConnected),
-            };
-            let result = settle(controller, event_tx, result).await;
-            let _ = event_tx.send(BridgeEvent::ServerJoined(match result {
-                Ok(_) => Ok(JoinedServer {
-                    name,
-                    outcome: JoinOutcome::Created,
-                }),
-                Err(err) => Err(refusal(&err, "create a server", |err| {
-                    err.create_guild_message()
-                })),
             }));
         }
         BridgeCmd::LeaveServer { guild_id } => {

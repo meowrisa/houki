@@ -221,7 +221,7 @@ impl Composer {
                 if sent.is_none()
                     && let Some((dialog, _)) = &self.commands.modal
                 {
-                    dialog.update(cx, |dialog, cx| dialog.failed("Could not submit form.", cx));
+                    dialog.update(cx, |dialog, cx| dialog.failed("Couldn’t submit form.", cx));
                 }
                 self.commands.modal_nonce = sent;
             }

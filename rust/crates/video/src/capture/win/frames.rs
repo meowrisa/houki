@@ -80,9 +80,9 @@ fn refused(kind: CaptureKind, error: &windows::core::Error) -> MediaError {
     os_error(
         match kind {
             CaptureKind::Window => {
-                "Windows couldn't capture this window. It may be closing or protected."
+                "Windows couldn’t capture this window. It may be closing or protected."
             }
-            CaptureKind::Monitor => "Windows couldn't capture this display.",
+            CaptureKind::Monitor => "Windows couldn’t capture this display.",
         },
         error,
     )
@@ -103,7 +103,7 @@ impl Graphics {
                 GraphicsCaptureItem,
                 IGraphicsCaptureItemInterop,
             >()
-            .map_err(|e| os_error("Windows Graphics Capture isn't available on this PC.", &e))?;
+            .map_err(|e| os_error("Windows Graphics Capture isn’t available on this PC.", &e))?;
             match source.kind {
                 CaptureKind::Window => interop.CreateForWindow(hwnd(source.handle)),
                 CaptureKind::Monitor => interop.CreateForMonitor(hmonitor(source.handle)),

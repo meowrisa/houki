@@ -270,7 +270,7 @@ impl MediaPlayer {
         let reason = if self.failure.is_some() {
             return self.failure.clone();
         } else if self.setup.engine.is_none() {
-            "Video playback is not available."
+            "Video playback unavailable."
         } else {
             match &self.item.location {
                 Location::Local(path) if openable(path) => return None,

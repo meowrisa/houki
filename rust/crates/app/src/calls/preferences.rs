@@ -39,10 +39,10 @@ pub const TEST_LIMIT: Duration = Duration::from_secs(60);
 
 const SYSTEM_DEFAULT: &str = "System default";
 const UNAVAILABLE: &str = "Saved device unavailable";
-const TEST_IDLE: &str = "Listen locally through headphones. Nothing is sent.";
-const TEST_RUNNING: &str = "Listening locally · stops automatically after one minute";
+const TEST_IDLE: &str = "Use headphones for this local test. Nothing is sent.";
+const TEST_RUNNING: &str = "Testing locally · stops after one minute";
 const TEST_STOPPED: &str = "Microphone test stopped.";
-const TEST_FAILED: &str = "Test failed. Check device selection and microphone access.";
+const TEST_FAILED: &str = "Test failed. Check your devices and mic permissions.";
 const REFUSED: &str =
     "Use F2–F24, Ctrl, Shift, Right Alt, Caps Lock, Pause, Scroll Lock, Insert, Num 0, * or /.";
 
@@ -210,10 +210,7 @@ impl ChordCapture {
             return None;
         }
         if keys.len() > 4 {
-            return Some((
-                action,
-                Err("Use up to 4 keys for a multi-key shortcut.".into()),
-            ));
+            return Some((action, Err("Use up to 4 keys per shortcut.".into())));
         }
         Some((action, Ok(Chord::from_keys(&keys, mods))))
     }
@@ -416,7 +413,7 @@ impl VoicePreferences {
         }
         self.capturing = false;
         self.shortcut_capture.start(action);
-        self.feedback = "Press a shortcut, Backspace to clear, Escape to cancel.".into();
+        self.feedback = "Press a shortcut. Backspace clears it. Esc cancels.".into();
         window.focus(&self.shortcut_focus, cx);
         cx.notify();
     }
@@ -909,13 +906,13 @@ impl Render for VoicePreferences {
                 .child(field("Microphone", LABEL, self.lists.input.clone()))
                 .when(missing_input, |g| {
                     g.child(warning(
-                        "The saved microphone is unavailable. Choose another or reconnect it.",
+                        "Saved microphone unavailable. Reconnect it or choose another.",
                     ))
                 })
                 .child(field("Output", LABEL, self.lists.output.clone()))
                 .when(missing_output, |g| {
                     g.child(warning(
-                        "The saved playback device is unavailable. Choose another or reconnect it.",
+                        "Saved playback device unavailable. Reconnect it or choose another.",
                     ))
                 })
                 .child(field(
@@ -976,7 +973,7 @@ impl Render for VoicePreferences {
                                 Button::new("voice-capture", capture_label)
                                     .compact()
                                     .toggled(self.capturing)
-                                    .tooltip("Press the key to talk with. Escape cancels.")
+                                    .tooltip("Press your talk key. Esc cancels.")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.begin_capture(window, cx)
                                     })),
@@ -985,7 +982,7 @@ impl Render for VoicePreferences {
             ))
             .child(self.check(
                 "voice-background",
-                "Push to talk in background",
+                "Push to talk in the background",
                 audio.background_ptt,
                 |s, on| s.audio.background_ptt = on,
                 cx,
@@ -1019,7 +1016,7 @@ impl Render for VoicePreferences {
                     .w(form::slider_width(wide))
                     .child(widgets::meter(
                         "voice-threshold-level",
-                        "Input level against the threshold",
+                        "Input level and activation threshold",
                         level,
                         5.,
                         if level >= audio.threshold as u32 {
@@ -1211,9 +1208,8 @@ impl Render for VoicePreferences {
         for action in VOICE_KEYBINDS {
             let current = action.chord(&draft);
             let recording = self.shortcut_capture.active_action() == Some(action);
-            let mut hint = SharedString::from(
-                "Click to record a shortcut. Press Backspace to clear, Escape to cancel.",
-            );
+            let mut hint =
+                SharedString::from("Click to set a shortcut. Backspace clears it. Esc cancels.");
             let label = if recording {
                 SharedString::from("Press…")
             } else {

@@ -32,7 +32,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DaveError {
-    #[error("Voice needs libdave beside the app. Reinstall Houki.")]
+    #[error("Voice needs libdave in the app folder. Reinstall Houki.")]
     Missing,
     #[error("Discord voice requires DAVE v1.")]
     Incompatible,
@@ -50,7 +50,7 @@ pub enum DaveError {
     Transition,
     #[error("Missing DAVE transition.")]
     MissingTransition,
-    #[error("Could not initialize DAVE group.")]
+    #[error("Couldn’t set up the DAVE group.")]
     KeyPackage,
     #[error("DAVE epoch unavailable.")]
     Epoch,
@@ -58,11 +58,11 @@ pub enum DaveError {
     InvalidEpoch,
     #[error("Invalid screen source.")]
     VideoSource,
-    #[error("DAVE could not protect outgoing media.")]
+    #[error("DAVE couldn’t protect outgoing media.")]
     Encrypt,
     #[error("Early DAVE message.")]
     Early,
-    #[error("Voice group could not be verified.")]
+    #[error("Couldn’t verify the voice group.")]
     Unverified,
     #[error("Voice protection changed. Left the call.")]
     Downgrade,

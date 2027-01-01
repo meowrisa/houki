@@ -127,7 +127,7 @@ fn credential_and_mfa_validation() {
 }
 
 #[test]
-fn invite_code_and_server_validation() {
+fn invite_code_and_nickname_validation() {
     assert_eq!(parse_invite_code("abc123"), Some("abc123".into()));
     assert_eq!(
         parse_invite_code("https://discord.gg/cool-server_1"),
@@ -150,13 +150,6 @@ fn invite_code_and_server_validation() {
     assert_eq!(parse_invite_code("a"), None);
     assert_eq!(parse_invite_code("bad code!"), None);
     assert_eq!(parse_invite_code(&"a".repeat(301)), None);
-
-    assert!(validate_server_name("a").is_err());
-    assert!(validate_server_name(&"x".repeat(101)).is_err());
-    assert_eq!(
-        validate_server_name("  Nightshift  ").unwrap(),
-        "Nightshift"
-    );
 
     assert_eq!(validate_nickname("   ").unwrap(), None);
     assert_eq!(validate_nickname("  Mika  ").unwrap(), Some("Mika".into()));
@@ -363,13 +356,13 @@ fn account_labels_and_popover_render(cx: &mut TestAppContext) {
         notice: "".into(),
     };
     assert_eq!(signed_in.trigger_label(), "Rowan  ▾");
-    assert_eq!(signed_in.header_label(), "Currently signed in as Rowan");
+    assert_eq!(signed_in.header_label(), "Signed in as Rowan");
 
     let (menu, cx) = cx.add_window_view(|_, cx| AccountMenuPopover::new(signed_in.clone(), cx));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
         menu.read_with(cx, |m, _| m.model().header_label()),
-        "Currently signed in as Rowan"
+        "Signed in as Rowan"
     );
 
     let (dialog, cx) = cx.add_window_view(|_, cx| AccountsDialog::new(signed_in, cx));
@@ -378,10 +371,10 @@ fn account_labels_and_popover_render(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn join_create_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
+fn join_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
     setup_app(cx);
 
-    // Join / Create server dialog
+    // Join server dialog
     let (join, cx) = cx.add_window_view(|window, cx| {
         JoinServerDialog::new(JoinServerModel::default(), window, cx)
     });
@@ -417,18 +410,6 @@ fn join_create_leave_nickname_and_invite_dialogs(cx: &mut TestAppContext) {
     assert_eq!(
         join_events.borrow().last(),
         Some(&JoinServerEvent::JoinInvite("nightshift".into()))
-    );
-
-    cx.update(|window, cx| {
-        join.update(cx, |d, cx| {
-            d.set_busy(false, cx);
-            d.set_server_name_text("Pixel Studio", window, cx);
-            d.create_server(cx);
-        });
-    });
-    assert_eq!(
-        join_events.borrow().last(),
-        Some(&JoinServerEvent::CreateServer("Pixel Studio".into()))
     );
 
     // Leave server dialog

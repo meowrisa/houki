@@ -21,9 +21,9 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-const NO_SERVER: &str = "Couldn't reach the X server.";
-const NO_LIST: &str = "The displays could not be listed.";
-const NO_COMPOSITE: &str = "This X server can't capture single windows.";
+const NO_SERVER: &str = "Couldn’t reach the X server.";
+const NO_LIST: &str = "Couldn’t list displays.";
+const NO_COMPOSITE: &str = "This X server can’t capture individual windows.";
 /// The most windows looked at in one list.
 const MAX_WINDOWS: usize = 1024;
 

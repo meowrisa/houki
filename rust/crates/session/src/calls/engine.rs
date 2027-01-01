@@ -775,7 +775,7 @@ impl State {
         {
             // A restriction that cannot be delivered must not be ignored.
             diag::record(diag::Event::CallFault(CallFault::ControlLost));
-            self.failed("Lost the voice server connection. Rejoin to retry.".into());
+            self.failed("Lost connection to the voice server. Rejoin the call.".into());
         }
     }
 
@@ -869,7 +869,7 @@ impl State {
                 }
             }
             CallEvent::RingFailed => {
-                self.notice("Connected, but couldn’t ring the other participants.");
+                self.notice("Connected, but couldn’t ring the others.");
             }
             CallEvent::Ready | CallEvent::WaitingForPeers { .. } | CallEvent::Incoming(_) => {}
         }

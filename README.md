@@ -14,54 +14,51 @@
 
 > **Warning:** Houki is an unofficial, third-party client. Using it violates Discord's Terms of Service and may lead to account restriction, suspension, or permanent ban. Read [`docs/warnings.md`](docs/warnings.md) before signing in.
 
-## Overview
+## Features
 
-Houki is a lightweight, native client for Discord written in Rust. 
+- Tabs, split panes, server groups, and favorites
+- Markdown, threads, forums, pins, and search
+- Attachments, voice memos, slash commands, emoji, GIFs, and stickers
+- End-to-end encrypted voice, with push to talk, noise reduction, and a mixer
+- Go Live: share a screen or window with sound, or watch several streams at once
+- Rich presence, game invites, and Spotify listen along
+- Multiple accounts, friends, and profiles
+- Light and dark palettes, custom shortcuts, and notification sounds
+- Add-ons such as a message logger and custom backgrounds
 
 ## Build (Windows)
 
-### Prerequisites
+- Rust with edition 2024 support
+- Visual Studio 2022 C++ Build Tools with CMake for `libopus`
+- `assets/twemoji-17.0.3.zip` (included)
+- `libdave.dll` v1.3.0 from Discord
 
-- **Rust toolchain** supporting **edition 2024** (`resolver = "3"` in `rust/Cargo.toml`)
-- **Visual Studio 2022 C++ Build Tools** with **CMake** (used to build `libopus` via `opusic-sys`)
-  - Note: `rust/build.ps1` automatically checks the standard VS 2022 Build Tools CMake path if `CMAKE` is not already set.
-- **`libdave.dll` v1.3.0** (Discord's official DAVE binary, loaded dynamically by `aaacord-voice`):
-  - Either pass `-AllowDownload` to `rust/build.ps1` to download and SHA-256 verify `discord/libdave` v1.3.0 automatically, **or**
-  - Pre-place the verified archive contents at `.tools/dave-1.3.0/` (containing `bin/libdave.dll` and `licenses/{libdave,boringssl,mlspp,nlohmann-json}`) for offline builds.
-- **Twemoji archive** at `assets/twemoji-17.0.3.zip` (bundled into the package for emoji rendering).
+For an offline build, extract the verified libdave archive to `.tools/dave-1.3.0/`. Keep `bin/libdave.dll` and `licenses/{libdave,boringssl,mlspp,nlohmann-json}`.
 
-### Packaging command
-
-Run from the repository root:
+Run either command from the repository root.
 
 ```powershell
+# With libdave in place
 powershell -ExecutionPolicy Bypass -File rust/build.ps1
-```
 
-If `.tools/dave-1.3.0/bin/libdave.dll` is not already present, include `-AllowDownload`:
-
-```powershell
+# Download libdave if missing
 powershell -ExecutionPolicy Bypass -File rust/build.ps1 -AllowDownload
 ```
 
-Available flags in `rust/build.ps1`:
+The script looks for CMake in `CMAKE`, `PATH`, then Visual Studio Build Tools.
 
-| Flag | Description |
+| Flag | Effect |
 | --- | --- |
-| `-AllowDownload` | Download and checksum-verify `discord/libdave` v1.3.0 if missing (offline by default). |
+| `-AllowDownload` | Download libdave if missing and verify its SHA-256 checksum. |
 | `-SkipTests` | Skip `cargo test --workspace`. |
-| `-SkipBenchmark` | Skip running the packaged `houki.exe --bench` smoke benchmark. |
-| `-SkipGuardrails` | Skip benchmark guardrail checks (startup, warm tab switch, idle CPU, private memory). |
-| `-StrictGuardrails` | Fail the build instead of warning if any benchmark guardrail is exceeded. |
-| `-OutputDirectory <path>` | Output directory for the unpacked package (default: `rust/artifacts/houki`). |
+| `-SkipBenchmark` | Skip `houki.exe --bench`. |
+| `-SkipGuardrails` | Skip checks on startup, warm tab switches, idle CPU, and private memory. |
+| `-StrictGuardrails` | Fail the build if a benchmark exceeds a limit. |
+| `-OutputDirectory <path>` | Set the unpacked directory (default `rust/artifacts/houki/`). |
 
 ### Packaged output
 
-The script builds `houki.exe` in release mode, runs the workspace tests and optional benchmark, copies the unpacked build to `rust/artifacts/houki/` (or `-OutputDirectory`), and creates:
-
-- `rust/artifacts/houki-<version>-win-x64.zip` (currently `houki-0.2.0-win-x64.zip`)
-
-Archive contents:
+`rust/artifacts/houki-<version>-win-x64.zip` contains:
 
 - `houki.exe`
 - `libdave.dll`
@@ -75,16 +72,14 @@ Archive contents:
 
 ## Build (Linux)
 
-Needs [Nix](https://nixos.org/download/) with flakes on x86_64 Linux.
-
-Build and run with Nix:
+Requires [Nix](https://nixos.org/download/) with flakes on x86_64 Linux.
 
 ```sh
 nix run . -- --demo      # offline demo
 nix run .                # normal start
 ```
 
-Or build an AppImage for other distributions (glibc 2.35 or newer) and run it:
+### AppImage (glibc 2.35 or newer)
 
 ```sh
 nix build .#appimage
@@ -92,27 +87,24 @@ cp -L result houki.AppImage
 ./houki.AppImage --demo
 ```
 
-For incremental work, run `cargo` from `rust/` inside a dev shell:
+### Development
+
+Start a shell, then run Cargo from `rust/`.
 
 ```sh
 nix develop              # cargo run, cargo test --workspace
-nix develop .#windows    # cargo build --release -p aaacord, for Windows
+nix develop .#windows    # cargo build --release -p aaacord
 ```
 
-`nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip`. It uses LLVM-MinGW and Rust's `gnullvm` target instead of MSVC, and packs the same files as `rust/build.ps1`. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and the benchmark. After a GPUI update, regenerate the precompiled shaders with `packaging/windows/compile-shaders.sh`.
+`nix build .#windows` cross-compiles `result/houki-<version>-win-x64.zip` with LLVM-MinGW and Rust's `gnullvm` target. Releases still come from `rust/build.ps1` on Windows, which also runs the tests and benchmark. After a GPUI update, regenerate shaders with `packaging/windows/compile-shaders.sh`.
 
 ## Usage
 
-Run offline in demo mode (opens no network connections):
+Houki prompts you to sign in if you have no saved account. Otherwise, it follows your startup settings.
 
 ```powershell
-.\rust\artifacts\houki\houki.exe --demo
-```
-
-Run normally (opens sign-in if no account is saved, or connects according to your settings):
-
-```powershell
-.\rust\artifacts\houki\houki.exe
+.\rust\artifacts\houki\houki.exe --demo   # offline demo
+.\rust\artifacts\houki\houki.exe          # normal start
 ```
 
 If the connection or a voice call drops, `connection.log` beside `settings.json` records why. It holds no tokens, ids, names, addresses or message text.
@@ -125,21 +117,19 @@ houki [--demo] [--signin] [--gallery] [--bench]
       [--light] [--palette NAME] [--size WxH]
 ```
 
-- `--demo` — launch the strictly offline demo workspace.
-- `--signin` — open the sign-in window on startup.
-- `--gallery` — open the widget gallery.
-- `--bench` — run the startup, tab-switch, idle CPU, and memory benchmark.
-- `--shot <view> <out.png>` — render a view in a hidden window and save a PNG (requires building with `--features shots`).
-- `--light` — override the light theme setting.
-- `--palette NAME` — override the color palette (`Relay`, `Catppuccin`, `TokyoNight`, `Nord`, `RosePine`, `Solarized`, `Gruvbox`).
-- `--size WxH` — override the initial window size (minimum `200x150`).
+- `--demo` — Open the offline demo.
+- `--signin` — Open the sign-in window.
+- `--gallery` — Open the widget gallery.
+- `--bench` — Measure startup, tab switching, idle CPU, and memory use.
+- `--shot <view> <out.png>` — Save a hidden window as a PNG. Requires `--features shots`.
+- `--light` — Use light mode.
+- `--palette NAME` — Choose `Relay`, `Catppuccin`, `TokyoNight`, `Nord`, `RosePine`, `Solarized`, or `Gruvbox`.
+- `--size WxH` — Set the initial window size (minimum `200x150`).
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for offline-only development, test, lint, and packaging commands.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for offline development, tests, linting, and packaging.
 
 ## Third-Party Notices & License
 
-Third-party attributions and bundled component licenses are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-Project license: [MIT](LICENSE).
+[Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE)

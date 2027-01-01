@@ -118,7 +118,7 @@ impl ModalOverlay {
                     SignInMode::AddAccount => (440., if has_mfa { 520. } else { 420. }),
                 }
             }
-            Self::JoinServer(..) => (430., 460.),
+            Self::JoinServer(..) => (430., 190.),
             Self::LeaveServer(..) => (380., 160.),
             Self::ServerNickname(..) => (360., 180.),
             Self::CreateInvite(..) => (410., 290.),
@@ -431,7 +431,7 @@ impl Shell {
             gif.preview_url.as_str()
         };
         if key.is_empty() {
-            self.tell("Could not favorite this GIF.", cx);
+            self.tell("Couldn’t add this GIF to favorites.", cx);
             return;
         }
         let saved = live_models::load_gif_favorites(self.store.read(cx).settings());
@@ -985,7 +985,7 @@ impl Shell {
                         s.live_switch_account(token, slot.name, Some(slot.id.to_string()), cx)
                     });
                     if res.is_err() {
-                        self.tell("Offline mode refused account switch.", cx);
+                        self.tell("You can’t switch accounts in the demo.", cx);
                     }
                 }
                 cx.notify();
@@ -1066,11 +1066,7 @@ impl Shell {
                 {
                     v.update(cx, |view, cx| {
                         view.set_busy(false, cx);
-                        view.set_email_status(
-                            "Network access is disabled in offline mode.",
-                            StatusTone::Error,
-                            cx,
-                        );
+                        view.set_email_status("Unavailable in the demo.", StatusTone::Error, cx);
                     });
                 }
             }
@@ -1125,7 +1121,7 @@ impl Shell {
                     v.update(cx, |view, cx| {
                         view.set_qr_state(
                             QrStage::Failed {
-                                detail: "Offline mode refuses QR sign-in.".into(),
+                                detail: "You can’t sign in with a QR code in the demo.".into(),
                             },
                             None,
                             cx,
@@ -1193,7 +1189,7 @@ impl Shell {
                 }
             });
             if res.is_err() {
-                self.tell("Network access is disabled in offline mode.", cx);
+                self.tell("Unavailable in the demo.", cx);
             }
             cx.notify();
             return;
@@ -1289,10 +1285,6 @@ impl Shell {
                         };
                         this.ask_from_join(dlg, cmd, cx);
                     }
-                    JoinServerEvent::CreateServer(name) => {
-                        let cmd = BridgeCmd::CreateServer { name: name.clone() };
-                        this.ask_from_join(dlg, cmd, cx);
-                    }
                     JoinServerEvent::Close => {
                         this.modal = None;
                         cx.notify();
@@ -1318,8 +1310,7 @@ impl Shell {
     /// Sends a command. Answers with the reason when it could not be sent.
     fn request(&mut self, cmd: BridgeCmd, cx: &mut Context<Self>) -> Option<&'static str> {
         let sent = self.store.update(cx, |s, cx| s.live_send_cmd(cmd, cx));
-        sent.err()
-            .map(|_| "Network access is disabled in offline mode.")
+        sent.err().map(|_| "Unavailable in the demo.")
     }
 
     /// Hands what came back to the dialog that asked. One that was closed since, or that is
@@ -1410,18 +1401,13 @@ impl Shell {
                 }
                 self.tell(format!("Already in {name}"), cx);
             }
-            Ok(JoinedServer { name, outcome }) => {
+            Ok(JoinedServer { name, .. }) => {
                 if dlg.is_some() {
                     self.modal = None;
                     self.focus_room(window, cx);
                     cx.notify();
                 }
-                let done = if outcome == JoinOutcome::Created {
-                    "Created"
-                } else {
-                    "Joined"
-                };
-                self.tell(format!("{done} {name}"), cx);
+                self.tell(format!("Joined {name}"), cx);
             }
             Err(err) => match dlg {
                 Some(dlg) => dlg.update(cx, |d, cx| d.fail(err, cx)),
@@ -1777,7 +1763,7 @@ impl Shell {
                         if this.store.read(cx).workspace().is_demo()
                             || this.store.read(cx).is_offline()
                         {
-                            this.tell("Listening along requires a live Discord account.", cx);
+                            this.tell("Unavailable in the demo.", cx);
                         } else {
                             let _ = this
                                 .store
@@ -1845,7 +1831,7 @@ impl Shell {
                 ProfileEvent::AskToJoin { user_id, app_id } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Activity actions require a live Discord account.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let send = crate::live::ActivitySend::Ask {
                             user_id: user_id.clone(),
@@ -1858,7 +1844,7 @@ impl Shell {
                 ProfileEvent::ListenAlong { user_id } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Activity actions require a live Discord account.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this.store.update(cx, |s, cx| {
                             s.live_send_cmd(
@@ -1873,7 +1859,7 @@ impl Shell {
                 ProfileEvent::StopListening => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Activity actions require a live Discord account.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this
                             .store
@@ -1887,7 +1873,7 @@ impl Shell {
                 } => {
                     if this.store.read(cx).workspace().is_demo() || this.store.read(cx).is_offline()
                     {
-                        this.tell("Activity actions require a live Discord account.", cx);
+                        this.tell("Unavailable in the demo.", cx);
                     } else {
                         let _ = this.store.update(cx, |s, cx| {
                             s.live_send_cmd(

@@ -182,12 +182,12 @@ async fn rate_limit_cooldown_holds_then_expires_and_doubles() {
     let secret = password();
     let attempt = || auth.login("rate@example.org", &secret);
     let error = attempt().await.unwrap_err();
-    assert!(error.rate_limited && error.message.contains("rate limited"));
+    assert!(error.rate_limited && error.message.contains("Too many sign-in attempts"));
     for wait in [0, 4] {
         tokio::time::advance(Duration::from_secs(wait)).await;
         let held = attempt().await.unwrap_err();
         assert!(
-            held.rate_limited && held.message.contains("before trying again"),
+            held.rate_limited && held.message.contains("Retry in"),
             "{held}"
         );
         assert_eq!(posts(&http), 1);
@@ -263,10 +263,10 @@ async fn failure_messages() {
         (400, r#"{"code":"70007"}"#, "phone verification"),
         (400, r#"{"errors":{}}"#, "Check your email"),
         (401, "", "Check your email"),
-        (403, "<html>", "did not allow"),
+        (403, "<html>", "blocked this sign-in"),
         (500, "", "sign-in failed"),
         (200, "[]", "unexpected sign-in response"),
-        (200, "{}", "did not return a session"),
+        (200, "{}", "didn’t return a session"),
     ];
     for (code, body, expected) in cases {
         let http = server(move |_, _| status(code, body));

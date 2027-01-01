@@ -280,13 +280,13 @@ fn main() {
                         cx,
                     )
                     .await,
-                    // Join / Create server dialog dark with invite preview card
+                    // Join server dialog dark with invite preview card
                     capture(
                         &out,
                         "signin-join-dark.png",
                         "Add a server - Houki",
                         480.,
-                        536.,
+                        406.,
                         false,
                         false,
                         |window, cx| {

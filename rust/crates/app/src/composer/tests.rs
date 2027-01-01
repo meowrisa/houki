@@ -587,7 +587,7 @@ fn a_slash_lists_commands_and_the_options_are_filled_in_from_the_keyboard(cx: &m
     assert!(staged(&composer, cx).is_none(), "it ran");
     store.read_with(cx, |s, _| {
         let notice = s.live().last_notice.as_ref().map(|(text, _)| text.as_str());
-        assert_eq!(notice, Some("Commands are unavailable in local demo."));
+        assert_eq!(notice, Some("Commands are unavailable in the demo."));
     });
     assert_eq!(messages(&store, cx).len(), before, "nothing was posted");
 }
@@ -693,7 +693,7 @@ fn invite_button_tracks_own_activities_and_never_sends_on_enter(cx: &mut TestApp
     assert!(!composer.read_with(cx, |c, _| c.invite_menu_open()));
     assert_eq!(
         composer.read_with(cx, |c, _| c.notice.as_deref().map(str::to_owned)),
-        Some("Activity invites require a live Discord account.".to_owned())
+        Some("Activity invites are unavailable in the demo.".to_owned())
     );
 
     // Adding Spotify as a second option opens the menu on click.

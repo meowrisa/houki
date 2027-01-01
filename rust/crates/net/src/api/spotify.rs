@@ -35,7 +35,7 @@ pub struct SpotifyTrack {
 pub enum SpotifyError {
     #[error("Spotify session expired.")]
     Unauthorized,
-    #[error("Spotify Premium is required to listen along.")]
+    #[error("You need Spotify Premium to listen along.")]
     PremiumRequired,
     #[error("No active Spotify device found.")]
     NoActiveDevice,

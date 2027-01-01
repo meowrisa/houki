@@ -505,7 +505,7 @@ impl CapturePicker {
         )
         .size_full();
         let (named, detail): (String, String) = if chooser {
-            (source.title.to_string(), "Your desktop asks which".into())
+            (source.title.to_string(), "Opens a system dialog".into())
         } else {
             let kind = common::kind_word(&source);
             (
@@ -663,7 +663,7 @@ impl CapturePicker {
             return "That source closed. Choose another.".into();
         }
         if self.chooser() {
-            return "Your desktop will ask what to share".into();
+            return "Choose what to share in the system dialog".into();
         }
         let total = self
             .sources

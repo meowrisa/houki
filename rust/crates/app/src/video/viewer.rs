@@ -779,9 +779,9 @@ impl StreamViewer {
                     .flex_none()
                     .children((count > 1 || grid).then(|| {
                         let name = if grid {
-                            "Enlarge one"
+                            "Focus on one stream"
                         } else {
-                            "Show all the same size"
+                            "Show grid"
                         };
                         toggle("viewer-grid", glyph::GRID, name, grid)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_grid(cx)))

@@ -256,7 +256,7 @@ pub fn set_group_letter(
         return Err("Use a letter, number or symbol.");
     }
     if letter.graphemes(true).count() > 2 {
-        return Err("Use up to 2 characters or a single symbol.");
+        return Err("Use up to 2 characters or one symbol.");
     }
     let group = find(groups, id).ok_or("That group no longer exists.")?;
     group.letter = ServerGroup::clean_letter(letter, &group.name);
@@ -270,7 +270,7 @@ pub fn set_group_color(
     color: &str,
 ) -> Result<(), &'static str> {
     let hex = ServerGroupPalette::try_normalize(color)
-        .ok_or("Enter a color like #5865F2 or choose a palette color.")?;
+        .ok_or("Choose a color or enter a hex code like #5865F2.")?;
     find(groups, id)
         .ok_or("That group no longer exists.")?
         .color = hex;

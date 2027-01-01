@@ -1,4 +1,4 @@
-//! Join / Create Server and Server Management dialogs.
+//! Join Server and Server Management dialogs.
 //!
 //! Includes a compact Edit Server Nickname dialog.
 
@@ -16,14 +16,12 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 
-/// Maximum server name length.
-pub const MAX_SERVER_NAME_LEN: usize = 100;
 /// Maximum invite link/code input length.
 pub const MAX_INVITE_INPUT_LEN: usize = 300;
 /// Maximum Discord per-server nickname length.
 pub const MAX_NICKNAME_LEN: usize = 32;
 
-const INVITE_TERMS: &str = "Anyone with this link can join for 24 hours. Unlimited uses.";
+const INVITE_TERMS: &str = "Anyone with the link can join. Unlimited uses for 24 hours.";
 
 /// Extracts the invite code from a Discord invite URL or raw code string.
 pub fn parse_invite_code(input: &str) -> Option<String> {
@@ -100,16 +98,6 @@ pub fn parse_invite_code(input: &str) -> Option<String> {
         return None;
     }
     Some(code.to_string())
-}
-
-/// Validates a new server name (2–100 characters).
-pub fn validate_server_name(input: &str) -> Result<String, &'static str> {
-    let trimmed = input.trim();
-    let count = trimmed.chars().count();
-    if !(2..=MAX_SERVER_NAME_LEN).contains(&count) {
-        return Err("Enter a server name (2–100 characters).");
-    }
-    Ok(trimmed.to_string())
 }
 
 /// Validates an optional server nickname. Empty clears the nickname (`Ok(None)`).
@@ -191,15 +179,13 @@ pub struct JoinServerModel {
 pub enum JoinServerEvent {
     CheckInvite(String),
     JoinInvite(String),
-    CreateServer(String),
     Close,
 }
 
-/// Join / Create server dialog.
+/// Join server dialog.
 pub struct JoinServerDialog {
     model: JoinServerModel,
     invite: Entity<InputState>,
-    server_name: Entity<InputState>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -215,7 +201,6 @@ impl Focusable for JoinServerDialog {
 impl JoinServerDialog {
     pub fn new(model: JoinServerModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let invite = cx.new(|cx| InputState::new(window, cx));
-        let server_name = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
         invite.update(cx, |input, cx| input.focus(window, cx));
 
@@ -224,21 +209,11 @@ impl JoinServerDialog {
                 this.join_invite(cx);
             }
         });
-        let name_sub = cx.subscribe_in(
-            &server_name,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.create_server(cx);
-                }
-            },
-        );
         Self {
             model,
             invite,
-            server_name,
             focus,
-            _subs: vec![inv_sub, name_sub],
+            _subs: vec![inv_sub],
         }
     }
 
@@ -254,17 +229,6 @@ impl JoinServerDialog {
     ) {
         let text = text.into();
         self.invite
-            .update(cx, |state, cx| state.set_value(text, window, cx));
-    }
-
-    pub fn set_server_name_text(
-        &mut self,
-        text: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = text.into();
-        self.server_name
             .update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
@@ -330,26 +294,6 @@ impl JoinServerDialog {
             }
             None => {
                 self.model.status = "Enter a valid Discord invite link or code.".into();
-                self.model.status_tone = StatusTone::Error;
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn create_server(&mut self, cx: &mut Context<Self>) {
-        if self.model.busy {
-            return;
-        }
-        let raw = self.server_name.read(cx).value().to_string();
-        match validate_server_name(&raw) {
-            Ok(name) => {
-                self.model.busy = true;
-                self.model.status = "Creating server…".into();
-                self.model.status_tone = StatusTone::Progress;
-                cx.emit(JoinServerEvent::CreateServer(name));
-            }
-            Err(msg) => {
-                self.model.status = msg.into();
                 self.model.status_tone = StatusTone::Error;
             }
         }
@@ -471,7 +415,7 @@ impl Render for JoinServerDialog {
                     .text_size(px(12.))
                     .text_color(c.faint)
                     .mb(px(6.))
-                    .child("Paste a Discord invite link or code."),
+                    .child("Paste an invite link or code."),
             )
             .child(div().mb(px(8.)).child(text_field(
                 &self.invite,
@@ -508,35 +452,6 @@ impl Render for JoinServerDialog {
                         .child(self.model.status.clone()),
                 )
             })
-            .child(div().h(px(1.)).mt(px(14.)).mb(px(12.)).bg(c.line))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .mb(px(2.))
-                    .child("Create a server"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(c.faint)
-                    .mb(px(6.))
-                    .child("Start a new server with just a name."),
-            )
-            .child(div().mb(px(8.)).child(text_field(
-                &self.server_name,
-                "Server name",
-                busy,
-                window,
-                cx,
-            )))
-            .child(
-                div().flex().justify_start().child(
-                    Button::new("create-server-submit", "Create server")
-                        .min_width(px(110.))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.create_server(cx))),
-                ),
-            )
             .child(
                 div().flex().justify_end().mt(px(15.)).child(
                     Button::new("join-close", "Close")
@@ -1017,7 +932,7 @@ impl CreateInviteDialog {
             return;
         }
         let Some(channel) = self.model.channels.get(self.model.selected_channel) else {
-            self.model.note = "This channel is no longer available for invites.".into();
+            self.model.note = "You can’t create invites for this channel anymore.".into();
             self.model.note_tone = StatusTone::Error;
             cx.notify();
             return;

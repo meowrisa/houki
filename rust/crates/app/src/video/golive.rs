@@ -587,7 +587,7 @@ impl GoLiveView {
             }
             Some(source) => format!("{} “{}”", common::kind_word(source), source.title).into(),
             // Only the engine knows what another window started.
-            None => "a source chosen earlier".into(),
+            None => "a previously selected source".into(),
         }
     }
 
@@ -609,7 +609,7 @@ impl GoLiveView {
             Some((format!("{verb}: {}", self.subject()).into(), !paused))
         } else if self.starting {
             Some((
-                format!("Starting to share {}…", self.subject()).into(),
+                format!("Starting stream · {}", self.subject()).into(),
                 false,
             ))
         } else {
@@ -638,10 +638,10 @@ impl GoLiveView {
         } else if self.source.is_none() {
             Some("Choose a window or screen.".into())
         } else if self.unchosen() {
-            Some("Waiting for your choice…".into())
+            Some("Waiting for a selection…".into())
         } else if self.still.is_none() && !moving {
             Some(if self.still_failed {
-                "No preview for this source.".into()
+                "Preview unavailable.".into()
             } else {
                 "Loading preview…".into()
             })

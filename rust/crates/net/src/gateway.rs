@@ -143,10 +143,10 @@ pub enum GatewayError {
     #[error("Unexpected response from Discord.")]
     Protocol,
     /// Discord asked for a reconnect (op 7 or 9).
-    #[error("Gateway requested reconnect.")]
+    #[error("Discord requested a new connection.")]
     Reconnect,
     /// The event receiver was dropped.
-    #[error("Live updates were stopped.")]
+    #[error("Live updates stopped.")]
     ConsumerGone,
     #[error("Live updates are already running.")]
     AlreadyListening,

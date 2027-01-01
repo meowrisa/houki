@@ -41,12 +41,12 @@ pub const FILTER_CHIPS: [FilterChip; 6] = [
     FilterChip {
         label: "from:",
         insert: "from:",
-        description: "Filter by author name, handle, ID, or me",
+        description: "Author name, handle, ID, or me",
     },
     FilterChip {
         label: "in:",
         insert: "in:",
-        description: "Filter by channel or server name",
+        description: "Channel or server name",
     },
     FilterChip {
         label: "has:",
@@ -66,7 +66,7 @@ pub const FILTER_CHIPS: [FilterChip; 6] = [
     FilterChip {
         label: "pinned:",
         insert: "is:pinned ",
-        description: "Only pinned messages (uses is:pinned)",
+        description: "Pinned messages only",
     },
 ];
 
@@ -103,22 +103,22 @@ impl SearchArea {
     pub fn instructions(self, channel_label: Option<&str>, group_name: Option<&str>) -> String {
         match self {
             SearchArea::Server => format!(
-                "Search {} on Discord. Only results in visible channels are listed.",
+                "Search visible channels in {} on Discord.",
                 group_name.unwrap_or("this server")
             ),
             SearchArea::Bookmarks => {
-                "Only channel and message IDs are saved. Reopen the server to jump to a bookmark."
+                "Only channel and message IDs are saved. Reopen the server to use bookmarks."
                     .into()
             }
             SearchArea::ChannelPins => format!(
-                "Pinned messages in {}. Use Search to refresh the list.",
+                "Pins in {}. Press Search to refresh.",
                 channel_label.unwrap_or("this channel")
             ),
             SearchArea::Activity => {
-                "Recent direct messages and mentions received while connected.".into()
+                "DMs and mentions received while connected.".into()
             }
             SearchArea::LoadedMessages => {
-                "Combine words with from:me, in:general, has:image, is:pinned or before:2026-12-31. Use quotes for a phrase."
+                "Use quotes for phrases. Try from:me, in:general, has:image, is:pinned or before:2026-12-31."
                     .into()
             }
         }
@@ -836,7 +836,7 @@ impl Render for SearchView {
                         .text_color(c.faint)
                         .child(
                             if self.area == SearchArea::Server && self.query(cx).trim().is_empty() {
-                                "Press Search to send the query to Discord."
+                                "Enter a search, then press Search to send it to Discord."
                             } else {
                                 "No matching messages"
                             },

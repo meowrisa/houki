@@ -361,7 +361,7 @@ impl Shell {
                 }
             }
             Action::Explore => {
-                self.tell(format!("{} is not ported yet", action.label()), cx);
+                self.tell(format!("{} isn’t available yet", action.label()), cx);
             }
             Action::MuteVoice | Action::DeafenVoice | Action::ShareScreen | Action::CallDetails => {
                 self.voice_action(action, cx)
@@ -548,7 +548,7 @@ impl Shell {
                 match outcome {
                     Some(Ok(report)) => self.tell(
                         format!(
-                            "Imported {} profile(s), {} server group(s), {} shortcut(s), {} favorite emoji.",
+                            "Imported · Profiles: {} · Server groups: {} · Shortcuts: {} · Favorite emojis: {}",
                             report.profiles,
                             report.server_groups,
                             report.shortcuts,
@@ -556,7 +556,7 @@ impl Shell {
                         ),
                         cx,
                     ),
-                    Some(Err(err)) => self.tell(format!("Could not import settings: {err}"), cx),
+                    Some(Err(err)) => self.tell(format!("Couldn’t import settings: {err}"), cx),
                     None => {}
                 }
             }
@@ -867,12 +867,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = aaacord_state::settings::legacy_settings_path() else {
-            self.tell("Could not locate LOCALAPPDATA for 0.10.0 settings.", cx);
+            self.tell("Couldn’t find LOCALAPPDATA for 0.10.0 settings.", cx);
             return;
         };
         let message = format!(
-            "Read preferences, shortcuts, and layout from {}? The 0.10.0 file will only be read \
-             and never modified.",
+            "Import preferences, shortcuts, and layout from {}? Houki won’t modify the 0.10.0 file.",
             path.display()
         );
         let buttons = vec![

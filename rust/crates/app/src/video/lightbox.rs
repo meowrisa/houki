@@ -406,7 +406,7 @@ impl Lightbox {
                         cx.write_to_clipboard(ClipboardItem::new_image(&image));
                         this.say("Copied.", cx);
                     }
-                    None => this.say("Couldn’t copy that image.", cx),
+                    None => this.say("Couldn’t copy the image.", cx),
                 }
             });
         })
@@ -431,7 +431,7 @@ impl Lightbox {
                 return;
             };
             let Some(bytes) = bytes.await else {
-                let _ = this.update(cx, |this, cx| this.say("Couldn’t save that image.", cx));
+                let _ = this.update(cx, |this, cx| this.say("Couldn’t save the image.", cx));
                 return;
             };
             let written = cx
@@ -443,7 +443,7 @@ impl Lightbox {
                     if written.is_ok() {
                         "Saved."
                     } else {
-                        "Couldn’t save that image."
+                        "Couldn’t save the image."
                     },
                     cx,
                 )
@@ -493,11 +493,11 @@ impl Lightbox {
             .gap(px(4.))
             .when(others, |this| {
                 this.child(
-                    Button::glyph("lightbox-previous", "\u{e76b}", "Previous loaded image")
+                    Button::glyph("lightbox-previous", "\u{e76b}", "Previous image")
                         .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                 )
                 .child(
-                    Button::glyph("lightbox-next", "\u{e76c}", "Next loaded image")
+                    Button::glyph("lightbox-next", "\u{e76c}", "Next image")
                         .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                 )
             })

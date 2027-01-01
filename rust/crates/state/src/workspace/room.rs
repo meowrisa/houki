@@ -63,7 +63,7 @@ impl Upload {
         if files.len() > UPLOAD_LIMIT
             || files.iter().map(|f| f.size).sum::<u64>() > UPLOAD_MAX_TOTAL
         {
-            return Err("A message can include up to 10 files and 24 MiB in total.");
+            return Err("Attach up to 10 files (24 MiB total).");
         }
         Ok(())
     }

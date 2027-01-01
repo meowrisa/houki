@@ -209,7 +209,7 @@ impl Session {
                 }
             }
         }
-        Err(fail("The video codec did not finish the frame."))
+        Err(fail("The video codec didn’t finish the frame."))
     }
 }
 
