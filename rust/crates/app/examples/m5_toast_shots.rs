@@ -10,7 +10,7 @@ fn main() {
 #[cfg(feature = "shots")]
 mod shots {
     use aaacord::{
-        icons,
+        art, icons,
         shell::alerts::{ToastView, format_alert},
         theme::{self, theme},
     };
@@ -67,7 +67,7 @@ mod shots {
         previous: &mut Option<gpui::AnyWindowHandle>,
         cx: &mut AsyncApp,
     ) -> Result<(), String> {
-        let wanted = size(px(380.), px(290.));
+        let wanted = size(px(400.), px(360.));
         let options = WindowOptions {
             show: false,
             focus: false,
@@ -87,7 +87,8 @@ mod shots {
                 show_preview: false,
                 ..Default::default()
             };
-            let normal_payload = format_alert(
+            // `face` stays None offline, so the preview cards show the sender monogram.
+            let mut normal_payload = format_alert(
                 &preview_on,
                 "Nightshift Studio",
                 Some("#pixel-art"),
@@ -95,7 +96,8 @@ mod shots {
                 "Frame 18 is up! Shifted the shadows a little bluer so the station lamps pop.",
                 true,
             );
-            let spoiler_payload = format_alert(
+            normal_payload.author_color = Some(art::index("Mika"));
+            let mut spoiler_payload = format_alert(
                 &preview_on,
                 "Nightshift Studio",
                 Some("#story"),
@@ -103,7 +105,8 @@ mod shots {
                 "Wait until you see ||the hidden east platform ending||",
                 false,
             );
-            let hidden_payload = format_alert(
+            spoiler_payload.author_color = Some(art::index("Rowan"));
+            let mut hidden_payload = format_alert(
                 &preview_off,
                 "Nightshift Studio",
                 Some("#general"),
@@ -111,6 +114,7 @@ mod shots {
                 "Should stay hidden",
                 false,
             );
+            hidden_payload.author_color = Some(art::index("Tess"));
             cx.open_window(options, move |window, cx| {
                 window.resize(wanted);
                 let host = cx.new(|cx| ToastHost {

@@ -288,7 +288,7 @@ impl Sidebar {
         };
         let category = row.kind == RowKind::Category;
         let small = px((f32::from(metrics.sidebar_text) - 1.).max(10.));
-        let faint_label = category || participant || row.muted;
+        let faint_label = category || participant || row.muted || row.locked;
         let speaking = matches!(row.kind, RowKind::Participant { speaking: true, .. });
         let indent = if participant {
             26.
@@ -349,6 +349,14 @@ impl Sidebar {
                 );
             }
         }
+        if row.locked {
+            status.push(
+                div()
+                    .text_color(c.faint)
+                    .child(symbol(glyph::LOCK, px(11.), cx))
+                    .into_any_element(),
+            );
+        }
 
         let mut element = div()
             .id(SharedString::from(format!(
@@ -396,6 +404,9 @@ impl Sidebar {
             .when(highlight, |this| this.bg(c.selection))
             .when(!highlight, |this| {
                 this.hover(move |style| style.bg(c.hover))
+            })
+            .when(row.locked, |this| {
+                this.tooltip(crate::ui::tooltip("Channel is locked"))
             })
             .when(dragging && self.drop_at.is_some(), |this| {
                 this.cursor_move()
@@ -832,6 +843,9 @@ fn spoken(row: &Row) -> SharedString {
     }
     if row.muted {
         name.push_str(", notifications muted");
+    }
+    if row.locked {
+        name.push_str(", locked");
     }
     if let RowKind::Participant {
         muted,

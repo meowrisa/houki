@@ -380,9 +380,14 @@ pub fn row_menu(
     match &row.kind {
         RowKind::Channel { kind } => {
             if kind.is_voice() {
+                let label = if row.locked {
+                    "Join voice (Locked)"
+                } else {
+                    "Join voice"
+                };
                 entries.push(
                     table
-                        .item("Join voice", Cmd::JoinVoice(id.clone()))
+                        .item(label, Cmd::JoinVoice(id.clone()))
                         .enabled(joinable)
                         .into(),
                 );

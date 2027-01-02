@@ -139,6 +139,8 @@ pub struct Row {
     pub unread: bool,
     pub active: bool,
     pub muted: bool,
+    /// A voice channel the signed-in user may see but not join.
+    pub locked: bool,
     /// The section this row sits in (a section row's own id).
     pub group_id: Option<Id>,
     pub category_id: Option<Id>,
@@ -158,6 +160,7 @@ impl Row {
             unread: false,
             active: false,
             muted: false,
+            locked: false,
             group_id: None,
             category_id: None,
             group_color: None,
@@ -442,6 +445,7 @@ pub fn rows(input: &SidebarInput<'_>) -> Vec<Row> {
                     .guild_id
                     .as_ref()
                     .is_some_and(|g| layout.muted.contains(g));
+            row.locked = channel.kind.is_voice() && !channel.access.join;
             row.group_id = Some(section.id.clone());
             row.category_id = channel.category_id.clone();
             rows.push(row);

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     art,
+    icons::{glyph, symbol},
     store::{Store, StoreEvent},
     theme::{color, theme},
     ui::Button,
@@ -392,6 +393,7 @@ impl VoiceStage {
         let store = self.store.read(cx);
         let center = self.center.read(cx);
         let blocked = actions::join_blocked(store, center, room);
+        let locked = !room.channel.access.join;
         let dm = room.channel.kind.is_dm();
         let text: SharedString = match blocked {
             Some(reason) => reason.into(),
@@ -409,7 +411,13 @@ impl VoiceStage {
                 .join("  ·  ")
                 .into(),
         };
-        let label = if dm { "Join call" } else { "Join" };
+        let label = if locked {
+            "Locked"
+        } else if dm {
+            "Join call"
+        } else {
+            "Join"
+        };
         div()
             .id("voice-lobby")
             .role(Role::Group)
@@ -422,6 +430,12 @@ impl VoiceStage {
             .py(px(3.))
             .gap(px(8.))
             .bg(c.bar)
+            .children(locked.then(|| {
+                div()
+                    .flex_none()
+                    .text_color(c.faint)
+                    .child(symbol(glyph::LOCK, px(12.), cx))
+            }))
             .child(
                 div()
                     .id("lobby-text")

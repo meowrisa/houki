@@ -11,11 +11,11 @@ use crate::{
     store::{Store, StoreEvent},
     theme::theme,
     ui::{
-        Button, Checkbox, Switch, compact_text_field,
-        form::{self, LINE, PAGE_PAD, TEXT, group},
+        Button, Checkbox, Dropdown, DropdownEvent, Switch, compact_text_field,
+        form::{self, COLUMN_LABEL, LINE, PAGE_PAD, TEXT, field, group},
     },
 };
-use aaacord_state::Settings;
+use aaacord_state::{Settings, settings::MessageLogRetention};
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
@@ -64,8 +64,8 @@ const ADDONS: [Addon; 7] = [
         name: "Message logger",
         glyph: "\u{e81c}",
         tags: &["Messages", "Privacy"],
-        summary: "Keep edits and deleted messages for this session.",
-        description: "The log clears when you quit or switch accounts.",
+        summary: "Keep edits and deleted messages.",
+        description: "Choose how long logged edits and deletions are kept, from this session only to never.",
         enabled: |s| s.message_log,
         enable: |s, on| s.message_log = on,
         settings: Some(Addons::logger_settings),
@@ -134,6 +134,7 @@ pub fn copy_addon_settings(from: &Settings, to: &mut Settings) {
     to.log_deletes = from.log_deletes;
     to.log_bots = from.log_bots;
     to.log_own_messages = from.log_own_messages;
+    to.message_log_retention = from.message_log_retention;
     to.silent_messages = from.silent_messages;
     to.anonymise_uploads = from.anonymise_uploads;
     to.reveal_all_spoilers = from.reveal_all_spoilers;
@@ -158,6 +159,7 @@ fn follow(draft: &mut Settings, seen: &Settings, live: &Settings) {
         log_deletes,
         log_bots,
         log_own_messages,
+        message_log_retention,
         silent_messages,
         anonymise_uploads,
         reveal_all_spoilers,
@@ -227,9 +229,10 @@ pub struct Addons {
     columns: usize,
     focused: Option<usize>,
     background: background::Editor,
+    log_retention: Entity<Dropdown>,
     focus: FocusHandle,
     active: Option<bool>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<AddonsEvent> for Addons {}
@@ -242,14 +245,33 @@ impl Addons {
                 .placeholder("Search add-ons")
                 .clean_on_escape()
         });
+        let retention_at = MessageLogRetention::ALL
+            .iter()
+            .position(|&retention| retention == draft.message_log_retention)
+            .unwrap_or(0);
+        let log_retention = cx.new(|cx| {
+            Dropdown::new(
+                "Keep message log",
+                MessageLogRetention::ALL.map(|retention| retention.label()),
+                retention_at,
+                cx,
+            )
+            .width(px(220.))
+            .fill()
+            .compact()
+        });
         let events = [
             cx.subscribe(&store, |this, store, event, cx| {
                 if matches!(event, StoreEvent::Settings) {
                     let live = store.read(cx).settings().clone();
                     let accent = this.draft.background.accent.clone();
+                    let before = this.draft.message_log_retention;
                     follow(&mut this.draft, &this.seen, &live);
                     if accent != this.draft.background.accent {
                         this.background.reset_input();
+                    }
+                    if this.draft.message_log_retention != before {
+                        this.sync_log_retention(cx);
                     }
                     this.seen = live;
                 }
@@ -259,6 +281,12 @@ impl Addons {
             }),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&log_retention, |this, _, event: &DropdownEvent, cx| {
+                if let Some(&retention) = MessageLogRetention::ALL.get(event.0) {
+                    this.draft.message_log_retention = retention;
                     cx.notify();
                 }
             }),
@@ -283,6 +311,7 @@ impl Addons {
             columns: 1,
             focused: None,
             background: background::Editor::default(),
+            log_retention,
             focus,
             active: None,
             _events: events,
@@ -299,8 +328,26 @@ impl Addons {
 
     /// Changes the draft, as the controls do.
     pub fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let before = self.draft.message_log_retention;
         change(&mut self.draft);
+        if self.draft.message_log_retention != before {
+            self.sync_log_retention(cx);
+        }
         cx.notify();
+    }
+
+    fn sync_log_retention(&self, cx: &mut Context<Self>) {
+        let at = MessageLogRetention::ALL
+            .iter()
+            .position(|&retention| retention == self.draft.message_log_retention)
+            .unwrap_or(0);
+        self.log_retention.update(cx, |dropdown, cx| {
+            dropdown.set_items(
+                MessageLogRetention::ALL.map(|retention| retention.label()),
+                at,
+                cx,
+            );
+        });
     }
 
     pub fn feedback(&self) -> &SharedString {
@@ -373,6 +420,7 @@ impl Addons {
         });
         self.draft = self.store.read(cx).settings().clone();
         self.seen = self.draft.clone();
+        self.sync_log_retention(cx);
         if self.background.reselected && self.draft.background.enabled {
             cx.emit(AddonsEvent::ReloadBackground);
         }
@@ -394,6 +442,7 @@ impl Addons {
 
     pub fn restore_defaults(&mut self, cx: &mut Context<Self>) {
         copy_addon_settings(&Settings::default(), &mut self.draft);
+        self.sync_log_retention(cx);
         self.background.reset_input();
         self.set_feedback("Defaults ready. Apply to confirm.", cx);
     }
@@ -524,6 +573,7 @@ impl Addons {
                             .update(cx, |store, cx| store.clear_message_log(cx));
                     })),
             );
+        let retention = field("Keep message log", COLUMN_LABEL, self.log_retention.clone());
         let log = if has_log {
             div()
                 .id("addon-session-log-list")
@@ -563,7 +613,11 @@ impl Addons {
             .flex_col()
             .gap(px(6.))
             .child(group("Filters", filters, &c))
-            .child(group("Session log", div().child(buttons).child(log), &c))
+            .child(group(
+                "Message log",
+                div().child(retention).child(buttons).child(log),
+                &c,
+            ))
             .into_any_element()
     }
 
@@ -889,3 +943,24 @@ impl Render for Addons {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn addon_settings_copy_and_follow_message_log_retention() {
+        let from = Settings {
+            message_log_retention: MessageLogRetention::Days7,
+            ..Settings::default()
+        };
+        let mut to = Settings::default();
+        copy_addon_settings(&from, &mut to);
+        assert_eq!(to.message_log_retention, MessageLogRetention::Days7);
+
+        let seen = Settings::default();
+        let mut draft = Settings::default();
+        follow(&mut draft, &seen, &from);
+        assert_eq!(draft.message_log_retention, MessageLogRetention::Days7);
+    }
+}

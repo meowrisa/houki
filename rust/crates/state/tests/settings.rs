@@ -6,9 +6,9 @@ mod common;
 use aaacord_state::alerts::{AlertContext, Ping, should_alert};
 use aaacord_state::palette::ServerGroupPalette;
 use aaacord_state::settings::{
-    AccountTabs, Alerts, Corner, Layout, MicMode, Palette, ServerGroup, Settings, ShareOptions,
-    UserStatus, assign_server, create_group, delete_group, move_group, rename_group,
-    set_group_color, set_group_letter, sound,
+    AccountTabs, Alerts, Corner, Layout, MessageLogRetention, MicMode, Palette, ServerGroup,
+    Settings, ShareOptions, UserStatus, WindowOpacity, assign_server, create_group, delete_group,
+    move_group, rename_group, set_group_color, set_group_letter, sound,
 };
 use aaacord_state::shortcuts::Key;
 use aaacord_state::{IndexSet, Room};
@@ -690,4 +690,112 @@ fn the_popup_corner_defaults_to_bottom_right_and_round_trips() {
         let saved = serde_json::to_vec(&settings).unwrap();
         assert_eq!(Settings::from_json(&saved).unwrap().popup_corner, corner);
     }
+}
+
+#[test]
+fn window_opacity_clamps_and_honors_legacy_transparency() {
+    assert_eq!(read("{}").window_opacity, WindowOpacity(100));
+    assert!(
+        serde_json::to_value(Settings::default())
+            .unwrap()
+            .get("WindowOpacity")
+            .is_none()
+    );
+    assert_eq!(Settings::default().effective_window_opacity(), 100);
+    assert!(!Settings::default().is_window_transparent());
+
+    let legacy = read(r#"{"TransparentBackgrounds":true}"#);
+    assert_eq!(legacy.effective_window_opacity(), 82);
+    assert!(legacy.is_window_transparent());
+
+    let explicit = read(r#"{"WindowOpacity":65}"#);
+    assert_eq!(explicit.window_opacity, WindowOpacity(65));
+    assert_eq!(explicit.effective_window_opacity(), 65);
+    assert!(explicit.is_window_transparent());
+    assert_eq!(
+        serde_json::to_value(&explicit).unwrap()["WindowOpacity"],
+        serde_json::json!(65)
+    );
+
+    let opaque = read(r#"{"WindowOpacity":100,"TransparentBackgrounds":false}"#);
+    assert_eq!(opaque.effective_window_opacity(), 100);
+    assert!(!opaque.is_window_transparent());
+
+    assert_eq!(read(r#"{"WindowOpacity":5}"#).window_opacity.0, 20);
+    assert_eq!(read(r#"{"WindowOpacity":150}"#).window_opacity.0, 100);
+    let mut direct = Settings {
+        window_opacity: WindowOpacity(-10),
+        ..Default::default()
+    };
+    direct.normalize();
+    assert_eq!(direct.window_opacity.0, 20);
+    direct.set_window_opacity(70);
+    assert_eq!(direct.window_opacity.0, 70);
+    assert!(direct.transparent_backgrounds.0);
+    direct.set_window_opacity(100);
+    assert_eq!(direct.window_opacity.0, 100);
+    assert!(!direct.transparent_backgrounds.0);
+}
+
+#[test]
+fn message_log_retention_round_trips_and_reads_strings() {
+    assert_eq!(
+        Settings::default().message_log_retention,
+        MessageLogRetention::OnClose
+    );
+    let untouched = serde_json::to_value(Settings::default()).unwrap();
+    assert!(untouched.get("MessageLogRetention").is_none());
+    for retention in MessageLogRetention::ALL {
+        let settings = Settings {
+            message_log_retention: retention,
+            ..Default::default()
+        };
+        let written = serde_json::to_value(&settings).unwrap();
+        if retention == MessageLogRetention::OnClose {
+            assert!(written.get("MessageLogRetention").is_none());
+        } else {
+            assert_eq!(
+                written["MessageLogRetention"],
+                serde_json::json!(retention as i32)
+            );
+        }
+        let saved = serde_json::to_vec(&settings).unwrap();
+        let restored = Settings::from_json(&saved).unwrap();
+        assert_eq!(restored.message_log_retention, retention);
+    }
+    assert_eq!(
+        read(r#"{"MessageLogRetention":"Days7"}"#).message_log_retention,
+        MessageLogRetention::Days7
+    );
+    for json in [
+        r#"{"MessageLogRetention":99}"#,
+        r#"{"MessageLogRetention":"bogus"}"#,
+    ] {
+        assert_eq!(
+            read(json).message_log_retention,
+            MessageLogRetention::OnClose,
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn message_log_retention_labels_ages_and_persistence() {
+    assert_eq!(
+        MessageLogRetention::ALL.map(MessageLogRetention::label),
+        ["Clear on close", "3 days", "7 days", "1 month", "Never"]
+    );
+    assert_eq!(MessageLogRetention::OnClose.max_age_secs(), None);
+    assert_eq!(MessageLogRetention::Days3.max_age_secs(), Some(3 * 86_400));
+    assert_eq!(MessageLogRetention::Days7.max_age_secs(), Some(7 * 86_400));
+    assert_eq!(
+        MessageLogRetention::Month1.max_age_secs(),
+        Some(30 * 86_400)
+    );
+    assert_eq!(MessageLogRetention::Never.max_age_secs(), None);
+    assert!(!MessageLogRetention::OnClose.persists());
+    assert!(MessageLogRetention::Days3.persists());
+    assert!(MessageLogRetention::Days7.persists());
+    assert!(MessageLogRetention::Month1.persists());
+    assert!(MessageLogRetention::Never.persists());
 }

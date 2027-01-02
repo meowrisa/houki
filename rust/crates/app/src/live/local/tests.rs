@@ -11,7 +11,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 const ME: &str = "101";
 const PEER: &str = "102";
@@ -35,6 +35,8 @@ struct World {
     sent: Mutex<Vec<Value>>,
     client: Mutex<Option<mpsc::UnboundedSender<Frame>>>,
     sequence: AtomicU32,
+    unlinked: AtomicBool,
+    play_status: AtomicU16,
 }
 
 impl World {
@@ -89,6 +91,14 @@ impl HttpTransport for Http {
             body,
         });
         let url = request.url.as_str();
+        let status = if url.ends_with("/me/player/play") {
+            match self.0.play_status.load(Ordering::SeqCst) {
+                0 => 200,
+                status => status,
+            }
+        } else {
+            200
+        };
         let answer = if url.ends_with("/rpc") {
             json!({ "id": GAME, "name": "Factory", "icon": "abc" })
         } else if url.ends_with("/assets") {
@@ -96,7 +106,11 @@ impl HttpTransport for Http {
         } else if url.contains("/activities/") {
             json!({ "secret": "let-me-in" })
         } else if url.ends_with("/connections") {
-            json!([{ "type": "spotify", "id": "someone" }])
+            if self.0.unlinked.load(Ordering::SeqCst) {
+                json!([])
+            } else {
+                json!([{ "type": "spotify", "id": "someone" }])
+            }
         } else if url.ends_with("/access-token") {
             json!({ "access_token": "spotify-token" })
         } else if url.ends_with("/messages") {
@@ -109,7 +123,7 @@ impl HttpTransport for Http {
         };
         Box::pin(async move {
             Ok(HttpResponse {
-                status: 200,
+                status,
                 headers: Headers::new(),
                 body: answer.to_string().into_bytes(),
             })
@@ -289,11 +303,24 @@ impl Rig {
     }
 
     fn peer(&self, activities: Value) {
+        self.peer_with_status("online", activities);
+    }
+
+    fn peer_offline(&self) {
+        self.peer_with_status("offline", json!([]));
+    }
+
+    fn peer_with_status(&self, status: &str, activities: Value) {
+        let client_status = if status == "offline" {
+            json!({})
+        } else {
+            json!({ "desktop": "online" })
+        };
         self.world.push(
             "PRESENCE_UPDATE",
             json!({
-                "user": { "id": PEER }, "status": "online", "activities": activities,
-                "client_status": { "desktop": "online" },
+                "user": { "id": PEER }, "status": status, "activities": activities,
+                "client_status": client_status,
             }),
         );
     }
@@ -305,6 +332,18 @@ impl Rig {
             } => presence_updates
                 .iter()
                 .any(|(id, p)| &**id == PEER && !p.activities.is_empty())
+                .then_some(()),
+            _ => None,
+        });
+    }
+
+    fn peer_seen_empty(&mut self) {
+        self.event(|event| match event {
+            BridgeEvent::Updates {
+                presence_updates, ..
+            } => presence_updates
+                .iter()
+                .any(|(id, p)| &**id == PEER && p.activities.is_empty())
                 .then_some(()),
             _ => None,
         });
@@ -554,9 +593,39 @@ fn listening_along_follows_songs_until_they_end() {
         json!([format!("spotify:track:{NEXT_SONG}")])
     );
 
-    rig.peer(json!([]));
+    rig.peer_offline();
     assert_eq!(rig.event(who), None);
     assert!(rig.world.presences().is_empty(), "nothing was shared");
+}
+
+#[test]
+fn listening_along_keeps_the_next_song_after_a_brief_gap() {
+    let mut rig = Rig::new(Settings::default());
+    rig.peer_hears(SONG, now_ms() - 60_000);
+    rig.peer_seen();
+    rig.send(BridgeCmd::ListenAlong {
+        user_id: PEER.into(),
+    });
+    let who = |event: &BridgeEvent| match event {
+        BridgeEvent::Listening(who) => Some(who.clone()),
+        _ => None,
+    };
+    assert_eq!(rig.event(who).as_deref(), Some(PEER));
+    rig.until("first song", |rig| rig.world.asked("me/player/play").pop());
+
+    // Discord briefly reports the host online without a Spotify activity between tracks.
+    rig.peer(json!([]));
+    rig.peer_seen_empty();
+    rig.peer_hears(NEXT_SONG, now_ms());
+    let songs = rig.until("next song after gap", |rig| {
+        let all = rig.world.asked("me/player/play");
+        (all.len() > 1).then_some(all)
+    });
+    assert_eq!(songs.len(), 2);
+    assert_eq!(
+        songs[1].body["uris"],
+        json!([format!("spotify:track:{NEXT_SONG}")])
+    );
 }
 
 #[test]
@@ -592,4 +661,316 @@ fn songs_need_an_id_and_to_be_playing() {
 fn only_applications_can_be_started() {
     assert_eq!(launch_address("123").as_deref(), Some("discord-123://"));
     assert_eq!(launch_address("evil://x"), None);
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn controller() -> SessionController {
+    SessionController::new(
+        Arc::new(TransportGuard::offline()),
+        Arc::new(aaacord_net::identity::Identity::new()),
+    )
+}
+
+fn following(song: &str, title: &str, round: u64, gap_round: Option<u64>) -> Following {
+    let now = now_ms();
+    Following {
+        user: PEER.into(),
+        party: format!("spotify:{PEER}").into(),
+        song: song.into(),
+        title: title.into(),
+        start: now - 50_000,
+        end: Some(now + 200_000),
+        asked: Instant::now() - Duration::from_secs(30),
+        round,
+        gap_round,
+    }
+}
+
+fn hears(song: &str, start: i64) -> Value {
+    json!([{
+        "type": 2, "name": "Spotify", "details": "Song", "sync_id": song, "flags": 48,
+        "party": { "id": format!("spotify:{PEER}") }, "session_id": "peer-session",
+        "timestamps": { "start": start, "end": start + 200_000 },
+    }])
+}
+
+fn presence_apply(controller: &mut SessionController, status: &str, activities: Value) {
+    let client_status = if status == "offline" {
+        json!({})
+    } else {
+        json!({ "desktop": "online" })
+    };
+    controller.reducer.directory.presence.apply(
+        &json!({
+            "user": { "id": PEER }, "status": status, "activities": activities,
+            "client_status": client_status,
+        }),
+        None,
+    );
+}
+
+fn session_for(world: Arc<World>) -> Arc<Session> {
+    let transports = Transports {
+        http: Arc::new(Http(world.clone())),
+        sockets: Arc::new(Sockets(world)),
+    };
+    Arc::new(
+        Session::new(
+            Secret::new("token"),
+            transports,
+            Arc::new(aaacord_net::identity::Identity::new()),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn a_long_host_gap_unfollows_and_stale_rounds_do_not() {
+    runtime().block_on(async {
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (mut local, _) = Local::new(None, events_tx);
+        let mut controller = controller();
+        let mut workspace = Workspace::new(ME, "me");
+        let settings = Settings::default();
+        presence_apply(&mut controller, "online", json!([]));
+
+        local.following = Some(following(SONG, "Song", 0, None));
+        assert!(!local.follow(&controller, &settings).await);
+        let round = local
+            .following
+            .as_ref()
+            .unwrap()
+            .gap_round
+            .expect("a gap timer");
+        assert!(!local.follow(&controller, &settings).await);
+        assert_eq!(local.following.as_ref().unwrap().gap_round, Some(round));
+
+        // A timer from an older round is stale.
+        assert!(
+            !local
+                .event(
+                    LocalEvent::FollowGap(round.wrapping_sub(1)),
+                    &mut controller,
+                    &mut workspace,
+                    &settings,
+                )
+                .await
+        );
+        assert!(local.following.is_some());
+
+        // The matching timer unfollows.
+        let _ = local
+            .event(
+                LocalEvent::FollowGap(round),
+                &mut controller,
+                &mut workspace,
+                &settings,
+            )
+            .await;
+        assert!(local.following.is_none());
+        assert!(matches!(
+            events_rx.try_recv().unwrap(),
+            BridgeEvent::Listening(None)
+        ));
+    });
+}
+
+#[test]
+fn an_offline_host_unfollows_at_once() {
+    runtime().block_on(async {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (mut local, _) = Local::new(None, events_tx);
+        let mut controller = controller();
+        let settings = Settings::default();
+        presence_apply(&mut controller, "offline", json!([]));
+        local.following = Some(following(SONG, "Song", 0, None));
+        local.follow(&controller, &settings).await;
+        assert!(local.following.is_none());
+    });
+}
+
+#[test]
+fn a_finished_local_song_does_not_cancel_listen_along() {
+    runtime().block_on(async {
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (mut local, _) = Local::new(None, events_tx);
+        let mut controller = controller();
+        let settings = Settings::default();
+        let base = Track {
+            id: SONG.into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            art: "".into(),
+            duration_ms: 200_000,
+            position_ms: 50_000,
+            at_ms: now_ms(),
+            playing: true,
+        };
+
+        // Within SETTLE nothing cancels following.
+        let mut settling = following(SONG, "Song", 0, None);
+        settling.asked = Instant::now();
+        local.following = Some(settling);
+        local.check_following(None);
+        assert!(local.following.is_some());
+
+        local.following = Some(following(SONG, "Song", 0, None));
+        // Near the end of the local track is still part of listening along.
+        local.check_following(Some(&Track {
+            position_ms: 196_000,
+            ..base.clone()
+        }));
+        assert!(local.following.is_some());
+        // Finished and reset to the start, paused.
+        local.check_following(Some(&Track {
+            position_ms: 0,
+            playing: false,
+            ..base.clone()
+        }));
+        assert!(local.following.is_some());
+        // Windows names the song by title with different case.
+        local.check_following(Some(&Track {
+            id: "".into(),
+            title: "  song  ".into(),
+            ..base
+        }));
+        assert!(local.following.is_some());
+
+        // The host's next song is followed and played.
+        presence_apply(&mut controller, "online", hears(NEXT_SONG, now_ms()));
+        local.follow(&controller, &settings).await;
+        assert_eq!(&*local.following.as_ref().unwrap().song, NEXT_SONG);
+        assert!(events_rx.try_recv().is_err(), "no unfollow was sent");
+    });
+}
+
+#[test]
+fn a_member_list_update_follows_the_hosts_next_song() {
+    runtime().block_on(async {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (mut local, _) = Local::new(None, events_tx);
+        let mut controller = controller();
+        let mut workspace = Workspace::new(ME, "me");
+        let settings = Settings::default();
+        presence_apply(&mut controller, "online", hears(NEXT_SONG, now_ms()));
+        local.following = Some(following(SONG, "Song", 0, None));
+        let _ = local
+            .updates(
+                &[SessionUpdate::MemberListUpdated { visible: true }],
+                &mut controller,
+                &mut workspace,
+                &settings,
+            )
+            .await;
+        assert_eq!(&*local.following.as_ref().unwrap().song, NEXT_SONG);
+    });
+}
+
+#[test]
+fn play_uses_the_linked_spotify_api_before_the_local_player() {
+    runtime().block_on(async {
+        let world = Arc::new(World::default());
+        let session = session_for(world.clone());
+        let called = Arc::new(AtomicU32::new(0));
+        let local_called = called.clone();
+        let error = play_with(
+            session,
+            SONG.into(),
+            now_ms() - 10_000,
+            true,
+            move |id, position| {
+                assert_eq!(id, SONG);
+                assert!((9_000..12_000).contains(&position), "{position}");
+                local_called.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(error, None);
+        assert_eq!(called.load(Ordering::SeqCst), 0);
+        let asked = world.asked("me/player/play");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].method, "PUT");
+        assert_eq!(
+            asked[0].body["uris"],
+            json!([format!("spotify:track:{SONG}")])
+        );
+    });
+}
+
+#[test]
+fn play_falls_back_to_the_local_player_when_spotify_fails() {
+    runtime().block_on(async {
+        let world = Arc::new(World::default());
+        world.play_status.store(404, Ordering::SeqCst);
+        let session = session_for(world.clone());
+        let called = Arc::new(AtomicU32::new(0));
+        let local_called = called.clone();
+        let saw_api = Arc::new(AtomicBool::new(false));
+        let saw_api_local = saw_api.clone();
+        let world_check = world.clone();
+        let error = play_with(
+            session,
+            SONG.into(),
+            now_ms() - 5_000,
+            true,
+            move |id, position| {
+                saw_api_local.store(
+                    world_check.asked("me/player/play").len() == 1
+                        && id.as_str() == SONG
+                        && (4_000..6_000).contains(&position),
+                    Ordering::SeqCst,
+                );
+                local_called.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(error, None);
+        assert_eq!(called.load(Ordering::SeqCst), 1);
+        assert!(saw_api.load(Ordering::SeqCst));
+        assert_eq!(world.asked("me/player/play").len(), 1);
+    });
+}
+
+#[test]
+fn play_falls_back_to_the_local_player_when_not_linked() {
+    runtime().block_on(async {
+        let world = Arc::new(World::default());
+        world.unlinked.store(true, Ordering::SeqCst);
+        let session = session_for(world.clone());
+        let called = Arc::new(AtomicU32::new(0));
+        let local_called = called.clone();
+        let saw_no_api = Arc::new(AtomicBool::new(false));
+        let saw_no_api_local = saw_no_api.clone();
+        let world_check = world.clone();
+        let error = play_with(
+            session,
+            SONG.into(),
+            now_ms() - 2_000,
+            true,
+            move |id, position| {
+                saw_no_api_local.store(
+                    world_check.asked("me/player/play").is_empty()
+                        && id.as_str() == SONG
+                        && (1_000..3_000).contains(&position),
+                    Ordering::SeqCst,
+                );
+                local_called.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(error, None);
+        assert_eq!(called.load(Ordering::SeqCst), 1);
+        assert!(saw_no_api.load(Ordering::SeqCst));
+        assert!(world.asked("me/player/play").is_empty());
+    });
 }

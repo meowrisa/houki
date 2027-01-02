@@ -6,6 +6,7 @@
 //! [`super::apply_presence`].
 
 use super::{ActivitySend, BridgeCmd, BridgeEvent, snapshot_room};
+use aaacord_directory::Status;
 use aaacord_net::api::{SpotifyApi, SpotifyError, SpotifyTrack};
 use aaacord_net::rest::Session;
 use aaacord_net::secret::Secret;
@@ -39,9 +40,15 @@ const MAX_REQUESTS: usize = 32;
 /// How long a direct message may take to appear after it was opened.
 const DIRECT_WAIT: Duration = Duration::from_secs(20);
 /// How long Spotify may show another song after it was told what to play.
-const SETTLE: Duration = Duration::from_secs(10);
+const SETTLE: Duration = Duration::from_secs(12);
+/// How long the host may have no song while still online between two tracks.
+const FOLLOW_GAP: Duration = Duration::from_secs(20);
 /// Around the end of a song the next one may start here before the other side reports it.
-const SONG_END_MS: i64 = 8_000;
+const SONG_END_MS: i64 = 15_000;
+/// How close to the end a local song counts as transitioning.
+const TRACK_END_MS: i64 = 5_000;
+/// How close to the start a stopped local song is after it ended and reset.
+const TRACK_RESET_MS: i64 = 3_000;
 /// How far two positions in a song may be apart.
 const DRIFT_MS: i64 = 3_000;
 
@@ -70,6 +77,8 @@ pub(super) enum LocalEvent {
     Game(Option<RunningGame>),
     Watching(Result<MusicWatch, MusicError>),
     Music(Option<Track>),
+    /// The host has had no song long enough to stop following.
+    FollowGap(u64),
     /// Spotify's own answer about a song that this computer could only name.
     Song {
         track: Track,
@@ -99,6 +108,8 @@ struct Following {
     start: i64,
     end: Option<i64>,
     asked: Instant,
+    round: u64,
+    gap_round: Option<u64>,
 }
 
 struct Request {
@@ -143,6 +154,7 @@ pub(super) struct Local {
     ask: Option<PendingAsk>,
     following: Option<Following>,
     play_round: u64,
+    follow_round: u64,
 }
 
 fn now_ms() -> i64 {
@@ -271,28 +283,47 @@ async fn identify(session: Arc<Session>, title: Text) -> Option<SpotifyTrack> {
 
 /// Plays a song in Spotify on this computer, or wherever the linked account is active.
 async fn play(session: Arc<Session>, song: Text, start: i64, programs: bool) -> Option<String> {
-    let position = |start: i64| (now_ms() - start).max(0);
+    play_with(session, song, start, programs, |id, position| {
+        MusicPlayer::play(&id, position)
+    })
+    .await
+}
+
+/// [`play`] with the local player supplied, so tests do not touch Spotify desktop.
+async fn play_with(
+    session: Arc<Session>,
+    song: Text,
+    start: i64,
+    programs: bool,
+    local: impl FnOnce(String, i64) -> Result<(), MusicError> + Send + 'static,
+) -> Option<String> {
+    let position = (now_ms() - start).max(0);
+    let mut api_error = None;
+    if let Some(token) = spotify_access(&session).await {
+        match SpotifyApi::new(session.transports().http.clone())
+            .play(&token, &song, position.unsigned_abs())
+            .await
+        {
+            Ok(()) => return None,
+            Err(error) => api_error = Some(error),
+        }
+    }
     if programs {
         let id = song.clone();
-        let done =
-            tokio::task::spawn_blocking(move || MusicPlayer::play(&id, position(start))).await;
+        let done = tokio::task::spawn_blocking(move || local(id.to_string(), position)).await;
         match done {
             Ok(Ok(())) => return None,
             Ok(Err(MusicError::InvalidId)) => return Some("This song can’t be played.".into()),
             _ => {}
         }
     }
-    let Some(token) = spotify_access(&session).await else {
-        return Some("Open Spotify to listen along.".into());
-    };
-    match SpotifyApi::new(session.transports().http.clone())
-        .play(&token, &song, position(start).unsigned_abs())
-        .await
-    {
-        Ok(()) => None,
-        Err(SpotifyError::NoActiveDevice) => Some("Open Spotify to listen along.".into()),
-        Err(error) => Some(error.to_string()),
+    if let Some(error) = api_error {
+        return Some(match error {
+            SpotifyError::NoActiveDevice => "Open Spotify to listen along.".into(),
+            error => error.to_string(),
+        });
     }
+    Some("Open Spotify to listen along.".into())
 }
 
 impl Local {
@@ -325,6 +356,7 @@ impl Local {
             ask: None,
             following: None,
             play_round: 0,
+            follow_round: 0,
         };
         (local, rx)
     }
@@ -570,6 +602,25 @@ impl Local {
                 self.check_following(track.as_ref());
                 self.track = track;
                 self.share_song(controller, settings)
+            }
+            LocalEvent::FollowGap(round) => {
+                let matches = self.following.as_ref().is_some_and(|following| {
+                    following.round == round && following.gap_round == Some(round)
+                });
+                if !matches {
+                    return false;
+                }
+                let Some(host) = self
+                    .following
+                    .as_ref()
+                    .map(|following| following.user.clone())
+                else {
+                    return false;
+                };
+                if Self::song_of(controller, &host).is_some() {
+                    return self.follow(controller, settings).await;
+                }
+                self.unfollow(controller, settings, true).await
             }
             LocalEvent::Song { track, found } => {
                 let current = self
@@ -1024,6 +1075,9 @@ impl Local {
                 {
                     send |= self.follow(controller, settings).await;
                 }
+                SessionUpdate::MemberListUpdated { .. } if self.following.is_some() => {
+                    send |= self.follow(controller, settings).await;
+                }
                 SessionUpdate::DirectRoomsUpdated => self.send_ask(controller, workspace).await,
                 SessionUpdate::Alert { post, .. } => self.asked(post),
                 _ => {}
@@ -1081,6 +1135,8 @@ impl Local {
             start: song.start.unwrap_or_else(now_ms),
             end: song.end,
             asked: Instant::now(),
+            round: 0,
+            gap_round: None,
         })
     }
 
@@ -1124,14 +1180,52 @@ impl Local {
         let Some(now) = &self.following else {
             return false;
         };
-        let Some(mut next) = Self::song_of(controller, &now.user) else {
-            return self.unfollow(controller, settings, true).await;
+        let host = now.user.clone();
+        let Some(mut next) = Self::song_of(controller, &host) else {
+            let offline = controller
+                .reducer
+                .directory
+                .presence
+                .get(&host)
+                .is_some_and(|presence| {
+                    matches!(presence.status, Status::Offline | Status::Invisible)
+                });
+            if offline {
+                return self.unfollow(controller, settings, true).await;
+            }
+            if self
+                .following
+                .as_ref()
+                .is_some_and(|following| following.gap_round.is_none())
+            {
+                self.follow_round = self.follow_round.wrapping_add(1);
+                let round = self.follow_round;
+                if let Some(following) = self.following.as_mut() {
+                    following.round = round;
+                    following.gap_round = Some(round);
+                }
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(FOLLOW_GAP).await;
+                    let _ = tx.send(LocalEvent::FollowGap(round));
+                });
+            }
+            return false;
         };
+        let now = self.following.as_ref().expect("still following");
         let same = next.song == now.song && (next.start - now.start).abs() <= DRIFT_MS;
         let party = next.party != now.party;
+        let round = if now.gap_round.is_some() {
+            now.round.wrapping_add(1)
+        } else {
+            now.round
+        };
         if same {
             next.asked = now.asked;
-        } else {
+        }
+        next.round = round;
+        next.gap_round = None;
+        if !same {
             self.start_song(&next, controller);
         }
         self.following = Some(next);
@@ -1145,14 +1239,22 @@ impl Local {
         };
         let ending = following
             .end
-            .is_some_and(|end| now_ms() > end - SONG_END_MS);
-        if following.asked.elapsed() < SETTLE || ending {
+            .is_some_and(|end| now_ms() >= end.saturating_sub(SONG_END_MS));
+        let transitioning = track.is_some_and(|track| {
+            (track.duration_ms > 0
+                && track.position_ms.saturating_add(TRACK_END_MS) >= track.duration_ms)
+                || (!track.playing && track.duration_ms > 0 && track.position_ms <= TRACK_RESET_MS)
+        });
+        if following.asked.elapsed() < SETTLE || ending || transitioning {
             return;
         }
         let same = track.is_some_and(|track| {
             track.playing
                 && if track.id.is_empty() {
-                    track.title == following.title
+                    track
+                        .title
+                        .trim()
+                        .eq_ignore_ascii_case(following.title.trim())
                 } else {
                     track.id == following.song
                 }

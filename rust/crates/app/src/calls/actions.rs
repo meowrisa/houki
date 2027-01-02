@@ -19,17 +19,30 @@ pub fn can_join(center: &CallCenter, room: &Room) -> bool {
         && (room.channel.kind.is_voice() || room.channel.kind.is_dm())
 }
 
+/// Why a locked voice channel cannot be joined, whatever else is going on.
+pub const LOCKED_REASON: &str = "This channel is locked — you don’t have permission to join.";
+
 /// Why the Join button of `room` is disabled.
 pub fn join_blocked(store: &Store, center: &CallCenter, room: &Room) -> Option<&'static str> {
+    if !room.channel.access.join {
+        return Some(LOCKED_REASON);
+    }
     model::unavailable_reason(store, center).or_else(|| {
-        if !room.channel.access.join {
-            Some("You don’t have permission to join")
-        } else if center.snapshot().call.is_some() {
+        if center.snapshot().call.is_some() {
             Some("Leave your current call to join here")
         } else {
             None
         }
     })
+}
+
+/// Why a click on a voice channel row cannot switch to it.
+pub fn switch_blocked(store: &Store, center: &CallCenter, room: &Room) -> Option<&'static str> {
+    if !room.channel.access.join {
+        Some(LOCKED_REASON)
+    } else {
+        model::unavailable_reason(store, center)
+    }
 }
 
 /// The join state chosen with the bottom-left icons, or by the voice preferences.

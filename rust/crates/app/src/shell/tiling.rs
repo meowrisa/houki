@@ -369,6 +369,53 @@ impl TilingState {
         }
     }
 
+    /// Removes any split slot holding the primary room.
+    ///
+    /// When a valid `replacement` is given (different from `primary` and not already in
+    /// another split slot), the first matching slot takes its place; any other matching slot
+    /// is closed. Otherwise matching slots are closed. Returns whether anything changed.
+    pub fn dedupe_against_primary(
+        &mut self,
+        primary: &Id,
+        replacement: Option<&Id>,
+        layout: &mut Layout,
+    ) -> bool {
+        let mut deduped = false;
+        loop {
+            let in_secondary = matches!(
+                self.secondary.as_ref().map(|slot| &slot.content),
+                Some(TileContent::Room(id)) if id == primary
+            );
+            let in_tertiary = matches!(
+                self.tertiary.as_ref().map(|slot| &slot.content),
+                Some(TileContent::Room(id)) if id == primary
+            );
+            if !in_secondary && !in_tertiary {
+                break;
+            }
+            let valid = replacement.filter(|&prev| prev != primary && !self.contains_room(prev));
+            if in_secondary {
+                if let Some(prev) = valid {
+                    if let Some(slot) = self.secondary.as_mut() {
+                        slot.content = TileContent::Room(prev.clone());
+                    }
+                    self.normalize(layout);
+                } else {
+                    self.close_slot(false, layout);
+                }
+            } else if let Some(prev) = valid {
+                if let Some(slot) = self.tertiary.as_mut() {
+                    slot.content = TileContent::Room(prev.clone());
+                }
+                self.normalize(layout);
+            } else {
+                self.close_slot(true, layout);
+            }
+            deduped = true;
+        }
+        deduped
+    }
+
     /// Docks the tools panel into a split slot.
     ///
     /// If tools is already docked, updates its orientation and returns `None`.
@@ -1647,6 +1694,122 @@ mod tests {
         assert_eq!(layout.mixer_placement, "Tab");
         assert_eq!(layout.split_room_id.as_deref(), Some("r2"));
         assert!(layout.split_below);
+    }
+
+    #[test]
+    fn dedupe_against_primary_replaces_secondary_and_tertiary_with_valid_replacement() {
+        // Matching secondary slot is replaced in place, preserving orientation.
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("a"), false, &mut layout);
+        state.split_room(id("c"), true, &mut layout);
+        assert!(state.dedupe_against_primary(&id("a"), Some(&id("b")), &mut layout));
+        assert_eq!(
+            state.secondary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("b")))
+        );
+        assert_eq!(
+            state.tertiary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("c")))
+        );
+        assert_eq!(layout.split_room_id.as_deref(), Some("b"));
+        assert_eq!(layout.split_room_id2.as_deref(), Some("c"));
+
+        // Matching tertiary slot is replaced in place, preserving orientation.
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("b"), false, &mut layout);
+        state.split_room(id("a"), true, &mut layout);
+        assert!(state.dedupe_against_primary(&id("a"), Some(&id("c")), &mut layout));
+        assert_eq!(
+            state.secondary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("b")))
+        );
+        assert_eq!(
+            state.tertiary,
+            Some(TileSlot {
+                content: TileContent::Room(id("c")),
+                below: true,
+            })
+        );
+        assert_eq!(layout.split_room_id2.as_deref(), Some("c"));
+        assert!(layout.split_below2);
+    }
+
+    #[test]
+    fn dedupe_against_primary_closes_slot_without_valid_replacement() {
+        // No replacement closes the matching secondary slot.
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("a"), false, &mut layout);
+        assert!(state.dedupe_against_primary(&id("a"), None, &mut layout));
+        assert!(state.secondary.is_none());
+        assert!(state.tertiary.is_none());
+        assert_eq!(layout.split_room_id, None);
+
+        // Replacement equal to primary closes the slot.
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("b"), false, &mut layout);
+        state.split_room(id("a"), true, &mut layout);
+        assert!(state.dedupe_against_primary(&id("a"), Some(&id("a")), &mut layout));
+        assert_eq!(
+            state.secondary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("b")))
+        );
+        assert!(state.tertiary.is_none());
+        assert_eq!(layout.split_room_id2, None);
+
+        // Replacement already present in the other split slot closes the matching slot.
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("b"), false, &mut layout);
+        state.split_room(id("a"), true, &mut layout);
+        assert!(state.dedupe_against_primary(&id("a"), Some(&id("b")), &mut layout));
+        assert_eq!(
+            state.secondary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("b")))
+        );
+        assert!(state.tertiary.is_none());
+    }
+
+    #[test]
+    fn dedupe_against_primary_removes_every_duplicate_when_both_slots_match() {
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.secondary = Some(TileSlot {
+            content: TileContent::Room(id("a")),
+            below: false,
+        });
+        state.tertiary = Some(TileSlot {
+            content: TileContent::Room(id("a")),
+            below: true,
+        });
+        assert!(state.dedupe_against_primary(&id("a"), Some(&id("b")), &mut layout));
+        assert!(!state.contains_room(&id("a")));
+        assert_eq!(
+            state.secondary.as_ref().map(|s| &s.content),
+            Some(&TileContent::Room(id("b")))
+        );
+        assert!(state.tertiary.is_none());
+        assert_eq!(layout.split_room_id.as_deref(), Some("b"));
+        assert_eq!(layout.split_room_id2, None);
+    }
+
+    #[test]
+    fn dedupe_against_primary_is_noop_when_primary_is_not_split() {
+        let mut state = TilingState::new();
+        let mut layout = Layout::default();
+        state.split_room(id("b"), false, &mut layout);
+        state.split_room(id("c"), true, &mut layout);
+        let before_state = state.clone();
+        let before_layout = layout.clone();
+        assert!(!state.dedupe_against_primary(&id("a"), Some(&id("d")), &mut layout));
+        assert_eq!(state, before_state);
+        assert_eq!(layout.split_room_id, before_layout.split_room_id);
+        assert_eq!(layout.split_room_id2, before_layout.split_room_id2);
+        assert_eq!(layout.split_below, before_layout.split_below);
+        assert_eq!(layout.split_below2, before_layout.split_below2);
     }
 
     #[test]

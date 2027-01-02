@@ -19,6 +19,7 @@ pub(super) struct Hosted {
     focus: FocusHandle,
     escape_closes: bool,
     held: keys::Held,
+    voice_held: keys::Held,
     _subscriptions: [Subscription; 2],
 }
 
@@ -38,24 +39,29 @@ impl Hosted {
         let lost = cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let this = Self {
+        let mut this = Self {
             shell,
             content: None,
             title,
             focus,
             escape_closes,
             held: keys::Held::default(),
+            voice_held: keys::Held::default(),
             _subscriptions: [activation, lost],
         };
         this.report(window, cx);
         this
     }
 
-    fn report(&self, window: &Window, cx: &mut Context<Self>) {
+    fn report(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (id, active) = (
             window.window_handle().window_id(),
             window.is_window_active(),
         );
+        if !active {
+            self.held.clear();
+            self.voice_held.clear();
+        }
         let _ = self
             .shell
             .update(cx, |shell, cx| shell.window_focus(id, active, cx));
@@ -115,9 +121,34 @@ impl Render for Hosted {
                 if used.unwrap_or_default() {
                     cx.stop_propagation();
                     window.prevent_default();
+                    return;
+                }
+                let typing = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input"));
+                let shell = this.shell.clone();
+                let matched = shell.update(cx, |shell, cx| {
+                    if shell.capturing_key(cx) {
+                        return None;
+                    }
+                    let action = this.voice_held.press_voice(
+                        shell.store().read(cx).settings(),
+                        &event.keystroke,
+                        typing,
+                    )?;
+                    if !event.is_held && !shell.hotkeys.has_backend() {
+                        shell.voice_action(action, cx);
+                    }
+                    Some(())
+                });
+                if matched.ok().flatten().is_some() {
+                    cx.stop_propagation();
+                    window.prevent_default();
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.voice_held.release(&event.keystroke);
                 let _ = this
                     .shell
                     .update(cx, |shell, cx| shell.talk_up(&event.keystroke.key, cx));

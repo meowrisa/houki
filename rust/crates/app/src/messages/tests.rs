@@ -1018,3 +1018,102 @@ fn reacting_goes_by_what_the_message_already_has(cx: &mut TestAppContext) {
         assert!(!s.live().local_reactions.contains_key("🔥"));
     });
 }
+
+#[gpui::test]
+fn an_edited_message_menu_offers_message_history(cx: &mut TestAppContext) {
+    let mut message = post("100", "now");
+    message.history = vec!["before".into()];
+    message.edited = true;
+    let fixture = open(vec![message.clone()], cx);
+    let entries = fixture
+        .cx
+        .read(|cx| fixture.view.read(cx).menu_entries(&message, cx));
+    assert!(entries.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Item(item) if item.id == "history" && item.label == "View message history"
+    )));
+    assert!(
+        !entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item(item) if item.label == "View edit history"
+        )),
+        "old wording must be gone"
+    );
+}
+
+#[gpui::test]
+fn history_dialog_previews_every_version_as_formatted_message(cx: &mut TestAppContext) {
+    let mut message = post("100", "now **fresh**");
+    message.history = vec!["first **bold**".into(), "second *soft*".into()];
+    message.edited = true;
+    let mut fixture = open(vec![message], cx);
+    fixture.act("100", "history");
+    let dialog = fixture
+        .cx
+        .read(|cx| {
+            fixture
+                .view
+                .read(cx)
+                .history_dialog
+                .as_ref()
+                .map(|(dialog, _)| dialog.clone())
+        })
+        .expect("the history dialog opened");
+    fixture.cx.read(|cx| {
+        let dialog = dialog.read(cx);
+        let versions = dialog.versions();
+        assert_eq!(
+            versions
+                .iter()
+                .map(|entry| entry.label.as_ref())
+                .collect::<Vec<_>>(),
+            ["Original", "Edit 1", "Current"]
+        );
+        assert!(!versions[0].current && !versions[1].current && versions[2].current);
+        assert_eq!(versions[0].content.text(), "first bold");
+        assert!(!versions[0].content.text().contains("**"));
+        let bold = versions[0]
+            .content
+            .runs()
+            .iter()
+            .find(|run| run.style.bold)
+            .expect("bold span");
+        assert_eq!(
+            &versions[0].content.text()[bold.range.clone()],
+            "bold",
+            "markdown is parsed into styled spans"
+        );
+        assert_eq!(versions[1].content.text(), "second soft");
+        assert!(versions[1].content.runs().iter().any(|run| {
+            run.style.italic && &versions[1].content.text()[run.range.clone()] == "soft"
+        }));
+        assert_eq!(versions[2].content.text(), "now fresh");
+        assert!(versions[2].content.runs().iter().any(|run| {
+            run.style.bold && &versions[2].content.text()[run.range.clone()] == "fresh"
+        }));
+        assert_eq!(versions[0].author.as_ref(), "nico");
+        assert!(!versions[0].time.is_empty());
+    });
+}
+
+#[gpui::test]
+fn escape_closes_the_history_dialog(cx: &mut TestAppContext) {
+    let mut message = post("100", "edited");
+    message.history = vec!["before".into()];
+    message.edited = true;
+    let mut fixture = open(vec![message], cx);
+    fixture.act("100", "history");
+    assert!(
+        fixture
+            .cx
+            .read(|cx| fixture.view.read(cx).history_dialog.is_some())
+    );
+    fixture.cx.simulate_keystrokes("escape");
+    draw(fixture.cx);
+    assert!(
+        fixture
+            .cx
+            .read(|cx| fixture.view.read(cx).history_dialog.is_none()),
+        "Escape closes the dialog"
+    );
+}

@@ -289,7 +289,7 @@ impl NotificationsView {
             .child(heading("Notify me about"))
             .child(toggle(
                 "pref-dms",
-                "Direct messages",
+                "Direct Messages",
                 p.direct_messages,
                 NotificationPrefKey::DirectMessages,
                 cx,

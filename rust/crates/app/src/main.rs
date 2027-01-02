@@ -156,7 +156,7 @@ fn open_main(looks: Looks, offline_demo: bool, force_signin: bool, cx: &mut App)
     let bounds = Bounds::centered(None, initial_size(&looks, &settings, display), cx);
     let maximized = settings.remember_size && settings.maximized;
     let mut options = frame::window_options("Houki", bounds, frame::minimum_size());
-    if settings.transparent_backgrounds.0 {
+    if settings.is_window_transparent() {
         options.window_background = gpui::WindowBackgroundAppearance::Transparent;
     }
     if maximized {

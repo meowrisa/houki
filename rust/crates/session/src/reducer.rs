@@ -516,7 +516,7 @@ impl SessionReducer {
 
     fn ensure_dm_group(&self, workspace: &mut Workspace) {
         if workspace.group(DM_GROUP_ID).is_none() {
-            workspace.put_group(Group::new(DM_GROUP_ID, "Direct messages"));
+            workspace.put_group(Group::new(DM_GROUP_ID, "Direct Messages"));
         }
     }
 

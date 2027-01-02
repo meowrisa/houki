@@ -69,6 +69,7 @@ fn wallpaper_leaves_room_for_the_desktop() {
     theme.match_picture(&options(), Sample::extract(&pictures()[0]));
     assert!(theme.has_wallpaper());
     assert_eq!(theme.wallpaper_alpha(), 1.);
+    theme.window_opacity = 0.82;
     theme.transparent_backgrounds = true;
     let pane = theme.surface(theme.colors.panel);
     let desktop = (1. - pane.a) * (1. - theme.wallpaper_alpha());

@@ -13,6 +13,7 @@ pub mod icons;
 pub mod live;
 pub mod media;
 pub mod members;
+pub mod message_log_store;
 pub mod messages;
 pub(crate) mod motion;
 pub mod platform;

@@ -90,6 +90,30 @@ fn baseline_demo_sidebar() {
 }
 
 #[test]
+fn locked_voice_channels_are_marked_but_text_channels_are_not() {
+    let mut space = Workspace::new("1", "me");
+    let mut group = Group::new("g", "Guild");
+    group.loaded = true;
+    space.put_group(group);
+    for (id, kind, join) in [
+        ("voice-locked", RoomKind::Voice, false),
+        ("stage-locked", RoomKind::Stage, false),
+        ("voice-open", RoomKind::Voice, true),
+        ("text-locked", RoomKind::Text, false),
+    ] {
+        let mut channel = Channel::new(id, id, kind);
+        channel.guild_id = Some("g".into());
+        channel.access.join = join;
+        space.add_channel("g", channel);
+    }
+    let list = rows(&space, &Settings::default());
+    assert!(row(&list, "voice-locked").locked);
+    assert!(row(&list, "stage-locked").locked);
+    assert!(!row(&list, "voice-open").locked);
+    assert!(!row(&list, "text-locked").locked);
+}
+
+#[test]
 fn counts_and_flags_from_outside() {
     let (space, mut settings) = demo();
     settings.dm_avatars = false;
