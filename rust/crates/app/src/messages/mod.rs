@@ -5,6 +5,7 @@
 pub(crate) mod animation;
 mod context;
 mod convert;
+mod history;
 pub(crate) mod inline;
 pub mod locale;
 mod markdown;
@@ -46,6 +47,7 @@ use gpui::{
     IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
     Subscription, Task, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
+use history::MessageHistoryDialog;
 use locale::DateLocale;
 use spoilers::{Spoilers, conceal};
 use std::{
@@ -105,6 +107,7 @@ pub struct Conversation {
     scale: f32,
     menu: Option<(Entity<MenuView>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
+    history_dialog: Option<(Entity<MessageHistoryDialog>, Subscription)>,
     picker: Option<(Entity<EmojiPicker>, Point<Pixels>, Subscription)>,
     /// Short feedback state after clicking an invite card button, preventing double sends.
     pending_invites: HashMap<Id, (SharedString, Task<()>)>,
@@ -296,6 +299,7 @@ impl Conversation {
             scale: window.scale_factor(),
             menu: None,
             dialog: None,
+            history_dialog: None,
             picker: None,
             pending_invites: HashMap::new(),
             #[cfg(test)]
@@ -852,7 +856,7 @@ impl Conversation {
             item("profile", "View profile").into(),
         ]);
         if !post.history.is_empty() {
-            entries.push(item("history", "View edit history").into());
+            entries.push(item("history", "View message history").into());
         }
         entries.push(item("unread", "Mark unread").into());
         entries.push(if self.bookmarked(&post.id, cx) {
@@ -1022,19 +1026,11 @@ impl Conversation {
             "edit" => self.edit(id, cx),
             "profile" => cx.emit(ConversationEvent::Profile(post.user_id.clone())),
             "history" => {
-                let versions = post
-                    .history
-                    .iter()
-                    .map(|text| {
-                        if covered {
-                            conceal(text)
-                        } else {
-                            text.to_string()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                self.show("Edit history", versions, window, cx);
+                if let Some(entries) =
+                    self.writing(cx, |context, _, cx| history::versions(context, &post, cx))
+                {
+                    self.show_history(entries, window, cx);
+                }
             }
             "unread" => {
                 let remember = self.store.read(cx).settings().remember_read;
@@ -1131,6 +1127,21 @@ impl Conversation {
             cx.notify();
         });
         self.dialog = Some((dialog, closed));
+        cx.notify();
+    }
+
+    fn show_history(
+        &mut self,
+        entries: Vec<history::HistoryEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| MessageHistoryDialog::new(entries, window, cx));
+        let closed = cx.subscribe(&dialog, |this, _, _: &DialogEvent, cx| {
+            this.history_dialog = None;
+            cx.notify();
+        });
+        self.history_dialog = Some((dialog, closed));
         cx.notify();
     }
 
@@ -1336,6 +1347,9 @@ impl Render for Conversation {
                 )
             })
             .when_some(self.dialog.as_ref(), |this, (dialog, _)| {
+                this.child(dialog.clone())
+            })
+            .when_some(self.history_dialog.as_ref(), |this, (dialog, _)| {
                 this.child(dialog.clone())
             })
     }

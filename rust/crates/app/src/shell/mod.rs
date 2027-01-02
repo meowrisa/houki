@@ -212,6 +212,7 @@ pub struct Shell {
     /// The sidebar width while its splitter is being dragged.
     dragged: Option<f32>,
     held: keys::Held,
+    voice_held: keys::Held,
     /// Draws the caption as focused or not regardless of the real window.
     active: Option<bool>,
     /// The last size the window had when neither maximised nor full screen.
@@ -341,6 +342,7 @@ impl Shell {
             this.window_focus(id, window.is_window_active(), cx);
             if !window.is_window_active() {
                 this.held.clear();
+                this.voice_held.clear();
                 window.focus(&this.focus, cx);
             } else {
                 if this.modal.is_none() && this.prompt.is_none() {
@@ -423,6 +425,7 @@ impl Shell {
             voice,
             dragged: None,
             held: keys::Held::default(),
+            voice_held: keys::Held::default(),
             active: None,
             restore,
             _subscriptions: vec![
@@ -449,9 +452,10 @@ impl Shell {
         };
         if restore_splits {
             let store = shell.store.clone();
-            shell
-                .tiling
-                .restore_from_layout(&layout_copy, |id| store.read(cx).room(id).is_some());
+            let current_primary = shell.chrome.room.clone();
+            shell.tiling.restore_from_layout(&layout_copy, |id| {
+                current_primary.as_deref() != Some(id) && store.read(cx).room(id).is_some()
+            });
             shell.tiling.apply_fractions(&layout_copy);
             shell.sync_splits(window, cx);
         }
@@ -572,10 +576,24 @@ impl Shell {
         event: hotkeys::HotkeyEvent,
         cx: &mut Context<Self>,
     ) {
-        if hotkeys::HotkeyController::should_dispatch(
+        let chord = event.action.chord(self.store.read(cx).settings());
+        let typing_blocks = self.has_focus()
+            && keys::is_plain_text_chord(&chord)
+            && cx.active_window().is_some_and(|window| {
+                window
+                    .update(cx, |_, window, _| {
+                        window
+                            .context_stack()
+                            .iter()
+                            .any(|context| context.contains("Input"))
+                    })
+                    .unwrap_or(false)
+            });
+        if hotkeys::HotkeyController::should_dispatch_for(
             event,
             self.has_focus(),
             self.capturing_key(cx),
+            typing_blocks,
         ) {
             self.voice_action(event.action, cx);
         }
@@ -777,6 +795,28 @@ impl Shell {
             ping.is_some(),
         );
         payload.room_id = Some(room_id.clone());
+        if settings.show_preview {
+            let seed: &str =
+                if !store.workspace().is_demo() || &*post.user_id == aaacord_types::DEMO_ID {
+                    &post.user_id
+                } else {
+                    &post.author
+                };
+            payload.author_color = Some(crate::art::index(seed));
+            if !store.workspace().is_demo() && settings.avatars {
+                let guild = room.channel.guild_id.as_deref();
+                let own = guild.and_then(|guild| {
+                    let member = store.workspace().group(guild)?.member(&post.user_id)?;
+                    crate::face::in_server(guild, &member.id, &member.guild_avatar)
+                });
+                let face = own.or_else(|| {
+                    post.avatar
+                        .as_deref()
+                        .and_then(|avatar| crate::face::account(&post.user_id, avatar))
+                });
+                payload.face = face;
+            }
+        }
         Some(payload)
     }
 
@@ -813,7 +853,6 @@ impl Shell {
                 self.play_sound(Some(sound), false, cx);
             }
         }
-        let notified = planned.balloon.is_some();
         if let Some((title, text)) = planned.balloon {
             self.notify_system(title, text, payload.room_id.clone(), cx);
         }
@@ -821,7 +860,6 @@ impl Shell {
             let note = toast::Note {
                 payload,
                 corner: settings.popup_corner,
-                notified,
             };
             self.show_toast(note, cx);
         }
@@ -974,8 +1012,8 @@ impl Shell {
         match event {
             StoreEvent::Settings => {
                 let settings = store.read(cx).settings().clone();
-                if theme(cx).transparent_backgrounds != settings.transparent_backgrounds.0 {
-                    window.set_background_appearance(if settings.transparent_backgrounds.0 {
+                if theme(cx).window_transparent() != settings.is_window_transparent() {
+                    window.set_background_appearance(if settings.is_window_transparent() {
                         gpui::WindowBackgroundAppearance::Transparent
                     } else {
                         gpui::WindowBackgroundAppearance::Opaque
@@ -1137,6 +1175,7 @@ impl Shell {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chrome = Chrome::of(self.store.read(cx));
         let switched = chrome.room != self.chrome.room;
+        let prev_room = self.chrome.room.clone();
         if let Some(room) = chrome.room.clone().filter(|_| !chrome.page) {
             let is_forum =
                 self.store.read(cx).room(&room).is_some_and(|r| {
@@ -1184,6 +1223,24 @@ impl Shell {
             self.sync_thread_bar(window, cx);
         }
         if switched {
+            if let Some(new_primary) = self.chrome.room.clone()
+                && self.tiling.contains_room(&new_primary)
+            {
+                let replacement = prev_room.filter(|p| self.store.read(cx).room(p).is_some());
+                let mut deduped = false;
+                self.store.update(cx, |store, cx| {
+                    store.edit([], cx, |_, layout| {
+                        deduped = self.tiling.dedupe_against_primary(
+                            &new_primary,
+                            replacement.as_ref(),
+                            layout,
+                        );
+                    });
+                });
+                if deduped {
+                    self.sync_splits(window, cx);
+                }
+            }
             self.focus_room(window, cx);
             self.drop_notice(cx);
             self.store.update(cx, |store, _| store.clear_live_notice());
@@ -1521,7 +1578,11 @@ impl Shell {
             .flex_none()
             .items_center()
             .h(px(MENU_ROW))
-            .bg(c.bar)
+            .bg(if theme(cx).window_transparent() {
+                theme(cx).surface(c.bar)
+            } else {
+                c.bar
+            })
             .border_b_1()
             .border_color(c.line)
             .pl(px(1.))
@@ -1702,6 +1763,30 @@ impl Render for Shell {
             - update_height
             - if chrome.status { status::HEIGHT } else { 0. })
         .max(tiling::MIN_PANE_HEIGHT);
+
+        let toast = self
+            .toast
+            .view()
+            .zip(self.toast.corner())
+            .map(|(view, corner)| {
+                let caption_h = if window.is_fullscreen() {
+                    0.
+                } else {
+                    frame::CAPTION
+                };
+                let top_inset = MENU_ROW + update_height;
+                let bottom_inset = if chrome.status { status::HEIGHT } else { 0. };
+                let viewport = window.viewport_size();
+                let area = gpui::Bounds::new(
+                    gpui::point(px(0.), px(caption_h + top_inset)),
+                    gpui::size(
+                        viewport.width,
+                        (viewport.height - px(caption_h + top_inset + bottom_inset)).max(px(1.)),
+                    ),
+                );
+                let bounds = toast::card_bounds(area, alerts::ToastView::size(theme(cx)), corner);
+                (view, bounds)
+            });
 
         let build_tile = |slot_idx: usize,
                           slot: Option<&tiling::TileSlot>,
@@ -1942,6 +2027,7 @@ impl Render for Shell {
 
         let dismiss_self = cx.entity().downgrade();
         let content = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1995,11 +2081,28 @@ impl Render for Shell {
             })
             .when_some(self.prompt.as_ref(), |this, prompt| {
                 this.child(prompt.dialog.clone())
+            })
+            .when_some(toast, |this, (toast_view, bounds)| {
+                this.child(
+                    gpui::deferred(
+                        gpui::anchored().position(bounds.origin).child(
+                            div()
+                                .id("toast-overlay")
+                                .debug_selector(|| "toast-overlay".into())
+                                .w(bounds.size.width)
+                                .h(bounds.size.height)
+                                .occlude()
+                                .shadow_lg()
+                                .child(toast_view),
+                        ),
+                    )
+                    .with_priority(3),
+                )
             });
 
         let scale = window.scale_factor();
         let mut frame = Frame::new(chrome.title, &self.focus, content)
-            .transparent(theme(cx).transparent_backgrounds)
+            .transparent(theme(cx).window_transparent())
             .icon(art::icon(cx, (16. * scale).round() as u32));
         if let Some(active) = self.active {
             frame = frame.active(active);
@@ -2011,9 +2114,29 @@ impl Render for Shell {
                 if this.talk_down(event, cx) {
                     cx.stop_propagation();
                     window.prevent_default();
+                    return;
+                }
+                if this.capturing_key(cx) {
+                    return;
+                }
+                let typing = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input"));
+                if let Some(action) = this.voice_held.press_voice(
+                    this.store.read(cx).settings(),
+                    &event.keystroke,
+                    typing,
+                ) {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if !event.is_held && !this.hotkeys.has_backend() {
+                        this.voice_action(action, cx);
+                    }
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.voice_held.release(&event.keystroke);
                 this.talk_up(&event.keystroke.key, cx);
             }))
             .on_modifiers_changed(cx.listener(|this, _, _, cx| this.talk_modifiers(cx)))

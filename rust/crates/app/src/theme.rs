@@ -251,6 +251,9 @@ pub struct Theme {
     pub metrics: Metrics,
     /// Color author names, as the Messages setting asks.
     pub name_colors: bool,
+    /// Window opacity in `0.20..=1.0`; `1.0` is fully opaque.
+    pub(crate) window_opacity: f32,
+    /// Kept in sync with `window_opacity < 1.0` for callers still reading it.
     pub(crate) transparent_backgrounds: bool,
     // No image in this global: other windows and cached rows can only hold colors.
     background: Option<Arc<Scheme>>,
@@ -259,8 +262,6 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    const DESKTOP_OPACITY: f32 = 0.18;
-
     pub fn new(palette: Palette, light: bool) -> Self {
         Self {
             palette,
@@ -269,9 +270,14 @@ impl Theme {
             fonts: Fonts::default(),
             metrics: Metrics::default(),
             name_colors: true,
+            window_opacity: 1.,
             transparent_backgrounds: false,
             background: None,
         }
+    }
+
+    pub(crate) fn window_transparent(&self) -> bool {
+        self.window_opacity < 1.
     }
 
     /// The author color for `Artwork::index`.
@@ -360,23 +366,24 @@ impl Theme {
     }
 
     pub(crate) fn translucent(&self) -> bool {
-        self.transparent_backgrounds || self.has_wallpaper()
+        self.window_transparent() || self.has_wallpaper()
     }
 
-    // Reserve 18% of the final pixel for the desktop. The wallpaper sits
+    // The window's own opacity dims the pane over the desktop. The wallpaper sits
     // behind the pane, so its alpha is relative to what the pane leaves clear.
     fn pane_opacity(&self) -> f32 {
-        let opacity = if self.transparent_backgrounds {
-            1. - Self::DESKTOP_OPACITY
-        } else {
-            1.
-        };
-        opacity * (1. - self.background.as_ref().map_or(0., |bg| bg.opacity))
+        self.window_opacity * (1. - self.background.as_ref().map_or(0., |bg| bg.opacity))
     }
 
     pub(crate) fn wallpaper_alpha(&self) -> f32 {
-        if self.transparent_backgrounds {
-            1. - Self::DESKTOP_OPACITY / (1. - self.pane_opacity())
+        if self.window_transparent() {
+            let desktop_opacity = 1. - self.window_opacity;
+            let clear = 1. - self.pane_opacity();
+            if clear <= f32::EPSILON {
+                0.
+            } else {
+                (1. - desktop_opacity / clear).clamp(0., 1.)
+            }
         } else {
             1.
         }
@@ -390,7 +397,7 @@ impl Theme {
 
     /// Forums and the tools dock traditionally cover the wallpaper.
     pub(crate) fn dock_panel(&self) -> Hsla {
-        if self.transparent_backgrounds {
+        if self.window_transparent() {
             self.surface(self.colors.panel)
         } else {
             self.colors.panel
@@ -501,6 +508,7 @@ pub(crate) fn apply_picture(cx: &mut App, settings: &Settings, sample: Option<Sa
         }
     }
     let spacing = line_spacing(cx, &fonts.sidebar);
+    let window_opacity = settings.effective_window_opacity() as f32 / 100.;
     let mut next = Theme {
         palette: settings.palette,
         light: settings.light,
@@ -508,7 +516,8 @@ pub(crate) fn apply_picture(cx: &mut App, settings: &Settings, sample: Option<Sa
         fonts,
         metrics: Metrics::from_settings(settings, spacing),
         name_colors: settings.name_colors,
-        transparent_backgrounds: settings.transparent_backgrounds.0,
+        window_opacity,
+        transparent_backgrounds: window_opacity < 1.,
         background: None,
     };
     if settings.background.enabled
@@ -658,5 +667,53 @@ mod tests {
             assert_eq!(current.metrics.chat_text, px(16.));
             assert_eq!(current.name_color(3), current.colors.ink);
         });
+    }
+
+    #[test]
+    fn window_opacity_composes_pane_and_wallpaper() {
+        use aaacord_state::settings::Background;
+
+        let sample = Sample::extract(&image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([96, 128, 160, 255]),
+        ));
+        let wallpaper = Background {
+            enabled: true,
+            path: "wall.png".into(),
+            opacity: 60,
+            ..Background::default()
+        };
+        for with_wallpaper in [false, true] {
+            for percent in [100, 82, 50, 20] {
+                let mut theme = Theme::new(Palette::Relay, false);
+                if with_wallpaper {
+                    theme.match_picture(&wallpaper, sample);
+                }
+                theme.window_opacity = percent as f32 / 100.;
+                theme.transparent_backgrounds = theme.window_opacity < 1.;
+                assert_eq!(theme.window_transparent(), percent < 100);
+                let wallpaper_opacity = theme
+                    .background
+                    .as_ref()
+                    .map_or(0., |background| background.opacity);
+                let expected_pane = percent as f32 / 100. * (1. - wallpaper_opacity);
+                let pane = theme.pane_opacity();
+                assert!(pane.is_finite());
+                assert!((pane - expected_pane).abs() < 1e-6);
+                let alpha = theme.wallpaper_alpha();
+                assert!(alpha.is_finite() && (0. ..=1.).contains(&alpha));
+                if percent == 100 {
+                    assert_eq!(alpha, 1.);
+                } else {
+                    let expected_desktop = 1. - percent as f32 / 100.;
+                    let desktop = (1. - pane) * (1. - alpha);
+                    assert!(
+                        (desktop - expected_desktop).abs() < 1e-5,
+                        "{percent}% wallpaper={with_wallpaper}: {desktop} != {expected_desktop}"
+                    );
+                }
+            }
+        }
     }
 }

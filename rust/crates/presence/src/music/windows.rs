@@ -169,6 +169,15 @@ fn find_spotify_session(
     None
 }
 
+fn playback_status(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> Option<GlobalSystemMediaTransportControlsSessionPlaybackStatus> {
+    session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.PlaybackStatus().ok())
+}
+
 fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Option<Track> {
     let media = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = media.Title().ok()?.to_string_lossy();
@@ -186,10 +195,7 @@ fn read_session_track(session: &GlobalSystemMediaTransportControlsSession) -> Op
         return None;
     }
 
-    let playing = session
-        .GetPlaybackInfo()
-        .ok()
-        .and_then(|p| p.PlaybackStatus().ok())
+    let playing = playback_status(session)
         .is_some_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
 
     // The position is the one at the last update, which Spotify does not repeat often.
@@ -348,15 +354,31 @@ pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
 
     let before = read_session_track(&session).map(|t| (t.title, t.artist));
     let (tx, rx) = mpsc::channel::<()>();
-    let token = session
+    let media_token = session
         .MediaPropertiesChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSession,
             MediaPropertiesChangedEventArgs,
-        >::new(move |_, _| {
-            let _ = tx.send(());
-            Ok(())
+        >::new({
+            let tx = tx.clone();
+            move |_, _| {
+                let _ = tx.send(());
+                Ok(())
+            }
         }))
         .map_err(|e| MusicError::Failed(e.to_string()))?;
+    let playback_token = match session.PlaybackInfoChanged(&TypedEventHandler::<
+        GlobalSystemMediaTransportControlsSession,
+        PlaybackInfoChangedEventArgs,
+    >::new(move |_, _| {
+        let _ = tx.send(());
+        Ok(())
+    })) {
+        Ok(token) => token,
+        Err(e) => {
+            let _ = session.RemoveMediaPropertiesChanged(media_token);
+            return Err(MusicError::Failed(e.to_string()));
+        }
+    };
 
     let started = Instant::now();
     let uri: Vec<u16> = format!("spotify:track:{track_id}\0")
@@ -374,22 +396,66 @@ pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
         )
     };
     if (res.0 as usize) <= 32 {
-        let _ = session.RemoveMediaPropertiesChanged(token);
+        let _ = session.RemoveMediaPropertiesChanged(media_token);
+        let _ = session.RemovePlaybackInfoChanged(playback_token);
         return Err(MusicError::Failed("ShellExecuteW failed".into()));
     }
 
     let deadline = Instant::now() + PLAY_WAIT;
+    let mut tried_paused = false;
+    let mut tried_switched = false;
     while Instant::now() < deadline {
-        let wait = deadline.saturating_duration_since(Instant::now());
-        if rx.recv_timeout(wait).is_err() {
+        let now_meta = read_session_track(&session).map(|t| (t.title, t.artist));
+        let switched = now_meta.is_some() && now_meta != before;
+        let status = playback_status(&session);
+        let mut playing =
+            status == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+        let paused = matches!(
+            status,
+            Some(
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused
+                    | GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped
+            )
+        );
+        if (switched || paused) && !playing {
+            let should_try = if switched {
+                !tried_switched
+            } else {
+                !tried_paused
+            };
+            if should_try {
+                let _ = session.TryPlayAsync().and_then(|op| op.join());
+                if switched {
+                    tried_switched = true;
+                } else {
+                    tried_paused = true;
+                }
+                playing = playback_status(&session)
+                    == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            }
+        }
+        if switched && playing {
             break;
         }
-        let now_meta = read_session_track(&session).map(|t| (t.title, t.artist));
-        if now_meta.is_some() && now_meta != before {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
             break;
+        }
+        match rx.recv_timeout(wait) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let _ = session.RemoveMediaPropertiesChanged(token);
+    let _ = session.RemoveMediaPropertiesChanged(media_token);
+    let _ = session.RemovePlaybackInfoChanged(playback_token);
+
+    let now_meta = read_session_track(&session).map(|t| (t.title, t.artist));
+    let switched = now_meta.is_some() && now_meta != before;
+    let playing = playback_status(&session)
+        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    if !switched && !playing {
+        return Err(MusicError::Failed("Spotify did not start the track".into()));
+    }
 
     let target_ms = position_ms
         .max(0)
@@ -402,6 +468,11 @@ pub(super) fn play(track_id: &str, position_ms: i64) -> Result<(), MusicError> {
         let _ = session
             .TryChangePlaybackPositionAsync(target_ms.saturating_mul(10_000))
             .and_then(|op| op.join());
+        if playback_status(&session)
+            != Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        {
+            let _ = session.TryPlayAsync().and_then(|op| op.join());
+        }
     }
 
     Ok(())

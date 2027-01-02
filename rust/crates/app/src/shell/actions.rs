@@ -874,6 +874,31 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.leave_tab_pane(cx);
+        // Never show the primary room twice: split a different room into the slot.
+        if self.chrome.room.as_ref() == Some(&room) && !self.tiling.contains_room(&room) {
+            let fallback = {
+                let tabs = self.store.read(cx).workspace().tabs();
+                let at = tabs.iter().position(|tab| tab == &room);
+                let before = at
+                    .and_then(|at| at.checked_sub(1))
+                    .and_then(|at| tabs.get(at));
+                let after = at.and_then(|at| tabs.get(at + 1));
+                let free = |id: &&Id| {
+                    let id = *id;
+                    id != &room && !self.tiling.contains_room(id)
+                };
+                before
+                    .filter(free)
+                    .or_else(|| after.filter(free))
+                    .or_else(|| tabs.iter().find(free))
+                    .cloned()
+            };
+            let Some(other) = fallback else {
+                self.tell("Open another channel before splitting this one.", cx);
+                return;
+            };
+            self.open(other, cx);
+        }
         let mut replaced = None;
         self.store.update(cx, |store, cx| {
             store.edit([], cx, |_, layout| {

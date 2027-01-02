@@ -7,6 +7,7 @@ use crate::{
     theme::theme,
     ui::Button,
 };
+use aaacord_state::settings::MessageLogRetention;
 use gpui::{
     Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -59,6 +60,7 @@ impl Render for MessageLogWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let c = theme.colors;
+        let retention = self.store.read(cx).settings().message_log_retention;
         let entries: Vec<SharedString> = self
             .store
             .read(cx)
@@ -68,6 +70,15 @@ impl Render for MessageLogWindow {
             .map(SharedString::from)
             .collect();
         let empty = entries.is_empty();
+        let subtitle = match retention {
+            MessageLogRetention::OnClose => {
+                "Edits and deletions seen during this session (clears on close)"
+            }
+            MessageLogRetention::Days3 => "Edits and deletions kept for 3 days",
+            MessageLogRetention::Days7 => "Edits and deletions kept for 7 days",
+            MessageLogRetention::Month1 => "Edits and deletions kept for 1 month",
+            MessageLogRetention::Never => "Edits and deletions kept until cleared",
+        };
 
         let header = div()
             .flex_none()
@@ -76,7 +87,7 @@ impl Render for MessageLogWindow {
             .pb(px(8.))
             .text_size(theme.metrics.ui_text)
             .text_color(c.faint)
-            .child("Edits and deletions seen during this session");
+            .child(subtitle);
 
         let rows = entries.into_iter().enumerate().map(|(index, entry)| {
             div()

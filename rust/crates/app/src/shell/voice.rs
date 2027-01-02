@@ -422,17 +422,31 @@ impl Shell {
     pub(super) fn join_voice(&mut self, room: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.tab = None;
         self.open(room.clone(), cx);
+        // Sync now so the queued Tabs event won't clear a join-blocked notice via drop_notice.
+        self.sync(window, cx);
         self.focus_room(window, cx);
-        let voice = self
-            .store
-            .read(cx)
-            .room(&room)
-            .is_some_and(|room| room.channel.kind.is_voice());
+        let Some(target) = self.store.read(cx).room(&room).cloned() else {
+            return;
+        };
         let (store, center) = (self.store.clone(), self.voice.center.clone());
-        if voice {
-            actions::switch(&store, &center, &room, cx);
+        let started = if target.channel.kind.is_voice() {
+            actions::switch(&store, &center, &room, cx)
         } else {
-            actions::join(&store, &center, &room, cx);
+            actions::join(&store, &center, &room, cx)
+        };
+        if !started && model::call_in(center.read(cx).snapshot(), &room).is_none() {
+            let reason = {
+                let s = store.read(cx);
+                let c = center.read(cx);
+                if target.channel.kind.is_voice() {
+                    actions::switch_blocked(s, c, &target)
+                } else {
+                    actions::join_blocked(s, c, &target)
+                }
+            };
+            if let Some(reason) = reason {
+                self.tell(reason, cx);
+            }
         }
     }
 
@@ -1123,10 +1137,6 @@ impl Shell {
         }
         if self.message_log.in_window(id) {
             self.message_log = Pane::Closed;
-        }
-        if self.toast.in_window(id) {
-            self.toast = Default::default();
-            self.toast_dismiss = None;
         }
         if self.voice.focused.remove(&id) {
             self.voice.talk.down = false;

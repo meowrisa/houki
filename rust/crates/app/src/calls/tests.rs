@@ -364,6 +364,70 @@ fn without_an_engine_nothing_can_be_started(cx: &mut TestAppContext) {
     rig.sent(&[]);
 }
 
+fn add_locked_voice_channel(rig: &mut Rig) {
+    rig.store.update(rig.cx, |store, cx| {
+        store.edit([StoreEvent::Sidebar], cx, |space, _| {
+            let mut channel = aaacord_types::Channel::new(
+                "studio/locked",
+                "Locked",
+                aaacord_types::RoomKind::Voice,
+            );
+            channel.guild_id = Some("studio".into());
+            channel.access.join = false;
+            space.add_channel("studio", channel);
+        });
+    });
+    rig.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_locked_voice_channel_says_why_it_cannot_be_joined_or_switched(cx: &mut TestAppContext) {
+    {
+        let mut offline = rig(cx, false);
+        add_locked_voice_channel(&mut offline);
+        let (store, center) = (offline.store.clone(), offline.center.clone());
+        offline.cx.update(|_, cx| {
+            let s = store.read(cx);
+            let c = center.read(cx);
+            let room = s.workspace().room("studio/locked").expect("locked room");
+            assert_eq!(
+                actions::join_blocked(s, c, room),
+                Some(actions::LOCKED_REASON)
+            );
+            assert_eq!(
+                actions::switch_blocked(s, c, room),
+                Some(actions::LOCKED_REASON)
+            );
+            assert!(!actions::join(&store, &center, "studio/locked", cx));
+            assert!(!actions::switch(&store, &center, "studio/locked", cx));
+        });
+        offline.sent(&[]);
+    }
+
+    // While connected to another call, the locked room still says it is locked.
+    let mut connected = rig(cx, true);
+    add_locked_voice_channel(&mut connected);
+    connected.call(lounge_call());
+    connected.take();
+    let (store, center) = (connected.store.clone(), connected.center.clone());
+    connected.cx.update(|_, cx| {
+        let s = store.read(cx);
+        let c = center.read(cx);
+        let room = s.workspace().room("studio/locked").expect("locked room");
+        assert_eq!(
+            actions::join_blocked(s, c, room),
+            Some(actions::LOCKED_REASON)
+        );
+        assert_eq!(
+            actions::switch_blocked(s, c, room),
+            Some(actions::LOCKED_REASON)
+        );
+        assert!(!actions::join(&store, &center, "studio/locked", cx));
+        assert!(!actions::switch(&store, &center, "studio/locked", cx));
+    });
+    connected.sent(&[]);
+}
+
 #[gpui::test]
 fn watching_from_outside_joins_muted_then_watches_once(cx: &mut TestAppContext) {
     let mut rig = rig(cx, true);

@@ -48,6 +48,7 @@ impl Settings {
         self.wheel_speed = self.wheel_speed.clamp(25, 400);
         self.window_width = self.window_width.clamp(650, 16000);
         self.window_height = self.window_height.clamp(430, 16000);
+        self.window_opacity.0 = self.window_opacity.0.clamp(20, 100);
         self.sidebar_size = if self.sidebar_size.is_finite() {
             (self.sidebar_size.clamp(10.0, 18.0) * 2.0).round_ties_even() / 2.0
         } else {
@@ -94,6 +95,29 @@ impl Settings {
         self.sidebar_font = local_font(&self.sidebar_font, "Segoe UI");
         self.code_font = local_font(&self.code_font, "Consolas");
         self.normalize_server_groups();
+    }
+
+    /// Effective window opacity in 20..=100%. Honors legacy `TransparentBackgrounds: true`
+    /// as 82% when `WindowOpacity` is still at its default 100%.
+    pub fn effective_window_opacity(&self) -> i32 {
+        let clamped = self.window_opacity.0.clamp(20, 100);
+        if clamped < 100 {
+            clamped
+        } else if self.transparent_backgrounds.0 {
+            82
+        } else {
+            100
+        }
+    }
+
+    pub fn set_window_opacity(&mut self, value: i32) {
+        let clamped = value.clamp(20, 100);
+        self.window_opacity.0 = clamped;
+        self.transparent_backgrounds.0 = clamped < 100;
+    }
+
+    pub fn is_window_transparent(&self) -> bool {
+        self.effective_window_opacity() < 100
     }
 
     /// Drops blank accounts and cleans every account's groups.

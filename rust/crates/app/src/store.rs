@@ -10,6 +10,7 @@ use crate::live::{
     ActivitySend, BridgeCmd, BridgeEvent, CallDepsFactory, CallFeed, CallLink, JoinedServer,
     LiveBridge, RoomDelta, TypingLine,
 };
+use crate::message_log_store::{self, LoggedMessageChange};
 use crate::tools::{AppCommand, CommandChoice, CommandModal, ModalFieldValue, StagedCommand};
 use aaacord_content::emoji::{self, EmojiEntry};
 use aaacord_directory::{UserCache, presence::Presence};
@@ -22,6 +23,7 @@ use aaacord_session::{
     AccountSlot, ActivityHit, AlertList, ControllerState, InteractionUpdate, NotificationItem,
     SendOutcome, SessionUpdate, TransportGuard, TransportGuardError,
 };
+use aaacord_state::settings::MessageLogRetention;
 use aaacord_state::sidebar::promote_dms;
 use aaacord_state::{Layout, Room, Settings, Workspace, sample, workspace::QueuedSend};
 use aaacord_types::{Channel, Id, Post, Reaction, Relationship, User, UserStatus, compare_ids};
@@ -356,6 +358,8 @@ pub struct LiveState {
     pub threads: HashMap<Id, Vec<Channel>>,
     pub pins: HashMap<Id, PinnedCache>,
     pub message_log: Vec<String>,
+    /// Structured entries behind `message_log`, newest first, for persistence and hydration.
+    pub message_log_entries: Vec<LoggedMessageChange>,
     /// What this account shares now.
     pub own_activities: Vec<aaacord_types::activity::OwnActivity>,
     /// Whose music is being followed.
@@ -388,6 +392,50 @@ impl EventEmitter<StoreEvent> for Store {}
 
 fn sounds_dir(path: &Option<PathBuf>) -> Option<PathBuf> {
     Some(path.as_ref()?.parent()?.join("sounds"))
+}
+
+/// Adds earlier versions from the persisted message log to posts that arrived without them
+/// (for example after a restart), oldest first.
+fn hydrate_message_history(
+    settings: &Settings,
+    entries: &[LoggedMessageChange],
+    account_id: &str,
+    room_id: &Id,
+    messages: &mut [Arc<Post>],
+) {
+    if !settings.message_log || !settings.message_log_retention.persists() || entries.is_empty() {
+        return;
+    }
+    let room = &**room_id;
+    for post in messages {
+        if post.deleted {
+            continue;
+        }
+        let message_id = post.id.to_string();
+        let mut additions: Vec<aaacord_types::Text> = Vec::new();
+        for logged in entries.iter().rev() {
+            if logged.account_id != account_id
+                || logged.room_id.as_deref() != Some(room)
+                || logged.message_id.as_deref() != Some(message_id.as_str())
+            {
+                continue;
+            }
+            let Some(previous) = logged.previous_text.as_deref() else {
+                continue;
+            };
+            if previous.is_empty()
+                || &*post.text == previous
+                || post.history.iter().any(|text| &**text == previous)
+                || additions.iter().any(|text| &**text == previous)
+            {
+                continue;
+            }
+            additions.push(Arc::from(previous));
+        }
+        if !additions.is_empty() {
+            Arc::make_mut(post).history.extend(additions);
+        }
+    }
 }
 
 impl Store {
@@ -425,7 +473,7 @@ impl Store {
         workspace.restore(restore, layout);
         let mut live = LiveState::default();
         seed_demo_presence(&mut live);
-        Self {
+        let mut store = Self {
             settings,
             workspace,
             path,
@@ -439,7 +487,10 @@ impl Store {
             shown: Vec::new(),
             #[cfg(not(test))]
             wakeup: None,
-        }
+        };
+        let account_id = store.workspace.id().to_string();
+        store.load_persisted_message_log(&account_id);
+        store
     }
 
     /// Creates an interactive store seeded with the local demo workspace while wired to
@@ -465,7 +516,7 @@ impl Store {
         );
         let mut live = LiveState::default();
         seed_demo_presence(&mut live);
-        Self {
+        let mut store = Self {
             settings,
             workspace,
             path,
@@ -479,7 +530,10 @@ impl Store {
             shown: Vec::new(),
             #[cfg(not(test))]
             wakeup: None,
-        }
+        };
+        let account_id = store.workspace.id().to_string();
+        store.load_persisted_message_log(&account_id);
+        store
     }
 
     /// Resets the workspace back to the local demo after signing out or continuing offline.
@@ -551,7 +605,7 @@ impl Store {
         // Ensure layout profile exists for this workspace id.
         let _ = settings.profile_mut(&self_id);
         let bridge = bridge(settings_clone, self_id);
-        Self {
+        let mut store = Self {
             settings,
             workspace,
             path,
@@ -565,7 +619,10 @@ impl Store {
             shown: Vec::new(),
             #[cfg(not(test))]
             wakeup: None,
-        }
+        };
+        let account_id = store.workspace.id().to_string();
+        store.load_persisted_message_log(&account_id);
+        store
     }
 
     /// Starts the async wakeup task that sleeps until the background Tokio session actor
@@ -898,14 +955,83 @@ impl Store {
         result
     }
 
+    fn rebuild_message_log(&mut self) {
+        self.live.message_log = self
+            .live
+            .message_log_entries
+            .iter()
+            .map(|entry| entry.display.clone())
+            .collect();
+    }
+
+    fn load_persisted_message_log(&mut self, account_id: &str) {
+        if !self.settings.message_log || !self.settings.message_log_retention.persists() {
+            self.live.message_log_entries.clear();
+            self.live.message_log.clear();
+            return;
+        }
+        let entries = match self.path.as_deref() {
+            Some(path) => {
+                let log_path = message_log_store::log_path_beside(path);
+                message_log_store::load_for_account(
+                    &log_path,
+                    account_id,
+                    self.settings.message_log_retention,
+                    chrono::Utc::now().timestamp(),
+                )
+            }
+            None => Vec::new(),
+        };
+        self.live.message_log_entries = entries;
+        self.rebuild_message_log();
+    }
+
     /// Changes settings, normalizes them and reports [`StoreEvent::Settings`].
     pub fn configure(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         let was_logging = self.settings.message_log;
+        let was_retention = self.settings.message_log_retention;
         change(&mut self.settings);
         self.settings.sounds_dir = sounds_dir(&self.path);
         self.settings.normalize();
-        if was_logging && !self.settings.message_log && !self.live.message_log.is_empty() {
-            self.live.message_log.clear();
+        let logging = self.settings.message_log;
+        let retention = self.settings.message_log_retention;
+        if !logging {
+            if was_logging
+                || !self.live.message_log_entries.is_empty()
+                || !self.live.message_log.is_empty()
+            {
+                self.live.message_log_entries.clear();
+                self.live.message_log.clear();
+                if let Some(path) = self.path.as_deref() {
+                    let _ =
+                        message_log_store::delete_file(&message_log_store::log_path_beside(path));
+                }
+                cx.emit(StoreEvent::MessageLog);
+            }
+        } else if retention != was_retention {
+            let now = chrono::Utc::now().timestamp();
+            if retention == MessageLogRetention::OnClose {
+                if let Some(path) = self.path.as_deref() {
+                    let _ =
+                        message_log_store::delete_file(&message_log_store::log_path_beside(path));
+                }
+                message_log_store::prune(&mut self.live.message_log_entries, retention, now);
+                self.rebuild_message_log();
+            } else {
+                message_log_store::prune(&mut self.live.message_log_entries, retention, now);
+                self.rebuild_message_log();
+                if let Some(path) = self.path.as_deref() {
+                    let account_id = self.workspace.id().to_string();
+                    let log_path = message_log_store::log_path_beside(path);
+                    let _ = message_log_store::save_for_account(
+                        &log_path,
+                        &account_id,
+                        &self.live.message_log_entries,
+                        retention,
+                        now,
+                    );
+                }
+            }
             cx.emit(StoreEvent::MessageLog);
         }
         if !self.bridge.is_offline() {
@@ -931,6 +1057,19 @@ impl Store {
         is_bot: bool,
         cx: &mut Context<Self>,
     ) {
+        self.record_message_change_in_room(None, room_label, before, after, is_bot, cx);
+    }
+
+    /// [`Self::record_message_change`] with the room's id, so history can be restored later.
+    pub fn record_message_change_in_room(
+        &mut self,
+        room_id: Option<&Id>,
+        room_label: &str,
+        before: &Post,
+        after: Option<&str>,
+        is_bot: bool,
+        cx: &mut Context<Self>,
+    ) {
         let deletion = after.is_none();
         let s = &self.settings;
         if before.deleted
@@ -943,29 +1082,58 @@ impl Store {
         {
             return;
         }
-        if self.live.message_log.len() >= 200 {
-            self.live.message_log.pop();
-        }
+        let retention = self.settings.message_log_retention;
+        let now = chrono::Utc::now().timestamp();
+        message_log_store::prune(&mut self.live.message_log_entries, retention, now);
         let kind = if deletion { "Deleted" } else { "Edited" };
         let stamp = chrono::Local::now().format("%X");
         let old = crate::messages::spoilers::conceal(&before.text);
-        let mut entry = format!(
+        let mut display = format!(
             "{stamp}    {kind}   ·   {room_label}   ·   {}\n{old}",
             before.author
         );
         if let Some(next) = after {
-            entry.push_str("\n→ ");
-            entry.push_str(&crate::messages::spoilers::conceal(next));
+            display.push_str("\n→ ");
+            display.push_str(&crate::messages::spoilers::conceal(next));
         }
-        self.live.message_log.insert(0, entry);
+        let account_id = self.workspace.id().to_string();
+        self.live.message_log_entries.insert(
+            0,
+            LoggedMessageChange {
+                account_id: account_id.clone(),
+                recorded_at: now,
+                room_id: room_id.map(|id| id.to_string()),
+                message_id: Some(before.id.to_string()),
+                previous_text: after.is_some().then(|| before.text.to_string()),
+                display,
+            },
+        );
+        message_log_store::prune(&mut self.live.message_log_entries, retention, now);
+        self.rebuild_message_log();
+        if retention.persists()
+            && let Some(path) = self.path.as_deref()
+        {
+            let log_path = message_log_store::log_path_beside(path);
+            let _ = message_log_store::save_for_account(
+                &log_path,
+                &account_id,
+                &self.live.message_log_entries,
+                retention,
+                now,
+            );
+        }
         cx.emit(StoreEvent::MessageLog);
     }
 
     pub fn clear_message_log(&mut self, cx: &mut Context<Self>) {
-        if !self.live.message_log.is_empty() {
-            self.live.message_log.clear();
-            cx.emit(StoreEvent::MessageLog);
+        self.live.message_log_entries.clear();
+        self.live.message_log.clear();
+        if let Some(path) = self.path.as_deref() {
+            let account_id = self.workspace.id().to_string();
+            let log_path = message_log_store::log_path_beside(path);
+            let _ = message_log_store::clear_account(&log_path, &account_id);
         }
+        cx.emit(StoreEvent::MessageLog);
     }
 
     // --- Live bridge actions (all guarded by TransportGuard) ---
@@ -1014,10 +1182,14 @@ impl Store {
         self.live.pins.clear();
         self.live.own_activities.clear();
         self.live.listening = None;
-        if !self.live.message_log.is_empty() {
-            self.live.message_log.clear();
-            cx.emit(StoreEvent::MessageLog);
+        self.live.message_log_entries.clear();
+        self.live.message_log.clear();
+        if !self.settings.message_log_retention.persists()
+            && let Some(path) = self.path.as_deref()
+        {
+            let _ = message_log_store::delete_file(&message_log_store::log_path_beside(path));
         }
+        cx.emit(StoreEvent::MessageLog);
         cx.emit(StoreEvent::Accounts);
         cx.emit(StoreEvent::LiveStatus);
     }
@@ -1785,16 +1957,25 @@ impl Store {
 
     fn apply_room_delta(
         &mut self,
-        delta: RoomDelta,
+        mut delta: RoomDelta,
         cx: &mut Context<Self>,
     ) -> Option<MessageChange> {
-        let existed = self.workspace.room(&delta.id).is_some();
+        let room_id = delta.id.clone();
+        let account_id = self.workspace.id().to_string();
+        hydrate_message_history(
+            &self.settings,
+            &self.live.message_log_entries,
+            &account_id,
+            &room_id,
+            &mut delta.messages,
+        );
+        let existed = self.workspace.room(&room_id).is_some();
         if !existed {
             self.workspace
                 .add_channel(&delta.group_id, delta.channel.clone());
         }
         let (changed, log_changes, change_kind) = {
-            let room = self.workspace.room_mut(&delta.id)?;
+            let room = self.workspace.room_mut(&room_id)?;
             let prev_len = room.messages.len();
             let prev_first = room.messages.first().map(|p| p.id.clone());
             let prev_last = room.messages.last().map(|p| p.id.clone());
@@ -1857,7 +2038,14 @@ impl Store {
         };
         if changed {
             for (label, old, after) in log_changes {
-                self.record_message_change(&label, &old, after.as_deref(), old.bot, cx);
+                self.record_message_change_in_room(
+                    Some(&room_id),
+                    &label,
+                    &old,
+                    after.as_deref(),
+                    old.bot,
+                    cx,
+                );
             }
             return change_kind;
         }
@@ -1886,8 +2074,10 @@ impl Store {
                 accounts,
             } => {
                 self.bridge.set_state(ControllerState::Live);
-                self.settings.active_profile_id = Some(self_id.to_string());
-                self.settings.last_account_id = self_id.to_string();
+                let account_id = self_id.to_string();
+                self.load_persisted_message_log(&account_id);
+                self.settings.active_profile_id = Some(account_id.clone());
+                self.settings.last_account_id = account_id.clone();
                 self.live.self_user = self_user;
                 let custom = custom_status.unwrap_or_default();
                 self.live.custom_emoji = custom.emoji;
@@ -1896,7 +2086,14 @@ impl Store {
                 for group in groups {
                     workspace.put_group(group);
                 }
-                for delta in rooms {
+                for mut delta in rooms {
+                    hydrate_message_history(
+                        &self.settings,
+                        &self.live.message_log_entries,
+                        &account_id,
+                        &delta.id,
+                        &mut delta.messages,
+                    );
                     workspace.add_channel(&delta.group_id, delta.channel);
                     if let Some(room) = workspace.room_mut(&delta.id) {
                         room.group_name = delta.group_name;
@@ -1959,7 +2156,6 @@ impl Store {
                 self.live.last_notice = None;
                 self.shown.clear();
                 self.live.pins.clear();
-                self.live.message_log.clear();
                 cx.emit(StoreEvent::MessageLog);
                 cx.emit(StoreEvent::Sidebar);
                 cx.emit(StoreEvent::Tabs);
@@ -2559,6 +2755,25 @@ impl Store {
     /// Writes settings before the process ends.
     pub fn save_now(&mut self) -> std::io::Result<()> {
         self.saving = None;
+        if let Some(path) = self.path.clone() {
+            let log_path = message_log_store::log_path_beside(&path);
+            let retention = self.settings.message_log_retention;
+            if self.settings.message_log && retention.persists() {
+                let now = chrono::Utc::now().timestamp();
+                message_log_store::prune(&mut self.live.message_log_entries, retention, now);
+                self.rebuild_message_log();
+                let account_id = self.workspace.id().to_string();
+                let _ = message_log_store::save_for_account(
+                    &log_path,
+                    &account_id,
+                    &self.live.message_log_entries,
+                    retention,
+                    now,
+                );
+            } else {
+                let _ = message_log_store::delete_file(&log_path);
+            }
+        }
         match self.snapshot() {
             Some((mut settings, path)) => settings.save(&path),
             None => Ok(()),

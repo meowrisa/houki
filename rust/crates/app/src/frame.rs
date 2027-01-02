@@ -556,12 +556,17 @@ impl RenderOnce for Frame {
         );
         #[cfg(not(target_os = "linux"))]
         let custom = true;
+        let caption_bg = if self.transparent {
+            theme.surface(c.base)
+        } else {
+            c.base
+        };
         let caption = (custom && !fullscreen).then(|| {
             div()
                 .flex()
                 .flex_none()
                 .h(px(if self.compact { 24. } else { CAPTION }))
-                .bg(c.base)
+                .bg(caption_bg)
                 .border_b_1()
                 .border_color(c.line)
                 .child(

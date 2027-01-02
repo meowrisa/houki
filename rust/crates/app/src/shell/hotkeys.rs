@@ -238,6 +238,10 @@ impl HotkeyController {
         self.interactive
     }
 
+    pub fn has_backend(&self) -> bool {
+        self.backend.is_some()
+    }
+
     pub fn configure(
         &mut self,
         settings: &Settings,
@@ -258,10 +262,17 @@ impl HotkeyController {
         }
     }
 
-    pub fn should_dispatch(event: HotkeyEvent, focused: bool, capturing: bool) -> bool {
+    /// Whether a background voice shortcut is dispatched now. A focused window may handle
+    /// it locally unless a text box wants the chord; a capturing key field gets nothing.
+    pub fn should_dispatch_for(
+        event: HotkeyEvent,
+        focused: bool,
+        capturing: bool,
+        blocked_by_typing: bool,
+    ) -> bool {
         matches!(event.action, Action::MuteVoice | Action::DeafenVoice)
             && !capturing
-            && (event.source == HotkeySource::Intercepted || !focused)
+            && !(focused && blocked_by_typing)
     }
 
     /// Final: settings may still change on the way out.
@@ -825,30 +836,45 @@ mod tests {
     }
 
     #[test]
-    fn focus_and_capture_decide_what_is_dispatched() {
+    fn focused_voice_shortcuts_dispatch_unless_a_text_box_needs_them() {
         use HotkeySource::{Intercepted, Passive};
         for action in [Action::MuteVoice, Action::DeafenVoice] {
-            for (source, focused, capturing, wanted) in [
-                (Passive, false, false, true),
-                (Passive, true, false, false),
-                (Intercepted, false, false, true),
-                (Intercepted, true, false, true),
-                (Passive, false, true, false),
-                (Intercepted, false, true, false),
-                (Intercepted, true, true, false),
+            for (source, focused, capturing, typing, wanted) in [
+                (Passive, true, false, false, true),
+                (Passive, true, false, true, false),
+                (Passive, false, false, true, true),
+                (Passive, true, true, false, false),
+                (Intercepted, true, false, false, true),
+                (Intercepted, true, false, true, false),
+                (Intercepted, false, false, true, true),
+                (Intercepted, false, true, false, false),
+                (Intercepted, true, true, false, false),
             ] {
                 let event = HotkeyEvent { action, source };
                 assert_eq!(
-                    HotkeyController::should_dispatch(event, focused, capturing),
+                    HotkeyController::should_dispatch_for(event, focused, capturing, typing),
                     wanted,
-                    "{event:?} {focused} {capturing}"
+                    "{event:?} {focused} {capturing} {typing}"
                 );
             }
         }
         let other = HotkeyEvent {
             action: Action::ShareScreen,
-            source: Intercepted,
+            source: Passive,
         };
-        assert!(!HotkeyController::should_dispatch(other, false, false));
+        assert!(!HotkeyController::should_dispatch_for(
+            other, false, false, false
+        ));
+    }
+
+    #[test]
+    fn the_controller_reports_whether_it_has_a_backend() {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let mut controller = HotkeyController::new(true);
+        assert!(!controller.has_backend());
+        configure(&mut controller, &Settings::default(), &log);
+        assert!(controller.has_backend());
+        controller.release();
+        assert!(!controller.has_backend());
     }
 }

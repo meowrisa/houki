@@ -1334,12 +1334,20 @@ impl Render for Preferences {
                     "Style",
                     div()
                         .child(field("Theme", LABEL, self.theme.clone()))
-                        .child(self.check(
-                            "transparent-backgrounds",
-                            "Transparent backgrounds",
-                            draft.transparent_backgrounds.0,
-                            |s, on| s.transparent_backgrounds.0 = on,
-                            cx,
+                        .child(field(
+                            "Window opacity",
+                            LABEL,
+                            self.slider(
+                                "window-opacity",
+                                "Window opacity",
+                                draft.effective_window_opacity(),
+                                (20, 100),
+                                1,
+                                "%",
+                                wide,
+                                Settings::set_window_opacity,
+                                cx,
+                            ),
                         )),
                     &c,
                 );
@@ -1777,7 +1785,7 @@ impl Render for Preferences {
                     div()
                         .child(self.check(
                             "notif-dm",
-                            "Direct messages",
+                            "Direct Messages",
                             draft.notify_direct_messages,
                             |s, on| {
                                 s.notify_direct_messages = on;
@@ -1870,14 +1878,11 @@ impl Render for Preferences {
                             |s, on| s.popup = on,
                             cx,
                         ))
-                        .child(if frame::can_place_popups(cx) {
-                            field("Popup corner", COLUMN_LABEL, self.popup_corner.clone())
-                        } else {
-                            div()
-                                .text_size(px(12.))
-                                .text_color(c.faint)
-                                .child("The system decides where notifications go.")
-                        })
+                        .child(field(
+                            "Popup corner",
+                            COLUMN_LABEL,
+                            self.popup_corner.clone(),
+                        ))
                         .children(frame::can_flash(cx).then(|| {
                             self.check(
                                 "notif-flash",
@@ -2748,6 +2753,68 @@ mod tests {
             assert_eq!(st.presence, UserStatus::DoNotDisturb);
             assert_eq!(st.away_after, 15);
             assert!(st.low_data);
+        });
+    }
+
+    #[gpui::test]
+    fn window_opacity_edits_apply_and_restore_defaults(cx: &mut TestAppContext) {
+        use aaacord_state::settings::{DefaultOff, WindowOpacity};
+
+        setup(cx);
+        let store = cx.new(|_| {
+            Store::demo(
+                Settings {
+                    transparent_backgrounds: DefaultOff(true),
+                    ..Default::default()
+                },
+                None,
+            )
+        });
+        let (prefs, cx) =
+            cx.add_window_view(|window, cx| Preferences::new(store.clone(), window, cx));
+        // A legacy TransparentBackgrounds flag reads as 82% in the draft.
+        prefs.read_with(cx, |p, _| {
+            assert_eq!(p.draft().effective_window_opacity(), 82);
+            assert_eq!(p.draft().window_opacity, WindowOpacity(100));
+        });
+        prefs.update(cx, |p, cx| {
+            p.edit(cx, |d| d.set_window_opacity(55));
+            assert_eq!(p.draft().window_opacity, WindowOpacity(55));
+            assert!(p.draft().transparent_backgrounds.0);
+            assert_eq!(p.draft().effective_window_opacity(), 55);
+        });
+        // The store keeps the old value until Apply.
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.settings().window_opacity, WindowOpacity(100));
+            assert!(s.settings().transparent_backgrounds.0);
+        });
+        assert!(prefs.update(cx, |p, cx| p.apply(cx)));
+        store.read_with(cx, |s, _| {
+            let st = s.settings();
+            assert_eq!(st.window_opacity, WindowOpacity(55));
+            assert!(st.transparent_backgrounds.0);
+            assert_eq!(st.effective_window_opacity(), 55);
+            assert!(st.is_window_transparent());
+        });
+        // Applying 100% clears the legacy TransparentBackgrounds flag.
+        prefs.update(cx, |p, cx| p.edit(cx, |d| d.set_window_opacity(100)));
+        assert!(prefs.update(cx, |p, cx| p.apply(cx)));
+        store.read_with(cx, |s, _| {
+            let st = s.settings();
+            assert_eq!(st.window_opacity, WindowOpacity(100));
+            assert!(!st.transparent_backgrounds.0);
+            assert_eq!(st.effective_window_opacity(), 100);
+            assert!(!st.is_window_transparent());
+        });
+        // Restore Defaults returns the opacity to 100%.
+        prefs.update(cx, |p, cx| {
+            p.edit(cx, |d| d.set_window_opacity(35));
+            p.restore_defaults(cx);
+        });
+        prefs.read_with(cx, |p, _| {
+            assert_eq!(p.draft().window_opacity, WindowOpacity(100));
+            assert!(!p.draft().transparent_backgrounds.0);
+            assert_eq!(p.draft().effective_window_opacity(), 100);
         });
     }
 }

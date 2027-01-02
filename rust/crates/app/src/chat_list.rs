@@ -29,8 +29,6 @@ actions!(rich_text, [Copy, SelectAll, ClearSelection]);
 const CONTEXT: &str = "ChatList";
 /// Room between row keys, so a late message can be numbered between its neighbours.
 const KEY_GAP: i64 = 1 << 20;
-/// Distance from an edge, inside it, where a selection drag starts to scroll.
-const EDGE: f32 = 12.;
 const SCROLL_TICK: Duration = Duration::from_millis(16);
 
 /// Binds the list's clipboard and selection keys. Call once at startup.
@@ -987,15 +985,24 @@ impl ChatList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag.speed = 0.;
+            self.drag.task = None;
+            self.selection.update(cx, |selection, _| {
+                selection.end_drag();
+            });
+            return;
+        }
         if !self.selection.read(cx).is_dragging() {
             self.drag.speed = 0.;
+            self.drag.task = None;
             return;
         }
         let y = event.position.y;
-        let past = if y < view.top() + px(EDGE) {
-            -(view.top() + px(EDGE) - y).as_f32()
-        } else if y > view.bottom() - px(EDGE) {
-            (y - (view.bottom() - px(EDGE))).as_f32()
+        let past = if y < view.top() {
+            -((view.top() - y).as_f32() + 6.)
+        } else if y > view.bottom() {
+            (y - view.bottom()).as_f32() + 6.
         } else {
             0.
         };
@@ -1031,6 +1038,7 @@ impl ChatList {
 
     fn drag_tick(&mut self, cx: &mut Context<Self>) -> Option<MouseMoveEvent> {
         if self.drag.speed == 0. || !self.selection.read(cx).is_dragging() {
+            self.drag.speed = 0.;
             self.drag.task = None;
             return None;
         }
@@ -1092,7 +1100,7 @@ impl ChatList {
             },
         )
         .absolute()
-        .size_full()
+        .inset_0()
     }
 }
 
@@ -1842,6 +1850,8 @@ impl Render for ChatList {
                     },
                 )
                 .absolute()
+                .top_0()
+                .left_0()
             })
             .child(self.gestures(cx))
             .child(Scrollbar::new(
@@ -2052,6 +2062,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selecting_part_of_message_does_not_scroll_up(cx: &mut TestAppContext) {
+        let (chat, cx) = open(60, cx);
+        draw(cx);
+        assert!(cx.read(|cx| chat.read(cx).is_following()));
+        let before = top(&chat, cx);
+        let bodies = message_bodies(60, cx);
+        assert!(bodies.len() >= 2, "more than one message body is visible");
+        let near_top = bodies[0];
+        let middle = bodies[bodies.len() / 2];
+        for (label, y) in [("near the top", near_top), ("in the middle", middle)] {
+            let start = point(px(60.), y);
+            let end = point(px(300.), y);
+            cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
+            cx.executor().advance_clock(SCROLL_TICK * 5);
+            draw(cx);
+            assert_eq!(top(&chat, cx), before, "{label}");
+            let (speed, task) = cx.read(|cx| {
+                let chat = chat.read(cx);
+                (chat.drag.speed, chat.drag.task.is_some())
+            });
+            assert_eq!(speed, 0., "{label}");
+            assert!(!task, "{label}: no scroll task starts inside the list");
+            cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
+            draw(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_past_viewport_edges_scrolls_up_and_down(cx: &mut TestAppContext) {
+        let (chat, cx) = open(60, cx);
+        draw(cx);
+        let bodies = message_bodies(60, cx);
+        let y = bodies[bodies.len() / 2];
+        let start = point(px(60.), y);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+
+        let before = scroll_top(&chat, cx);
+        cx.simulate_mouse_move(
+            point(px(300.), px(-20.)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        assert!(cx.read(|cx| chat.read(cx).drag.speed < 0.));
+        cx.executor().advance_clock(SCROLL_TICK * 5);
+        draw(cx);
+        let after_up = scroll_top(&chat, cx);
+        assert!(
+            higher(after_up, before),
+            "dragging above the list scrolls up: {before:?} -> {after_up:?}"
+        );
+
+        cx.simulate_mouse_move(
+            point(px(300.), px(320.)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        assert!(cx.read(|cx| chat.read(cx).drag.speed > 0.));
+        cx.executor().advance_clock(SCROLL_TICK * 5);
+        draw(cx);
+        let after_down = scroll_top(&chat, cx);
+        assert!(
+            higher(after_up, after_down),
+            "dragging below the list scrolls down: {after_up:?} -> {after_down:?}"
+        );
+
+        cx.simulate_mouse_up(
+            point(px(250.), y),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        draw(cx);
+        assert!(!cx.read(|cx| chat.read(cx).selection.read(cx).is_dragging()));
+        cx.executor().advance_clock(SCROLL_TICK);
+        draw(cx);
+        let (speed, task) = cx.read(|cx| {
+            let chat = chat.read(cx);
+            (chat.drag.speed, chat.drag.task.is_some())
+        });
+        assert_eq!(speed, 0.);
+        assert!(!task, "releasing the pointer stops the scroll task");
+    }
+
+    #[gpui::test]
     fn a_click_opens_a_link_or_reveals_a_spoiler(cx: &mut TestAppContext) {
         let (chat, cx) = open(0, cx);
         let body = RichContent::builder()
@@ -2174,6 +2270,31 @@ mod tests {
     fn bounds_of(name: String, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds(Box::leak(name.into_boxed_str()))
             .unwrap_or_else(|| panic!("not drawn"))
+    }
+
+    fn visible_rows(count: usize, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        (0..count)
+            .filter_map(|n| cx.debug_bounds(Box::leak(format!("row-m{n}").into_boxed_str())))
+            .collect()
+    }
+
+    fn message_bodies(count: usize, cx: &mut VisualTestContext) -> Vec<Pixels> {
+        visible_rows(count, cx)
+            .into_iter()
+            .map(|row| row.top() + px(28.))
+            .filter(|y| *y >= px(8.) && *y <= px(292.))
+            .collect()
+    }
+
+    fn scroll_top(chat: &Entity<ChatList>, cx: &mut VisualTestContext) -> (usize, Pixels) {
+        cx.read(|cx| {
+            let top = chat.read(cx).state.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    }
+
+    fn higher(above: (usize, Pixels), below: (usize, Pixels)) -> bool {
+        above.0 < below.0 || (above.0 == below.0 && above.1 < below.1)
     }
 
     /// Counts redraws asked for, and stops a hover that feeds itself instead of hanging.
@@ -2300,8 +2421,6 @@ mod tests {
         move_to(point(px(60.), px(150.)), None, cx);
         let row = bounds_of(format!("row-{}", hovered(&chat, cx).unwrap()), cx);
         let text = point(px(60.), row.top() + px(28.));
-        // Clear of the edges, where a drag scrolls on a timer that never parks.
-        assert!(text.y > px(3. * EDGE) && text.y < px(300. - 3. * EDGE));
         move_to(text, None, cx);
         let held = hovered(&chat, cx);
         assert!(held.is_some());

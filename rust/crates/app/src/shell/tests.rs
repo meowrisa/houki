@@ -819,6 +819,43 @@ fn transparent_backgrounds_clear_the_main_window_and_restore_it(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn adjustable_window_opacity_updates_main_window_fill_alpha(cx: &mut TestAppContext) {
+    init(cx);
+    let store = cx.new(|_| Store::demo(Settings::default(), None));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new(store.clone(), window, cx));
+        Shell::root(shell, window, cx)
+    });
+    for opacity in [100, 60, 35, 100] {
+        store.update(cx, |store, cx| {
+            store.configure(cx, |s| s.set_window_opacity(opacity));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let size = window.viewport_size().scale(window.scale_factor());
+            let large_fills: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    let visible = q.bounds.intersect(&q.content_mask.bounds).size;
+                    visible.width > size.width * 0.5 && visible.height > size.height * 0.5
+                })
+                .filter_map(|q| q.background.as_solid())
+                .filter(|color| color.a > 0.)
+                .collect();
+            assert!(!large_fills.is_empty());
+            let expected = opacity as f32 / 100.;
+            assert!(
+                large_fills.iter().all(|c| (c.a - expected).abs() < 0.001),
+                "{opacity}%: {large_fills:?}"
+            );
+            assert_eq!(theme(cx).colors.ink.a, 1.);
+        });
+    }
+}
+
+#[gpui::test]
 fn preferences_change_nothing_until_applied(cx: &mut TestAppContext) {
     init(cx);
     let store = cx.new(|_| Store::demo(Settings::default(), None));
@@ -1480,6 +1517,108 @@ fn demo_mode_disables_call_controls_and_installs_empty_media_services(cx: &mut T
     // Joining in demo mode never touches real transports.
     run(&shell, Cmd::JoinVoice(voice_id), cx);
     assert!(!store.read_with(cx, |s, _| s.guard().real_attempted()));
+}
+
+#[gpui::test]
+fn locked_voice_channel_shows_locked_state_and_reports_when_joining(cx: &mut TestAppContext) {
+    use crate::calls::actions::LOCKED_REASON;
+    use aaacord_session::calls::contract::{CallCmd, CallSnapshot, CallTarget, CallUpdate, Phase};
+
+    let (shell, store, cx) = open(Settings::default(), cx);
+    let locked_id = Id::from("studio/locked-voice");
+    store.update(cx, |store, cx| {
+        store.edit([StoreEvent::Sidebar], cx, |space, _| {
+            let mut channel = aaacord_types::Channel::new(
+                locked_id.clone(),
+                "Locked Voice",
+                aaacord_types::RoomKind::Voice,
+            );
+            channel.guild_id = Some("studio".into());
+            channel.access.join = false;
+            space.add_channel("studio", channel);
+        });
+    });
+    cx.run_until_parked();
+    let (center, sent) = attach_recording_sink(&shell, cx);
+
+    let (label, enabled) = shell.read_with(cx, |s, cx| {
+        let store = s.store.read(cx);
+        let rows: Vec<_> = s.sidebar.read(cx).rows().to_vec();
+        let row = rows
+            .iter()
+            .find(|r| r.id == locked_id)
+            .cloned()
+            .expect("locked voice row");
+        assert!(row.locked);
+        let mut table = Table::default();
+        let joinable = store
+            .room(&locked_id)
+            .is_some_and(|room| call_actions::can_switch(s.voice.center.read(cx), room));
+        let entries = commands::row_menu(
+            &row,
+            &rows,
+            store.settings(),
+            store.workspace(),
+            store.layout(),
+            joinable,
+            &mut table,
+        );
+        entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                crate::ui::MenuEntry::Item(item) if item.label == "Join voice (Locked)" => {
+                    Some((item.label.to_string(), item.enabled))
+                }
+                _ => None,
+            })
+            .expect("locked join entry")
+    });
+    assert_eq!(label, "Join voice (Locked)");
+    assert!(!enabled);
+
+    // Out of a call: no Join is sent and the status bar explains why.
+    run(&shell, Cmd::JoinVoice(locked_id.clone()), cx);
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, CallCmd::Join { .. }))
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.status.read(cx).notice().map(str::to_owned)),
+        Some(LOCKED_REASON.to_owned())
+    );
+
+    // While connected to another call: still locked, still no Join.
+    let call = sample_call_state(
+        CallTarget::Guild {
+            guild: "studio".into(),
+            channel: Id::from("studio/lounge"),
+        },
+        Phase::Ready,
+    );
+    center.update(cx, |c, cx| {
+        c.apply(
+            CallUpdate::Snapshot(Arc::new(CallSnapshot {
+                call: Some(call),
+                ..CallSnapshot::default()
+            })),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    sent.borrow_mut().clear();
+    run(&shell, Cmd::JoinVoice(locked_id.clone()), cx);
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, CallCmd::Join { .. }))
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.status.read(cx).notice().map(str::to_owned)),
+        Some(LOCKED_REASON.to_owned())
+    );
 }
 
 #[gpui::test]
@@ -2270,6 +2409,76 @@ fn message_log_window_records_clears_and_redirects_when_disabled(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn message_log_retention_persists_or_clears_on_close(cx: &mut TestAppContext) {
+    use aaacord_state::settings::MessageLogRetention;
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "houki-shell-message-log-test-{}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("temp test directory");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let before = aaacord_types::Post::new("m1", "u2", "Mika", "old text", chrono::Utc::now());
+    let persisted = Settings {
+        message_log: true,
+        message_log_retention: MessageLogRetention::Days7,
+        ..Settings::default()
+    };
+
+    // Persistent retention writes the log beside settings and reloads it.
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("workspace.json");
+    let log_path = settings_path.with_file_name("message_log.json");
+    let store = cx.new(|_| Store::demo(persisted.clone(), Some(settings_path.clone())));
+    store.update(cx, |s, cx| {
+        s.record_message_change("#general", &before, Some("new text"), false, cx);
+        assert_eq!(s.message_log().len(), 1);
+        s.save_now().expect("save settings and log");
+    });
+    assert!(log_path.exists());
+    let fresh = cx.new(|_| Store::demo(persisted, Some(settings_path.clone())));
+    fresh.read_with(cx, |s, _| {
+        assert_eq!(s.message_log().len(), 1);
+        assert!(s.message_log()[0].contains("old text"));
+        assert!(s.message_log()[0].contains("new text"));
+    });
+
+    // Session-only retention leaves no file and starts empty next time.
+    let session = Settings {
+        message_log: true,
+        message_log_retention: MessageLogRetention::OnClose,
+        ..Settings::default()
+    };
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("workspace.json");
+    let log_path = settings_path.with_file_name("message_log.json");
+    let store = cx.new(|_| Store::demo(session.clone(), Some(settings_path.clone())));
+    store.update(cx, |s, cx| {
+        s.record_message_change("#general", &before, Some("new text"), false, cx);
+        assert_eq!(s.message_log().len(), 1);
+        s.save_now().expect("save settings");
+    });
+    assert!(!log_path.exists());
+    let fresh = cx.new(|_| Store::demo(session, Some(settings_path)));
+    fresh.read_with(cx, |s, _| assert!(s.message_log().is_empty()));
+}
+
+#[gpui::test]
 fn non_interactive_shell_suppresses_tray_and_alerts(cx: &mut TestAppContext) {
     let settings = Settings {
         minimize_to_tray: true,
@@ -2678,6 +2887,78 @@ fn account_menu_and_modals_dismiss_on_outside_click(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tiling_never_opens_same_room_twice(cx: &mut TestAppContext) {
+    let (shell, store, cx) = open(Settings::default(), cx);
+    let room_a = Id::from("studio/general");
+    let room_b = Id::from("studio/announcements");
+    let room_c = Id::from("studio/gameplay");
+    let split_ids = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let id = |slot: &Option<tiling::TileSlot>| match slot {
+                Some(tiling::TileSlot {
+                    content: tiling::TileContent::Room(id),
+                    ..
+                }) => Some(id.to_string()),
+                _ => None,
+            };
+            (id(&s.tiling.secondary), id(&s.tiling.tertiary))
+        })
+    };
+
+    // With a single tab there is no other channel to split.
+    run(&shell, Cmd::Open(room_a.clone()), cx);
+    run(&shell, Cmd::CloseOthers(room_a.clone()), cx);
+    assert_eq!(tabs(&store, cx), 1);
+    let notice = "Open another channel before splitting this one.";
+    for command in [Cmd::SplitRight(None), Cmd::SplitRight(Some(room_a.clone()))] {
+        run(&shell, command, cx);
+        assert!(!shell.read_with(cx, |s, _| s.tiling.is_split()));
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.status.read(cx).notice().map(str::to_owned)),
+            Some(notice.to_owned())
+        );
+    }
+
+    // Opening a room already split into a slot swaps it with the previous primary.
+    run(&shell, Cmd::Open(room_b.clone()), cx);
+    run(&shell, Cmd::Open(room_a.clone()), cx);
+    run(&shell, Cmd::SplitRight(Some(room_b.clone())), cx);
+    assert_eq!(current(&store, cx), &*room_a);
+    assert_eq!(split_ids(&shell, cx), (Some(room_b.to_string()), None));
+    run(&shell, Cmd::Open(room_b.clone()), cx);
+    assert_eq!(current(&store, cx), &*room_b);
+    assert_eq!(split_ids(&shell, cx), (Some(room_a.to_string()), None));
+    assert_eq!(
+        store.read_with(cx, |s, _| s
+            .layout()
+            .split_room_id
+            .as_ref()
+            .map(ToString::to_string)),
+        Some(room_a.to_string())
+    );
+
+    // Splitting the current primary moves it into a slot and switches primary to another tab.
+    run(&shell, Cmd::CloseSplit, cx);
+    run(&shell, Cmd::Open(room_c.clone()), cx);
+    run(&shell, Cmd::Open(room_a.clone()), cx);
+    run(&shell, Cmd::SplitRight(None), cx);
+    assert_eq!(current(&store, cx), &*room_b);
+    assert_eq!(split_ids(&shell, cx), (Some(room_a.to_string()), None));
+
+    // Restoring a layout whose split names the current room skips the duplicate.
+    let mut settings = Settings::default();
+    let layout = settings.profile_mut(aaacord_types::DEMO_ID);
+    layout.tabs = vec![room_a.clone(), room_b.clone()];
+    layout.current = Some(room_a.clone());
+    layout.split_room_id = Some(room_a.clone());
+    layout.split_below = false;
+    let (restored, restored_store, _) = open(settings, cx);
+    assert_eq!(current(&restored_store, cx), &*room_a);
+    assert!(!restored.read_with(cx, |s, _| s.tiling.is_split()));
+    assert!(!restored.read_with(cx, |s, _| s.tiling.contains_room(&room_a)));
+}
+
+#[gpui::test]
 fn friends_and_notifications_support_tiling_and_axis_toggle(cx: &mut TestAppContext) {
     let (shell, store, cx) = open(Settings::default(), cx);
     run(&shell, Cmd::Open(aaacord_types::FRIENDS_ID.into()), cx);
@@ -2719,6 +3000,7 @@ fn friends_and_notifications_support_tiling_and_axis_toggle(cx: &mut TestAppCont
                 Some((aaacord_types::FRIENDS_ID, SplitView::Friends(..)))
             )
     }));
+    assert_ne!(current(&store, cx), aaacord_types::FRIENDS_ID);
 
     // Toggling split axis flips SplitRight <-> SplitBelow and persists layout.split_below.
     cx.update(|window, cx| {
@@ -2750,6 +3032,9 @@ fn friends_and_notifications_support_tiling_and_axis_toggle(cx: &mut TestAppCont
             ))
         )
     }));
+    let primary = current(&store, cx);
+    assert_ne!(primary, aaacord_types::FRIENDS_ID);
+    assert_ne!(primary, aaacord_types::NOTIFICATIONS_ID);
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| shell.toggle_split_axis(true, window, cx));
         window.draw(cx).clear(cx);
@@ -3487,14 +3772,16 @@ fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut 
     hotkey(&shell, Action::DeafenVoice, Passive, cx);
     assert!(!joining(cx).1);
 
-    // A focused window handles the key itself, unless the desktop keeps it from us.
+    // A focused window dispatches non-text voice chords from either source.
+    // Prior `DeafenVoice` on/off left `join_muted = true, join_deafened = false`.
     focus(&shell, main, true, cx);
-    let before = joining(cx);
+    assert_eq!(joining(cx), (true, false));
     hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(joining(cx), (false, false));
     hotkey(&shell, Action::DeafenVoice, Passive, cx);
-    assert_eq!(joining(cx), before);
+    assert_eq!(joining(cx), (true, true));
     hotkey(&shell, Action::MuteVoice, Intercepted, cx);
-    assert_eq!(joining(cx).0, !before.0);
+    assert_eq!(joining(cx), (false, false));
 
     center.update(cx, |c, cx| {
         let target = CallTarget::Guild {
@@ -3519,8 +3806,9 @@ fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut 
     assert_eq!(toggles(), ["deafen"]);
     focus(&shell, main, true, cx);
     hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(toggles(), ["mute"]);
     hotkey(&shell, Action::DeafenVoice, Passive, cx);
-    assert!(toggles().is_empty());
+    assert_eq!(toggles(), ["deafen"]);
     hotkey(&shell, Action::MuteVoice, Intercepted, cx);
     assert_eq!(toggles(), ["mute"]);
     hotkey(&shell, Action::DeafenVoice, Intercepted, cx);
@@ -3550,8 +3838,8 @@ fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut 
     });
     cx.run_until_parked();
     focus(&shell, preferences.window_id(), false, cx);
-    focus(&shell, main, false, cx);
-    assert!(shell.read_with(cx, |s, cx| s.capturing_key(cx) && !s.has_focus()));
+    focus(&shell, main, true, cx);
+    assert!(shell.read_with(cx, |s, cx| s.capturing_key(cx) && s.has_focus()));
     toggles();
     for source in [Passive, Intercepted] {
         hotkey(&shell, Action::MuteVoice, source, cx);
@@ -3565,6 +3853,206 @@ fn background_voice_shortcuts_yield_to_focused_windows_and_key_capture(cx: &mut 
     cx.run_until_parked();
     focus(&shell, main, false, cx);
     hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(toggles(), ["mute"]);
+
+    // `Settings::normalize` rejects bare-letter shortcuts, falling back to Ctrl+Shift+M,
+    // which still dispatches while focused over the composer.
+    store.update(cx, |s, cx| {
+        s.configure(cx, |settings| {
+            settings.shortcuts.insert(
+                Action::MuteVoice.id().into(),
+                aaacord_state::shortcuts::Chord::new(
+                    aaacord_state::shortcuts::Key::M,
+                    aaacord_state::shortcuts::Mods::NONE,
+                ),
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        store.read_with(cx, |s, _| Action::MuteVoice.chord(s.settings())),
+        Action::MuteVoice.default_chord()
+    );
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.focus_room(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    focus(&shell, main, true, cx);
+    toggles();
+    hotkey(&shell, Action::MuteVoice, Passive, cx);
+    assert_eq!(toggles(), ["mute"]);
+}
+
+#[gpui::test]
+fn mute_and_deafen_keybinds_work_while_focused_including_composer_and_overlays(
+    cx: &mut TestAppContext,
+) {
+    use aaacord_session::calls::contract::{CallCmd, CallTarget, Phase};
+    use aaacord_state::shortcuts::{Chord, Key, Mods};
+
+    fn tap(key: &'static str, cx: &mut VisualTestContext) {
+        let stroke = Keystroke::parse(key).expect("a key");
+        let down = stroke.clone();
+        cx.update(move |window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_keystroke(down, cx);
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: stroke });
+        cx.run_until_parked();
+    }
+
+    fn bind(action: Action, chord: Chord, store: &Entity<Store>, cx: &mut VisualTestContext) {
+        store.update(cx, |s, cx| {
+            s.configure(cx, |settings| {
+                settings.shortcuts.insert(action.id().into(), chord.clone());
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    let (shell, store, cx) = open(Settings::default(), cx);
+    let voice_id = add_voice_channel(&store, cx);
+    let (center, sent) = attach_recording_sink(&shell, cx);
+    apply_call(
+        &center,
+        Some(sample_call_state(
+            CallTarget::Guild {
+                guild: "studio".into(),
+                channel: voice_id,
+            },
+            Phase::Ready,
+        )),
+        None,
+        cx,
+    );
+    let toggles = || {
+        let toggles: Vec<&str> = sent
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                CallCmd::Mute(_) => Some("mute"),
+                CallCmd::Deafen(_) => Some("deafen"),
+                _ => None,
+            })
+            .collect();
+        sent.borrow_mut().clear();
+        toggles
+    };
+    let focus_composer = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.focus_room(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+
+    // With the composer focused, default and rebound voice chords still work.
+    focus_composer(cx);
+    tap("ctrl-shift-m", cx);
+    assert_eq!(toggles(), ["mute"]);
+    tap("ctrl-shift-d", cx);
+    assert_eq!(toggles(), ["deafen"]);
+
+    bind(
+        Action::MuteVoice,
+        Chord::new(Key::M, Mods::new(true, false, true)),
+        &store,
+        cx,
+    );
+    focus_composer(cx);
+    tap("ctrl-alt-m", cx);
+    assert_eq!(toggles(), ["mute"]);
+
+    bind(
+        Action::MuteVoice,
+        Chord::new(Key::F9, Mods::NONE),
+        &store,
+        cx,
+    );
+    focus_composer(cx);
+    tap("f9", cx);
+    assert_eq!(toggles(), ["mute"]);
+
+    bind(
+        Action::MuteVoice,
+        Chord::new(Key::D1, Mods::new(true, true, false)),
+        &store,
+        cx,
+    );
+    focus_composer(cx);
+    tap("ctrl-!", cx);
+    assert_eq!(toggles(), ["mute"]);
+
+    // An open menu or modal does not stop the voice chords.
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.toggle_account_menu(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.account_menu.is_some()));
+    tap("ctrl-!", cx);
+    assert_eq!(toggles(), ["mute"]);
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.toggle_account_menu(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.open_accounts(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.modal.is_some()));
+    tap("ctrl-!", cx);
+    assert_eq!(toggles(), ["mute"]);
+    press("escape", cx);
+    assert!(shell.read_with(cx, |s, _| s.modal.is_none()));
+
+    // A focused secondary Hosted window (Preferences, not capturing) dispatches too.
+    cx.update(|_, cx| shell.update(cx, |s, cx| s.open_voice_settings(cx)));
+    cx.run_until_parked();
+    let preferences = shell.read_with(cx, |s, _| match &s.preferences {
+        voice::Pane::Window { window, .. } => *window,
+        _ => panic!("Preferences has its own window"),
+    });
+    assert!(!shell.read_with(cx, |s, cx| s.capturing_key(cx)));
+    let mut prefs = VisualTestContext::from_window(preferences.into(), cx);
+    prefs.update(|window, _| window.activate_window());
+    prefs.run_until_parked();
+    tap("ctrl-!", &mut prefs);
+    assert_eq!(toggles(), ["mute"]);
+    tap("ctrl-shift-d", &mut prefs);
+    assert_eq!(toggles(), ["deafen"]);
+    cx.update(|_, cx| {
+        let _ = preferences.update(cx, |_, window, _| window.remove_window());
+    });
+    cx.run_until_parked();
+
+    // `Settings::normalize` rejects bare-letter shortcuts, falling back to Ctrl+Shift+M,
+    // so typing `m` in the composer never mutes while the default chord still does.
+    bind(
+        Action::MuteVoice,
+        Chord::new(Key::M, Mods::NONE),
+        &store,
+        cx,
+    );
+    assert_eq!(
+        store.read_with(cx, |s, _| Action::MuteVoice.chord(s.settings())),
+        Action::MuteVoice.default_chord()
+    );
+    focus_composer(cx);
+    tap("m", cx);
+    assert!(
+        toggles().is_empty(),
+        "typing a bare letter in the composer never toggles mute"
+    );
+    tap("ctrl-shift-m", cx);
     assert_eq!(toggles(), ["mute"]);
 }
 
@@ -3605,14 +4093,14 @@ fn alert(
     shell.update(cx, |s, cx| s.dispatch_alert(&settings, false, payload, cx));
 }
 
-/// The popup's window and what it says.
-fn popup(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(AnyWindowHandle, String)> {
-    let (window, view) = shell.read_with(cx, |s, _| match &s.toast {
-        toast::Toast::Open { window, .. } => Some((*window, s.toast.view()?)),
-        _ => None,
-    })?;
+/// The in-window toast's view and what it says.
+fn popup(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Option<(Entity<alerts::ToastView>, String)> {
+    let view = shell.read_with(cx, |s, _| s.toast.view())?;
     Some((
-        window,
+        view.clone(),
         view.read_with(cx, |view, _| view.payload().title.clone()),
     ))
 }
@@ -3621,42 +4109,79 @@ fn windows(cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| cx.windows().len())
 }
 
+fn toast_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.debug_bounds("toast-overlay").expect("toast overlay")
+}
+
 #[gpui::test]
 fn the_popup_takes_no_focus_and_is_reused_until_its_corner_changes(cx: &mut TestAppContext) {
     let (shell, _, cx) = popping(cx);
     alert(&shell, Corner::BottomRight, "one", None, cx);
     cx.run_until_parked();
-    let (first, said) = popup(&shell, cx).expect("a popup");
-    assert_eq!((said.as_str(), windows(cx)), ("one", 2));
-    let (size, wanted) = cx.update(|_, cx| {
-        let wanted = alerts::ToastView::size(theme(cx));
-        let size = first.update(cx, |_, window, _| window.viewport_size());
-        (size.unwrap(), wanted)
-    });
-    assert_eq!(size, wanted);
+    let (first, said) = popup(&shell, cx).expect("a toast");
+    assert_eq!((said.as_str(), windows(cx)), ("one", 1));
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let bounds = toast_bounds(cx);
+    assert!(bounds.left() > px(0.) && bounds.top() > px(0.));
+    assert!(bounds.right() < viewport.width && bounds.bottom() < viewport.height);
 
     alert(&shell, Corner::BottomRight, "two", None, cx);
     cx.run_until_parked();
-    assert_eq!(popup(&shell, cx), Some((first, "two".into())));
+    assert_eq!(popup(&shell, cx), Some((first.clone(), "two".into())));
 
-    alert(&shell, Corner::TopLeft, "three", None, cx);
-    cx.run_until_parked();
-    let (moved, said) = popup(&shell, cx).expect("a popup");
-    assert_ne!(moved, first);
-    assert_eq!((said.as_str(), windows(cx)), ("three", 2));
-    // Making, updating and replacing it never took the focus from the main window.
+    // Every corner keeps the card strictly inside the client area.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    for corner in [
+        Corner::BottomRight,
+        Corner::BottomLeft,
+        Corner::TopRight,
+        Corner::TopLeft,
+    ] {
+        alert(&shell, corner, "three", None, cx);
+        cx.run_until_parked();
+        let (shown, said) = popup(&shell, cx).expect("a toast");
+        assert_eq!(shown, first, "{corner:?}");
+        assert_eq!((said.as_str(), windows(cx)), ("three", 1));
+        let bounds = toast_bounds(cx);
+        assert!(
+            bounds.left() > px(0.)
+                && bounds.top() > px(0.)
+                && bounds.right() < viewport.width
+                && bounds.bottom() < viewport.height,
+            "{corner:?}: {bounds:?} outside {viewport:?}"
+        );
+        let middle = bounds.center();
+        match corner {
+            Corner::BottomRight | Corner::BottomLeft => {
+                assert!(middle.y > viewport.height / 2., "{corner:?}");
+            }
+            Corner::TopRight | Corner::TopLeft => {
+                assert!(middle.y < viewport.height / 2., "{corner:?}");
+            }
+        }
+        match corner {
+            Corner::BottomRight | Corner::TopRight => {
+                assert!(middle.x > viewport.width / 2., "{corner:?}");
+            }
+            Corner::BottomLeft | Corner::TopLeft => {
+                assert!(middle.x < viewport.width / 2., "{corner:?}");
+            }
+        }
+    }
+    // Showing and updating it never took the focus from the main window.
     assert!(cx.update(|window, _| window.is_window_active()));
 }
 
 #[gpui::test]
 fn the_popup_goes_after_its_time_and_keeps_the_newest_message(cx: &mut TestAppContext) {
     let (shell, _, cx) = popping(cx);
-    // The second arrives before the window for the first is made.
     alert(&shell, Corner::BottomRight, "one", None, cx);
     alert(&shell, Corner::BottomRight, "two", None, cx);
     cx.run_until_parked();
-    assert_eq!(popup(&shell, cx).expect("a popup").1, "two");
-    assert_eq!(windows(cx), 2);
+    assert_eq!(popup(&shell, cx).expect("a toast").1, "two");
+    assert_eq!(windows(cx), 1);
     cx.executor().advance_clock(alerts::TOAST_LIFETIME);
     cx.run_until_parked();
     assert_eq!((popup(&shell, cx), windows(cx)), (None, 1));
@@ -3679,13 +4204,11 @@ fn clicking_the_popup_opens_its_room_or_only_dismisses_it(cx: &mut TestAppContex
     let click = |button: MouseButton, cx: &mut VisualTestContext| {
         alert(&shell, Corner::BottomRight, "hello", Some(&other), cx);
         cx.run_until_parked();
-        let (window, _) = popup(&shell, cx).expect("a popup");
-        let mut card = VisualTestContext::from_window(window, cx);
-        card.update(|window, cx| window.draw(cx).clear(cx));
-        let at = gpui::point(px(40.), px(20.));
-        card.simulate_mouse_down(at, button, gpui::Modifiers::none());
-        card.simulate_mouse_up(at, button, gpui::Modifiers::none());
-        card.run_until_parked();
+        let bounds = toast_bounds(cx);
+        let at = bounds.center();
+        cx.simulate_mouse_down(at, button, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, button, gpui::Modifiers::none());
+        cx.run_until_parked();
     };
     click(MouseButton::Right, cx);
     assert_eq!((popup(&shell, cx), windows(cx)), (None, 1));
@@ -3696,11 +4219,38 @@ fn clicking_the_popup_opens_its_room_or_only_dismisses_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn alert_preview_populates_sender_body_and_author_color(cx: &mut TestAppContext) {
+    let settings = Settings {
+        show_preview: true,
+        notify_server_messages: true,
+        ..Settings::default()
+    };
+    let (shell, store, cx) = open(settings, cx);
+    let room = Id::from("studio/general");
+    let post = aaacord_types::Post::new("m1", "u2", "Mika", "hello preview", chrono::Utc::now());
+    let payload = shell
+        .read_with(cx, |s, cx| s.alert_for(&room, &post, None, false, cx))
+        .expect("an alert");
+    assert_eq!(payload.sender.as_deref(), Some("Mika"));
+    assert_eq!(payload.body, "hello preview");
+    assert_eq!(payload.author_color, Some(crate::art::index("Mika")));
+
+    store.update(cx, |s, cx| s.configure(cx, |st| st.show_preview = false));
+    cx.run_until_parked();
+    let payload = shell
+        .read_with(cx, |s, cx| s.alert_for(&room, &post, None, false, cx))
+        .expect("an alert");
+    assert_eq!(payload.sender, None);
+    assert_eq!(payload.body, "New message");
+    assert_eq!(payload.author_color, None);
+}
+
+#[gpui::test]
 fn closing_the_main_window_takes_the_popup_along(cx: &mut TestAppContext) {
     let (shell, _, cx) = popping(cx);
     alert(&shell, Corner::BottomRight, "one", None, cx);
     cx.run_until_parked();
-    assert_eq!(windows(cx), 2);
+    assert_eq!(windows(cx), 1);
     let app = cx.cx.clone();
     cx.update(|window, _| window.remove_window());
     app.run_until_parked();

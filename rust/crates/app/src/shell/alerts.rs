@@ -11,9 +11,9 @@ use aaacord_state::{
 use aaacord_types::{Id, Post};
 use aaacord_voice::cues::Cue;
 use gpui::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, Role, Size, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px, size,
+    Context, EventEmitter, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
+    MouseButton, ObjectFit, ParentElement as _, Pixels, Render, Role, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px, size,
 };
 use std::time::{Duration, Instant};
 
@@ -23,12 +23,16 @@ pub const NOISE_COOLDOWN: Duration = Duration::from_secs(4);
 pub const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 /// Maximum character length of a tray balloon body before truncation with `'…'`.
 pub const MAX_BALLOON_LEN: usize = 200;
-/// Logical width of the floating toast card.
-pub const TOAST_WIDTH: f32 = 325.;
+/// Logical width of the in-window toast card.
+pub const TOAST_WIDTH: f32 = 340.;
 /// Lines of the message the card shows.
 const TOAST_BODY_LINES: usize = 2;
-/// What the card adds to its lines of text: border, padding and the gap under the title.
-const TOAST_CHROME: f32 = 23.;
+/// Side of the avatar slot before the text column.
+const TOAST_AVATAR: f32 = 36.;
+/// Gap between the rows of the text column.
+const TOAST_GAP: f32 = 2.;
+/// What the card adds to its lines of text: border, vertical padding and breathing room.
+const TOAST_CHROME: f32 = 24.;
 
 /// The setting for the system's own notifications.
 pub const DESKTOP_NOTIFICATION: &str = if cfg!(target_os = "linux") {
@@ -41,6 +45,14 @@ pub const DESKTOP_NOTIFICATION: &str = if cfg!(target_os = "linux") {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlertPayload {
     pub title: String,
+    /// The author shown as a sender line, when previews are on.
+    pub sender: Option<String>,
+    /// The message body (or a placeholder) shown on the card.
+    pub body: String,
+    /// The sender's face address, filled by the shell when previews are on.
+    pub face: Option<SharedString>,
+    /// The sender's name-color index, filled by the shell when previews are on.
+    pub author_color: Option<usize>,
     pub text: String,
     pub balloon_text: String,
     pub cue: Cue,
@@ -63,12 +75,23 @@ pub fn format_alert(
     let has_spoiler = raw_text.contains("||");
     let flat = raw_text.replace("\r\n", " ").replace(['\r', '\n'], " ");
 
-    let text = if settings.show_preview {
-        format!("{author}   {}", if has_spoiler { "Spoiler" } else { &flat })
+    let sender = settings.show_preview.then(|| author.to_owned());
+    let body = if settings.show_preview {
+        if has_spoiler {
+            "Spoiler".to_owned()
+        } else {
+            flat.clone()
+        }
     } else if room_label.is_none() {
         "Test notification".to_owned()
     } else {
         "New message".to_owned()
+    };
+
+    let text = if settings.show_preview {
+        format!("{author}   {body}")
+    } else {
+        body.clone()
     };
 
     let mut balloon_text = if settings.show_preview {
@@ -94,6 +117,10 @@ pub fn format_alert(
 
     AlertPayload {
         title,
+        sender,
+        body,
+        face: None,
+        author_color: None,
         text,
         balloon_text,
         cue: if mention { Cue::Mention } else { Cue::Ping },
@@ -204,12 +231,18 @@ impl ToastView {
         Self { payload }
     }
 
-    /// The card's size, which is its window's. It is the same for every message, so a
-    /// window in a bottom corner stays where it is when the next one arrives.
+    /// The card's size, fixed per theme so a card in a corner stays put when the next
+    /// message arrives. It fits the context header, sender line, and two-line body.
     pub fn size(theme: &Theme) -> Size<Pixels> {
-        let line = theme.metrics.line_height(theme.metrics.ui_text);
-        let height = f32::from(line) * (TOAST_BODY_LINES + 1) as f32 + TOAST_CHROME;
-        size(px(TOAST_WIDTH), px(height.ceil()))
+        let ui = theme.metrics.ui_text;
+        let header = (ui - px(1.5)).max(px(10.));
+        let line = theme.metrics.line_height(ui);
+        let header_line = theme.metrics.line_height(header);
+        let text = f32::from(header_line)
+            + f32::from(line) * (TOAST_BODY_LINES + 1) as f32
+            + 2. * TOAST_GAP;
+        let height = (text.max(TOAST_AVATAR) + TOAST_CHROME).ceil();
+        size(px(TOAST_WIDTH), px(height))
     }
 
     pub fn payload(&self) -> &AlertPayload {
@@ -227,8 +260,118 @@ impl Render for ToastView {
         let theme = theme(cx);
         let c = theme.colors;
         let ui_text = theme.metrics.ui_text;
+        let header_size = (ui_text - px(1.5)).max(px(10.));
+        let header_line = theme.metrics.line_height(header_size);
         let line = theme.metrics.line_height(ui_text);
+        let radius = if theme.metrics.round_avatars {
+            px(18.)
+        } else {
+            px(4.)
+        };
+        let sender_color = self
+            .payload
+            .author_color
+            .map(|index| theme.name_color(index))
+            .unwrap_or(c.accent);
+        let font = theme.fonts.ui.clone();
         let label = format!("{}: {}", self.payload.title, self.payload.text);
+
+        let avatar = if let Some(image) =
+            crate::face::picture(self.payload.face.as_ref(), TOAST_AVATAR, cx)
+        {
+            img(ImageSource::Render(image))
+                .flex_none()
+                .size(px(TOAST_AVATAR))
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else if crate::face::loading(self.payload.face.as_ref(), TOAST_AVATAR, cx) {
+            div()
+                .flex_none()
+                .size(px(TOAST_AVATAR))
+                .rounded(radius)
+                .bg(c.hover)
+                .into_any_element()
+        } else if let Some(sender) = self.payload.sender.as_deref() {
+            let initial: SharedString = sender
+                .chars()
+                .next()
+                .map(|letter| letter.to_uppercase().to_string())
+                .unwrap_or_default()
+                .into();
+            div()
+                .flex_none()
+                .size(px(TOAST_AVATAR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius)
+                .bg(sender_color)
+                .text_color(c.base)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initial)
+                .into_any_element()
+        } else if let Some(icon) = crate::art::icon(cx, 36) {
+            img(ImageSource::Render(icon))
+                .flex_none()
+                .size(px(TOAST_AVATAR))
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .size(px(TOAST_AVATAR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius)
+                .bg(c.hover)
+                .text_color(c.faint)
+                .child(crate::icons::symbol("\u{ea8f}", px(18.), cx))
+                .into_any_element()
+        };
+
+        let mut column = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(TOAST_GAP))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(header_size)
+                    .line_height(header_line)
+                    .text_color(c.faint)
+                    .child(self.payload.title.clone()),
+            );
+        if let Some(sender) = &self.payload.sender {
+            column = column.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(ui_text)
+                    .line_height(line)
+                    .text_color(sender_color)
+                    .child(sender.clone()),
+            );
+        }
+        column = column.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .line_clamp(TOAST_BODY_LINES)
+                .text_ellipsis()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(ui_text)
+                .line_height(line)
+                .text_color(c.ink)
+                .child(self.payload.body.clone()),
+        );
 
         div()
             .id("toast-card")
@@ -240,6 +383,7 @@ impl Render for ToastView {
             .bg(c.panel)
             .border_1()
             .border_color(c.line)
+            .font_family(font)
             .cursor_pointer()
             .on_mouse_up(
                 MouseButton::Left,
@@ -259,30 +403,12 @@ impl Render for ToastView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(3.))
+                    .items_center()
+                    .gap(px(10.))
                     .px(px(12.))
-                    .font_family(theme.fonts.ui.clone())
-                    .text_size(ui_text)
-                    .line_height(line)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.accent)
-                            .child(self.payload.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .line_clamp(TOAST_BODY_LINES)
-                            .text_ellipsis()
-                            .text_color(c.ink)
-                            .child(self.payload.text.clone()),
-                    ),
+                    .py(px(10.))
+                    .child(avatar)
+                    .child(column),
             )
     }
 }
@@ -307,6 +433,10 @@ mod tests {
             false,
         );
         assert_eq!(normal.title, "Studio   /   #art");
+        assert_eq!(normal.sender.as_deref(), Some("Mika"));
+        assert_eq!(normal.body, "line 1 line 2 line 3");
+        assert_eq!(normal.face, None);
+        assert_eq!(normal.author_color, None);
         assert_eq!(normal.text, "Mika   line 1 line 2 line 3");
         assert_eq!(normal.balloon_text, "Mika   line 1 line 2 line 3");
         assert_eq!(normal.cue, Cue::Ping);
@@ -319,23 +449,37 @@ mod tests {
             "secret ||plot twist||",
             true,
         );
+        assert_eq!(spoiler.sender.as_deref(), Some("Mika"));
+        assert_eq!(spoiler.body, "Spoiler");
+        assert_eq!(spoiler.face, None);
+        assert_eq!(spoiler.author_color, None);
         assert_eq!(spoiler.text, "Mika   Spoiler");
         assert_eq!(spoiler.balloon_text, "Mika   Contains a spoiler");
         assert_eq!(spoiler.cue, Cue::Mention);
 
         let long_body = "x".repeat(250);
         let long = format_alert(&settings, "Studio", Some("#art"), "Mika", &long_body, false);
+        assert_eq!(long.sender.as_deref(), Some("Mika"));
+        assert_eq!(long.body, long_body);
         assert_eq!(long.balloon_text.chars().count(), MAX_BALLOON_LEN + 1);
         assert!(long.balloon_text.ends_with('…'));
 
         settings.show_preview = false;
         let hidden_room = format_alert(&settings, "Studio", Some("#art"), "Mika", "hello", false);
         assert_eq!(hidden_room.title, "Houki");
+        assert_eq!(hidden_room.sender, None);
+        assert_eq!(hidden_room.body, "New message");
+        assert_eq!(hidden_room.face, None);
+        assert_eq!(hidden_room.author_color, None);
         assert_eq!(hidden_room.text, "New message");
         assert_eq!(hidden_room.balloon_text, "New message");
 
         let hidden_test = format_alert(&settings, "Studio", None, "Mika", "hello", false);
         assert_eq!(hidden_test.title, "Houki");
+        assert_eq!(hidden_test.sender, None);
+        assert_eq!(hidden_test.body, "Test notification");
+        assert_eq!(hidden_test.face, None);
+        assert_eq!(hidden_test.author_color, None);
         assert_eq!(hidden_test.text, "Test notification");
         assert_eq!(hidden_test.balloon_text, "Test notification");
     }

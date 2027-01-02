@@ -21,7 +21,7 @@ pub use groups::{
 };
 pub use layout::{AccountTabs, Layout, SavedMessage};
 pub use options::{MicMode, ShareOptions, VoiceOptions, sound};
-pub use switch::{Corner, DefaultOff, DefaultOn};
+pub use switch::{Corner, DefaultOff, DefaultOn, MessageLogRetention, WindowOpacity};
 
 use crate::shortcuts::Chord;
 use indexmap::IndexMap;
@@ -84,6 +84,7 @@ stored! {
         "GoLiveFps" => pub go_live_fps: i32 = 30,
         "Light" => pub light: bool = false,
         "TransparentBackgrounds" => pub transparent_backgrounds: DefaultOff = DefaultOff(false),
+        "WindowOpacity" => pub window_opacity: WindowOpacity = WindowOpacity(100),
         "Avatars" => pub avatars: bool = true,
         "Clock24" => pub clock24: bool = false,
         "Restore" => pub restore: bool = true,
@@ -124,6 +125,7 @@ stored! {
         "Background" => pub background: Background = Background::default(),
         "QuickActions" => pub quick_actions: bool = true,
         "MessageLog" => pub message_log: bool = false,
+        "MessageLogRetention" => pub message_log_retention: MessageLogRetention = MessageLogRetention::OnClose,
         "LogEdits" => pub log_edits: bool = true,
         "LogDeletes" => pub log_deletes: bool = true,
         "LogBots" => pub log_bots: bool = false,
